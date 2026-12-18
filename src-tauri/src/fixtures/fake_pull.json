@@ -1,0 +1,177 @@
+{
+  "repository": {
+    "nameWithOwner": "acme/widgets",
+    "issueOrPullRequest": {
+      "__typename": "PullRequest",
+      "id": "PR_fake1",
+      "number": 42,
+      "title": "Add the widget picker",
+      "url": "https://github.com/acme/widgets/pull/42",
+      "state": "OPEN",
+      "isDraft": true,
+      "author": {
+        "login": "ann"
+      },
+      "createdAt": "2026-01-01T00:00:00Z",
+      "updatedAt": "2026-01-02T00:00:00Z",
+      "body": "## Summary\nPicker.",
+      "labels": {
+        "nodes": [
+          {
+            "id": "LA_ui",
+            "name": "ui",
+            "color": "a2eeef"
+          }
+        ]
+      },
+      "assignees": {
+        "nodes": [
+          {
+            "id": "U_ann",
+            "login": "ann"
+          }
+        ]
+      },
+      "comments": {
+        "totalCount": 2
+      },
+      "baseRefName": "main",
+      "headRefName": "feature/picker",
+      "changedFiles": 3,
+      "additions": 120,
+      "deletions": 8,
+      "reviewRequests": {
+        "nodes": [
+          {
+            "requestedReviewer": {
+              "login": "bob"
+            }
+          },
+          {
+            "requestedReviewer": {
+              "name": "core-team"
+            }
+          },
+          {
+            "requestedReviewer": {
+              "login": "cy"
+            }
+          }
+        ]
+      },
+      "latestReviews": {
+        "nodes": [
+          {
+            "author": {
+              "login": "cy"
+            },
+            "state": "APPROVED"
+          }
+        ]
+      },
+      "statusCheckRollup": {
+        "contexts": {
+          "nodes": [
+            {
+              "__typename": "CheckRun",
+              "name": "test",
+              "status": "COMPLETED",
+              "conclusion": "SUCCESS",
+              "detailsUrl": "https://example.test/1"
+            },
+            {
+              "__typename": "CheckRun",
+              "name": "lint",
+              "status": "COMPLETED",
+              "conclusion": "FAILURE",
+              "detailsUrl": null
+            },
+            {
+              "__typename": "CheckRun",
+              "name": "e2e",
+              "status": "IN_PROGRESS",
+              "conclusion": null,
+              "detailsUrl": null
+            },
+            {
+              "__typename": "CheckRun",
+              "name": "deploy",
+              "status": "COMPLETED",
+              "conclusion": "SKIPPED",
+              "detailsUrl": null
+            },
+            {
+              "__typename": "StatusContext",
+              "context": "ci/legacy",
+              "state": "SUCCESS",
+              "targetUrl": null
+            }
+          ]
+        }
+      },
+      "files": {
+        "nodes": [
+          {
+            "path": "src/picker.ts",
+            "additions": 100,
+            "deletions": 0,
+            "changeType": "ADDED"
+          }
+        ]
+      },
+      "timelineItems": {
+        "nodes": [
+          {
+            "__typename": "PullRequestCommit",
+            "id": "C1",
+            "url": "https://github.com/acme/widgets/commit/1",
+            "commit": {
+              "messageHeadline": "Add picker",
+              "committedDate": "2026-01-01T01:00:00Z",
+              "author": {
+                "user": null,
+                "name": "Ann A"
+              }
+            }
+          },
+          {
+            "__typename": "IssueComment",
+            "id": "IC1",
+            "author": {
+              "login": "bob"
+            },
+            "createdAt": "2026-01-01T02:00:00Z",
+            "body": "Looks good",
+            "url": "https://github.com/acme/widgets/pull/42#c1"
+          },
+          {
+            "__typename": "PullRequestReview",
+            "id": "R1",
+            "author": {
+              "login": "cy"
+            },
+            "createdAt": "2026-01-01T03:00:00Z",
+            "body": "",
+            "state": "APPROVED",
+            "url": "https://github.com/acme/widgets/pull/42#r1"
+          },
+          {
+            "__typename": "ReviewRequestedEvent",
+            "id": "RR1",
+            "actor": {
+              "login": "ann"
+            },
+            "createdAt": "2026-01-01T04:00:00Z",
+            "requestedReviewer": {
+              "name": "core-team"
+            }
+          },
+          {
+            "__typename": "SomethingNew",
+            "id": "X"
+          }
+        ]
+      }
+    }
+  }
+}

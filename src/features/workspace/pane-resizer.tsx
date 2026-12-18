@@ -1,0 +1,91 @@
+import { useCallback, useEffect, useRef, useState, type KeyboardEvent, type PointerEvent } from 'react'
+import { cn } from '@/lib/utils'
+
+export type PaneSize = { key: string; cssVar: string; initial: number; min: number; max: number }
+
+/** Sidebar: 232 by default, 180 to 300. List column: 400 by default, 320 to 560. */
+export const SIDEBAR: PaneSize = { key: 'gitdeck.sidebar-width', cssVar: '--sidebar-width', initial: 232, min: 180, max: 300 }
+export const LIST: PaneSize = { key: 'gitdeck.list-width', cssVar: '--list-width', initial: 400, min: 320, max: 560 }
+
+const KEY_STEP = 16
+
+/**
+ * A pane width, applied as a CSS variable on the root element. A resize
+ * without `commit` only moves the variable, so dragging does not render the
+ * workspace again; committing stores it and updates the state.
+ */
+export function usePaneWidth(size: PaneSize) {
+  const clamp = useCallback((width: number) => Math.round(Math.min(size.max, Math.max(size.min, width))), [size])
+  const [width, setWidth] = useState(() => {
+    const saved = Number(localStorage.getItem(size.key))
+    return saved ? clamp(saved) : size.initial
+  })
+  useEffect(() => { document.documentElement.style.setProperty(size.cssVar, `${width}px`) }, [width, size])
+  const resize = useCallback((next: number, commit = true) => {
+    const value = clamp(next)
+    document.documentElement.style.setProperty(size.cssVar, `${value}px`)
+    if (commit) {
+      setWidth(value)
+      localStorage.setItem(size.key, String(value))
+    }
+    return value
+  }, [clamp, size])
+  return [width, resize] as const
+}
+
+/** Drag handle on a pane's right edge. Arrow keys resize it, double-click restores the default. */
+export function PaneResizer({ size, label, width, onResize }: {
+  size: PaneSize
+  label: string
+  width: number
+  onResize: (width: number, commit?: boolean) => number
+}) {
+  const start = useRef<{ x: number; width: number } | null>(null)
+  const latest = useRef(width)
+  const [dragging, setDragging] = useState(false)
+  // Mid-drag renders must not reset the width the drag has reached.
+  if (!start.current) latest.current = width
+
+  useEffect(() => {
+    if (!dragging) return
+    const { style } = document.body
+    const previous = [style.cursor, style.userSelect]
+    style.cursor = 'col-resize'
+    style.userSelect = 'none'
+    return () => { [style.cursor, style.userSelect] = previous }
+  }, [dragging])
+
+  const onPointerDown = (event: PointerEvent<HTMLDivElement>) => {
+    if (event.button !== 0) return
+    event.preventDefault()
+    event.currentTarget.setPointerCapture(event.pointerId)
+    start.current = { x: event.clientX, width }
+    setDragging(true)
+  }
+  const onPointerMove = (event: PointerEvent<HTMLDivElement>) => {
+    if (start.current) latest.current = onResize(start.current.width + event.clientX - start.current.x, false)
+  }
+  const finish = (event: PointerEvent<HTMLDivElement>) => {
+    if (!start.current) return
+    start.current = null
+    setDragging(false)
+    if (event.currentTarget.hasPointerCapture(event.pointerId)) event.currentTarget.releasePointerCapture(event.pointerId)
+    onResize(latest.current)
+  }
+  const onKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
+    const next = { ArrowLeft: width - KEY_STEP, ArrowRight: width + KEY_STEP, Home: size.min, End: size.max }[event.key]
+    if (next === undefined) return
+    event.preventDefault()
+    onResize(next)
+  }
+
+  return <div role="separator" aria-orientation="vertical" aria-label={label} tabIndex={0}
+    aria-valuemin={size.min} aria-valuemax={size.max} aria-valuenow={width}
+    title="Drag to resize. Double-click to reset."
+    className="group absolute inset-y-0 -right-1.5 z-20 w-3 cursor-col-resize touch-none outline-none"
+    onPointerDown={onPointerDown} onPointerMove={onPointerMove} onPointerUp={finish} onPointerCancel={finish}
+    onDoubleClick={() => onResize(size.initial)} onKeyDown={onKeyDown}>
+    <span className={cn('absolute inset-y-0 left-1/2 w-0.5 -translate-x-1/2 rounded-full bg-ring/0 transition-colors duration-150 group-hover:bg-ring/45 group-focus-visible:bg-ring',
+      dragging && 'bg-ring')} />
+  </div>
+}

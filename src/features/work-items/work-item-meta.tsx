@@ -1,0 +1,66 @@
+import type { CSSProperties } from 'react'
+import { CircleCheck, CircleDot, GitMerge, GitPullRequest, GitPullRequestClosed, GitPullRequestDraft, Moon, PenLine, User, UserCheck, AlarmClock } from 'lucide-react'
+import type { WorkItem } from '@/api'
+import { Avatar, AvatarFallback, AvatarImage } from '@/components/ui/avatar'
+import { Badge, type BadgeVariant } from '@/components/ui/badge'
+import { cn } from '@/lib/utils'
+import type { Reason } from './triage'
+
+type WorkState = WorkItem['state']
+
+export const stateLabels: Record<WorkState, string> = { open: 'Open', draft: 'Draft', closed: 'Closed', merged: 'Merged' }
+
+/** Green open, grey draft, purple merged or completed, red closed pull request. */
+function stateTone(item: Pick<WorkItem, 'kind' | 'state'>): { text: string; badge: BadgeVariant } {
+  if (item.state === 'open') return { text: 'text-success', badge: 'success' }
+  if (item.state === 'draft') return { text: 'text-draft', badge: 'draft' }
+  if (item.state === 'merged' || item.kind === 'issue') return { text: 'text-violet', badge: 'violet' }
+  return { text: 'text-destructive', badge: 'danger' }
+}
+
+function kindIcon(item: Pick<WorkItem, 'kind' | 'state'>) {
+  if (item.kind === 'issue') return item.state === 'closed' ? CircleCheck : CircleDot
+  return { open: GitPullRequest, draft: GitPullRequestDraft, merged: GitMerge, closed: GitPullRequestClosed }[item.state]
+}
+
+export function WorkKindIcon({ item, size = 16, className }: { item: Pick<WorkItem, 'kind' | 'state'>; size?: number; className?: string }) {
+  const Icon = kindIcon(item)
+  const label = `${item.kind === 'issue' ? 'Issue' : 'Pull request'}, ${stateLabels[item.state].toLowerCase()}`
+  return <Icon size={size} strokeWidth={1.8} className={cn('shrink-0', stateTone(item).text, className)} role="img" aria-label={label} />
+}
+
+export function WorkStatus({ item }: { item: Pick<WorkItem, 'kind' | 'state'> }) {
+  const Icon = kindIcon(item)
+  return <Badge variant={stateTone(item).badge}><Icon strokeWidth={2} aria-hidden="true" />{stateLabels[item.state]}</Badge>
+}
+
+const reasonIcons = { 'snooze-ended': AlarmClock, snoozed: Moon, assigned: UserCheck, yours: PenLine, author: User }
+
+/** Why an item is in the inbox. Snooze ended and your own work use the accent. */
+export function ReasonChip({ reason }: { reason: Reason }) {
+  const Icon = reasonIcons[reason.kind]
+  const variant: BadgeVariant = reason.kind === 'snooze-ended' ? 'warning' : reason.kind === 'assigned' || reason.kind === 'yours' ? 'accent' : 'chip'
+  return <Badge variant={variant} className="min-w-0"><Icon strokeWidth={2} aria-hidden="true" /><span className="truncate">{reason.label}</span></Badge>
+}
+
+/** Labels stay neutral, so color only ever means status. */
+export function WorkLabels({ labels, className }: { labels: string[]; className?: string }) {
+  if (!labels.length) return null
+  return <span className={cn('flex min-w-0 flex-wrap items-center gap-1.5', className)}>
+    {labels.map(name => <Badge key={name} variant="chip"><span className="truncate" title={name}>{name}</span></Badge>)}
+  </span>
+}
+
+function initials(name: string) {
+  const parts = name.split(/[\s._-]+/).filter(Boolean)
+  return (parts.length > 1 ? parts[0][0] + parts[1][0] : name.slice(0, 1)).toUpperCase()
+}
+
+/** GitHub profile picture of a login; letters while it loads or when there is none (bots, no login). */
+export function UserAvatar({ name, size = 20, className }: { name: string; size?: number; className?: string }) {
+  const login = /^[a-z\d](?:[a-z\d-]{0,38})$/i.test(name) ? name : null
+  return <Avatar title={name} aria-label={name} role="img" className={className} style={{ width: size, height: size } as CSSProperties}>
+    {login && <AvatarImage src={`https://avatars.githubusercontent.com/${login}?s=${Math.ceil(size * 2)}`} alt="" />}
+    <AvatarFallback style={{ fontSize: Math.max(8, Math.round(size * 0.4)) }}>{initials(name)}</AvatarFallback>
+  </Avatar>
+}

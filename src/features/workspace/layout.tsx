@@ -1,0 +1,162 @@
+import type { ReactNode, RefObject } from 'react'
+import { Columns3, FolderGit2, FolderPlus, KanbanSquare, PanelLeft, PanelRight, RefreshCw, Settings, type LucideIcon } from 'lucide-react'
+import type { GitStatus, Repository } from '@/api'
+import { SearchInput } from '@/components/shared/search-input'
+import { Badge } from '@/components/ui/badge'
+import { IconButton } from '@/components/ui/button'
+import { changeCount } from '@/features/repositories/use-git-status'
+import { inboxViews, type InboxView } from '@/features/work-items/triage'
+import { UserAvatar } from '@/features/work-items/work-item-meta'
+import { relativeTime } from '@/lib/format'
+import { keys, overlayTitleBar } from '@/lib/platform'
+import { cn } from '@/lib/utils'
+import { PaneResizer, SIDEBAR } from './pane-resizer'
+
+export type Mode = 'list' | 'board'
+export type ViewCount = { total: number; unread: number }
+
+function SidebarItem({ icon: Icon, label, selected, onClick, title, children }: {
+  icon: LucideIcon
+  label: string
+  selected: boolean
+  onClick: () => void
+  title?: string
+  children?: ReactNode
+}) {
+  return <button type="button" aria-current={selected ? 'page' : undefined} title={title} onClick={onClick}
+    className={cn('flex h-7 w-full shrink-0 items-center gap-2 rounded-md px-2 text-left text-[13px] text-foreground outline-none transition-colors hover:bg-accent focus-visible:ring-2 focus-visible:ring-ring/40',
+      selected && 'bg-selection font-medium hover:bg-selection')}>
+    <Icon size={16} strokeWidth={1.8} aria-hidden="true" className={selected ? 'text-primary' : 'text-subtle-foreground'} />
+    <span className="min-w-0 flex-1 truncate">{label}</span>
+    {children}
+  </button>
+}
+
+function Count({ count }: { count: ViewCount }) {
+  if (count.unread) return <Badge variant="count" aria-label={`${count.unread} unread`}>{count.unread}</Badge>
+  return <span className="text-xs text-muted-foreground tabular-nums">{count.total || ''}</span>
+}
+
+function GitHint({ status }: { status?: GitStatus }) {
+  if (!status) return null
+  const changes = changeCount(status)
+  if (!changes && !status.conflicted) return null
+  const label = [status.branch ?? 'Detached HEAD', `${changes} uncommitted changes`,
+    status.ahead ? `${status.ahead} ahead` : '', status.behind ? `${status.behind} behind` : ''].filter(Boolean).join(' · ')
+  return <span className={cn('size-1.5 shrink-0 rounded-full', status.conflicted > 0 ? 'bg-destructive' : 'bg-warning')} title={label} role="img" aria-label={label} />
+}
+
+export function WorkspaceSidebar({ view, onView, board, onBoard, counts, repositories, repoCounts, gitStatuses, selectedRepository, onSelectRepository,
+  onAddFolder, login, syncing, updated, onSettings, width, onResize }: {
+  view: InboxView
+  onView: (view: InboxView) => void
+  /** The Board item: selected while the board is shown; title is the chosen GitHub project. */
+  board: { selected: boolean; title: string | null }
+  onBoard: () => void
+  counts: Record<InboxView, ViewCount>
+  repositories: Repository[]
+  repoCounts: Map<number, number>
+  gitStatuses: Record<number, GitStatus>
+  selectedRepository: number | null
+  onSelectRepository: (id: number | null) => void
+  onAddFolder: () => void
+  login: string | null
+  syncing: boolean
+  updated?: string | null
+  onSettings: () => void
+  width: number
+  onResize: (width: number, commit?: boolean) => number
+}) {
+  const sync = syncing ? 'Syncing…' : updated ? `synced ${relativeTime(updated).toLowerCase()}` : 'not synced yet'
+  return <nav aria-label="Sidebar" className="relative flex w-(--sidebar-width) shrink-0 flex-col border-r bg-sidebar px-2.5 pb-2.5">
+    <div data-tauri-drag-region className="flex h-[52px] shrink-0 items-center pl-2">
+      {!overlayTitleBar && <span data-tauri-drag-region className="flex items-center gap-2 text-[13px] font-semibold">
+        <span className="grid size-5 place-items-center rounded-[5px] bg-primary-solid text-primary-foreground"><Columns3 size={12} aria-hidden="true" /></span>GitDeck
+      </span>}
+    </div>
+    <div className="-mx-1 flex min-h-0 flex-1 flex-col overflow-y-auto px-1">
+      <div className="section-label px-2 pt-0.5 pb-1.5">Inbox</div>
+      <div className="flex flex-col gap-px">
+        {(Object.keys(inboxViews) as InboxView[]).map(key => {
+          const entry = inboxViews[key]
+          const needsLogin = (key === 'assigned' || key === 'created') && !login
+          return <SidebarItem key={key} icon={entry.icon} label={entry.title} selected={!board.selected && view === key} onClick={() => onView(key)}
+            title={needsLogin ? 'Sign in with the GitHub CLI to use this view' : entry.description}>
+            <Count count={key === 'snoozed' || key === 'archived' ? { total: counts[key].total, unread: 0 } : counts[key]} />
+          </SidebarItem>
+        })}
+      </div>
+
+      <div className="section-label px-2 pt-4 pb-1.5">Board</div>
+      <SidebarItem icon={KanbanSquare} label={board.title ?? 'GitHub project'} selected={board.selected} onClick={onBoard}
+        title={`${board.title ? `${board.title} · ` : ''}GitHub project board (${keys('⌘', '2')})`} />
+
+      <div className="section-label flex items-center px-2 pt-4 pb-1">
+        Repositories
+        <IconButton size="icon-sm" className="-mr-1 ml-auto" label="Add folder" onClick={onAddFolder}><FolderPlus size={13} /></IconButton>
+      </div>
+      <div className="flex flex-col gap-px">
+        {repositories.map(repo => <SidebarItem key={repo.id} icon={FolderGit2} label={repo.slug.split('/').at(-1) ?? repo.slug}
+          title={repo.syncError ? `${repo.slug}: ${repo.syncError}` : repo.slug}
+          selected={selectedRepository === repo.id} onClick={() => onSelectRepository(selectedRepository === repo.id ? null : repo.id)}>
+          <GitHint status={gitStatuses[repo.id]} />
+          {repo.syncError && <span className="size-1.5 shrink-0 rounded-full bg-destructive" role="img" aria-label="Sync error" />}
+          <span className="text-xs text-muted-foreground tabular-nums">{repoCounts.get(repo.id) || ''}</span>
+        </SidebarItem>)}
+        {!repositories.length && <SidebarItem icon={FolderPlus} label="Add folder" selected={false} onClick={onAddFolder} />}
+      </div>
+    </div>
+    <div className="mt-2 flex shrink-0 items-center gap-2 border-t pt-2.5 pr-1 pl-1.5">
+      <UserAvatar name={login ?? '?'} size={26} />
+      <div className="min-w-0 flex-1">
+        <div className="truncate text-xs font-semibold">{login ?? 'Not signed in'}</div>
+        <div className="truncate text-[11px] text-muted-foreground">GitHub · {sync}</div>
+      </div>
+      <IconButton label="Settings" title={`Settings (${keys('⌘', ',')})`} onClick={onSettings}><Settings size={15} /></IconButton>
+    </div>
+    <PaneResizer size={SIDEBAR} label="Resize sidebar" width={width} onResize={onResize} />
+  </nav>
+}
+
+export function WorkspaceToolbar({ title, subtitle, searchRef, query, onSearch, filterMenu, actions, syncing, canSync, updated, onSync,
+  inspectorOpen, onToggleInspector, sidebarVisible, onShowSidebar, compact }: {
+  title: string
+  subtitle: string
+  searchRef: RefObject<HTMLInputElement>
+  query: string
+  /** Without it the toolbar has no filter field (the board has its own). */
+  onSearch?: (query: string) => void
+  filterMenu: ReactNode
+  actions?: ReactNode
+  syncing: boolean
+  canSync: boolean
+  updated?: string | null
+  onSync: () => void
+  inspectorOpen: boolean
+  onToggleInspector: () => void
+  sidebarVisible: boolean
+  onShowSidebar: () => void
+  compact: boolean
+}) {
+  return <header data-tauri-drag-region className={cn('flex h-[52px] shrink-0 items-center gap-2.5 border-b bg-muted pr-3 pl-[18px]',
+    !sidebarVisible && overlayTitleBar && 'pl-[84px]')}>
+    {!sidebarVisible && <IconButton className="-ml-2" label="Show sidebar" title={`Show sidebar (${keys('⌃', '⌘', 'S')})`} onClick={onShowSidebar}><PanelLeft size={15} /></IconButton>}
+    <div data-tauri-drag-region className="min-w-0 flex-1">
+      <h1 data-tauri-drag-region className="truncate text-sm leading-[18px] font-semibold">{title}</h1>
+      <div data-tauri-drag-region className="mt-px truncate text-[11px] text-muted-foreground" aria-live="polite">{subtitle}</div>
+    </div>
+    {actions}
+    {onSearch && <SearchInput ref={searchRef} aria-label="Filter issues and pull requests" placeholder="Filter" containerClassName={compact ? 'w-32' : 'w-40'}
+      shortcut={keys('⌘', 'F')} value={query} onChange={event => onSearch(event.target.value)}
+      onKeyDown={event => { if (event.key === 'Escape') { event.stopPropagation(); if (query) onSearch(''); else event.currentTarget.blur() } }} />}
+    {filterMenu}
+    <IconButton label="Sync now" title={updated ? `Sync now (${keys('⌘', 'R')}) · last synced ${relativeTime(updated).toLowerCase()}` : `Sync now (${keys('⌘', 'R')})`}
+      disabled={syncing || !canSync} onClick={onSync}>
+      <RefreshCw size={15} className={syncing ? 'animate-spin' : undefined} />
+    </IconButton>
+    <IconButton label={inspectorOpen ? 'Hide inspector' : 'Show inspector'} title={`${inspectorOpen ? 'Hide' : 'Show'} inspector (${keys('⌥', '⌘', 'I')})`}
+      aria-pressed={inspectorOpen} className={inspectorOpen ? 'text-primary hover:text-primary' : undefined} onClick={onToggleInspector}>
+      <PanelRight size={15} />
+    </IconButton>
+  </header>
+}

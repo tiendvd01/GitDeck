@@ -1,0 +1,674 @@
+//! Issue and pull request details for the preview, read live from GitHub, and the preview's write actions
+//! (ready for review, reviewers, labels, assignees, comments). Everything goes through `GraphQl`, so tests use a fake.
+
+use anyhow::{bail, Context, Result};
+use async_trait::async_trait;
+use reqwest::Url;
+use serde::{de::DeserializeOwned, Deserialize, Serialize};
+use serde_json::{json, Value};
+
+use crate::github::{parse_slug, GitHub};
+
+/// A GraphQL endpoint: GitHub with a token in the app, a fake in tests.
+#[async_trait]
+pub trait GraphQl: Send + Sync {
+    async fn run(&self, query: &str, variables: Value) -> Result<Value>;
+}
+
+pub struct Authed<'a> {
+    pub github: &'a GitHub,
+    pub token: String,
+}
+
+#[async_trait]
+impl GraphQl for Authed<'_> {
+    async fn run(&self, query: &str, variables: Value) -> Result<Value> {
+        self.github.graphql(query, variables, &self.token).await
+    }
+}
+
+async fn ask<T: DeserializeOwned>(gql: &dyn GraphQl, query: &str, variables: Value) -> Result<T> {
+    serde_json::from_value(gql.run(query, variables).await?).context("Unexpected reply from GitHub")
+}
+
+/// `owner/repo` and the number of a github.com issue or pull request URL.
+pub fn parse_item_url(input: &str) -> Result<(String, i64)> {
+    let url = Url::parse(input.trim()).context("Invalid issue or pull request URL")?;
+    if url.scheme() != "https" || url.host_str() != Some("github.com") {
+        bail!("Only github.com issues and pull requests can be previewed");
+    }
+    let parts: Vec<_> = url.path().trim_matches('/').split('/').collect();
+    match parts.as_slice() {
+        [owner, name, "issues" | "pull", number] => {
+            let number = number.parse().ok().filter(|n: &i64| *n > 0).context("Invalid issue or pull request number")?;
+            Ok((parse_slug(&format!("{owner}/{name}"))?, number))
+        }
+        _ => bail!("Not an issue or pull request URL"),
+    }
+}
+
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
+pub struct Label {
+    pub id: String,
+    pub name: String,
+    /// Hex without `#`, as GitHub gives it.
+    pub color: String,
+}
+
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
+pub struct Person {
+    pub id: String,
+    pub login: String,
+}
+
+#[derive(Serialize, Debug, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct Reviewer {
+    login: String,
+    /// APPROVED, CHANGES_REQUESTED, COMMENTED, DISMISSED or PENDING; None while the review is only requested.
+    state: Option<String>,
+}
+
+#[derive(Serialize, Debug, PartialEq)]
+pub struct Check {
+    name: String,
+    /// success, failure, pending or skipped.
+    state: &'static str,
+    url: Option<String>,
+}
+
+#[derive(Serialize, Debug, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct FileChange {
+    path: String,
+    additions: i64,
+    deletions: i64,
+    change_type: String,
+}
+
+#[derive(Serialize, Debug, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct PullDetails {
+    base: String,
+    head: String,
+    is_draft: bool,
+    changed_files: i64,
+    additions: i64,
+    deletions: i64,
+    reviewers: Vec<Reviewer>,
+    checks: Vec<Check>,
+    files: Vec<FileChange>,
+}
+
+#[derive(Serialize, Debug, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct Event {
+    id: String,
+    /// comment, review, commit, closed, reopened, merged, ready, draft, review_requested, labeled, assigned or referenced.
+    kind: &'static str,
+    actor: Option<String>,
+    at: String,
+    /// Markdown of a comment or review.
+    body: Option<String>,
+    /// One line: a commit headline, a label, a reviewer, a review state, a referencing title.
+    detail: Option<String>,
+    url: Option<String>,
+}
+
+#[derive(Serialize, Debug, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct ItemDetails {
+    /// Node id, used by the write actions.
+    id: String,
+    kind: &'static str,
+    repo: String,
+    number: i64,
+    title: String,
+    url: String,
+    /// open, closed, merged or draft, as in work items.
+    state: String,
+    author: Option<String>,
+    created_at: String,
+    updated_at: String,
+    body: String,
+    labels: Vec<Label>,
+    assignees: Vec<Person>,
+    comments: i64,
+    timeline: Vec<Event>,
+    pull: Option<PullDetails>,
+}
+
+// ---- reading ----
+
+const EVENTS: &str = "
+  __typename
+  ... on IssueComment { id author { login } createdAt body url }
+  ... on ClosedEvent { id actor { login } createdAt }
+  ... on ReopenedEvent { id actor { login } createdAt }
+  ... on LabeledEvent { id actor { login } createdAt label { name } }
+  ... on AssignedEvent { id actor { login } createdAt assignee { ... on User { login } } }
+  ... on CrossReferencedEvent { id actor { login } createdAt source { ... on Issue { title url } ... on PullRequest { title url } } }";
+
+const PULL_EVENTS: &str = "
+  ... on PullRequestReview { id author { login } createdAt body state url }
+  ... on PullRequestCommit { id url commit { messageHeadline committedDate author { user { login } name } } }
+  ... on MergedEvent { id actor { login } createdAt }
+  ... on ReadyForReviewEvent { id actor { login } createdAt }
+  ... on ConvertToDraftEvent { id actor { login } createdAt }
+  ... on ReviewRequestedEvent { id actor { login } createdAt requestedReviewer { ... on User { login } ... on Team { name } } }";
+
+fn details_query() -> String {
+    format!(
+        "query($owner: String!, $name: String!, $number: Int!) {{
+      repository(owner: $owner, name: $name) {{ nameWithOwner issueOrPullRequest(number: $number) {{
+        __typename
+        ... on Issue {{ id number title url state author {{ login }} createdAt updatedAt body
+          labels(first: 30) {{ nodes {{ id name color }} }} assignees(first: 20) {{ nodes {{ id login }} }} comments {{ totalCount }}
+          timelineItems(last: 60, itemTypes: [ISSUE_COMMENT, CLOSED_EVENT, REOPENED_EVENT, LABELED_EVENT, ASSIGNED_EVENT, CROSS_REFERENCED_EVENT]) {{ nodes {{ {EVENTS} }} }} }}
+        ... on PullRequest {{ id number title url state isDraft author {{ login }} createdAt updatedAt body
+          labels(first: 30) {{ nodes {{ id name color }} }} assignees(first: 20) {{ nodes {{ id login }} }} comments {{ totalCount }}
+          baseRefName headRefName changedFiles additions deletions
+          reviewRequests(first: 20) {{ nodes {{ requestedReviewer {{ ... on User {{ login }} ... on Team {{ name }} }} }} }}
+          latestReviews(first: 20) {{ nodes {{ author {{ login }} state }} }}
+          statusCheckRollup {{ contexts(first: 100) {{ nodes {{ __typename
+            ... on CheckRun {{ name status conclusion detailsUrl }}
+            ... on StatusContext {{ context state targetUrl }} }} }} }}
+          files(first: 100) {{ nodes {{ path additions deletions changeType }} }}
+          timelineItems(last: 60, itemTypes: [ISSUE_COMMENT, CLOSED_EVENT, REOPENED_EVENT, LABELED_EVENT, ASSIGNED_EVENT, CROSS_REFERENCED_EVENT,
+            PULL_REQUEST_REVIEW, PULL_REQUEST_COMMIT, MERGED_EVENT, READY_FOR_REVIEW_EVENT, CONVERT_TO_DRAFT_EVENT, REVIEW_REQUESTED_EVENT]) {{ nodes {{ {EVENTS} {PULL_EVENTS} }} }} }}
+      }} }} }}"
+    )
+}
+
+#[derive(Deserialize)]
+struct Nodes<T> {
+    #[serde(default = "Vec::new")]
+    nodes: Vec<Option<T>>,
+}
+
+impl<T> Nodes<T> {
+    fn list(self) -> Vec<T> {
+        self.nodes.into_iter().flatten().collect()
+    }
+}
+
+#[derive(Deserialize)]
+struct Login {
+    login: String,
+}
+
+#[derive(Deserialize)]
+struct Count {
+    #[serde(rename = "totalCount")]
+    total_count: i64,
+}
+
+/// A user or a team; teams show by name.
+#[derive(Deserialize)]
+struct Who {
+    login: Option<String>,
+    name: Option<String>,
+}
+
+impl Who {
+    fn name(self) -> Option<String> {
+        self.login.or(self.name)
+    }
+}
+
+#[derive(Deserialize)]
+struct Titled {
+    title: Option<String>,
+    url: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct LabelName {
+    name: String,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct CommitInfo {
+    message_headline: String,
+    committed_date: String,
+    author: Option<CommitAuthor>,
+}
+
+#[derive(Deserialize)]
+struct CommitAuthor {
+    user: Option<Login>,
+    name: Option<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(tag = "__typename")]
+enum RawEvent {
+    IssueComment { id: String, author: Option<Login>, #[serde(rename = "createdAt")] created_at: String, body: String, url: String },
+    PullRequestReview { id: String, author: Option<Login>, #[serde(rename = "createdAt")] created_at: String, body: String, state: String, url: String },
+    PullRequestCommit { id: String, url: String, commit: CommitInfo },
+    ClosedEvent { id: String, actor: Option<Login>, #[serde(rename = "createdAt")] created_at: String },
+    ReopenedEvent { id: String, actor: Option<Login>, #[serde(rename = "createdAt")] created_at: String },
+    MergedEvent { id: String, actor: Option<Login>, #[serde(rename = "createdAt")] created_at: String },
+    ReadyForReviewEvent { id: String, actor: Option<Login>, #[serde(rename = "createdAt")] created_at: String },
+    ConvertToDraftEvent { id: String, actor: Option<Login>, #[serde(rename = "createdAt")] created_at: String },
+    ReviewRequestedEvent { id: String, actor: Option<Login>, #[serde(rename = "createdAt")] created_at: String, #[serde(rename = "requestedReviewer")] requested_reviewer: Option<Who> },
+    LabeledEvent { id: String, actor: Option<Login>, #[serde(rename = "createdAt")] created_at: String, label: LabelName },
+    AssignedEvent { id: String, actor: Option<Login>, #[serde(rename = "createdAt")] created_at: String, assignee: Option<Who> },
+    CrossReferencedEvent { id: String, actor: Option<Login>, #[serde(rename = "createdAt")] created_at: String, source: Titled },
+    #[serde(other)]
+    Other,
+}
+
+fn login(who: Option<Login>) -> Option<String> {
+    who.map(|who| who.login)
+}
+
+impl RawEvent {
+    fn event(self) -> Option<Event> {
+        let plain = |id, kind, actor, at| Event { id, kind, actor: login(actor), at, body: None, detail: None, url: None };
+        Some(match self {
+            Self::IssueComment { id, author, created_at, body, url } => Event { body: Some(body), url: Some(url), ..plain(id, "comment", author, created_at) },
+            Self::PullRequestReview { id, author, created_at, body, state, url } => Event {
+                body: Some(body).filter(|body| !body.trim().is_empty()),
+                detail: Some(state),
+                url: Some(url),
+                ..plain(id, "review", author, created_at)
+            },
+            Self::PullRequestCommit { id, url, commit } => Event {
+                id,
+                kind: "commit",
+                actor: commit.author.and_then(|author| login(author.user).or(author.name)),
+                at: commit.committed_date,
+                body: None,
+                detail: Some(commit.message_headline),
+                url: Some(url),
+            },
+            Self::ClosedEvent { id, actor, created_at } => plain(id, "closed", actor, created_at),
+            Self::ReopenedEvent { id, actor, created_at } => plain(id, "reopened", actor, created_at),
+            Self::MergedEvent { id, actor, created_at } => plain(id, "merged", actor, created_at),
+            Self::ReadyForReviewEvent { id, actor, created_at } => plain(id, "ready", actor, created_at),
+            Self::ConvertToDraftEvent { id, actor, created_at } => plain(id, "draft", actor, created_at),
+            Self::ReviewRequestedEvent { id, actor, created_at, requested_reviewer } => Event {
+                detail: requested_reviewer.and_then(Who::name),
+                ..plain(id, "review_requested", actor, created_at)
+            },
+            Self::LabeledEvent { id, actor, created_at, label } => Event { detail: Some(label.name), ..plain(id, "labeled", actor, created_at) },
+            Self::AssignedEvent { id, actor, created_at, assignee } => Event { detail: assignee.and_then(Who::name), ..plain(id, "assigned", actor, created_at) },
+            Self::CrossReferencedEvent { id, actor, created_at, source } => Event {
+                detail: source.title,
+                url: source.url,
+                ..plain(id, "referenced", actor, created_at)
+            },
+            Self::Other => return None,
+        })
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(tag = "__typename")]
+enum RawContext {
+    CheckRun { name: String, status: String, conclusion: Option<String>, #[serde(rename = "detailsUrl")] details_url: Option<String> },
+    StatusContext { context: String, state: String, #[serde(rename = "targetUrl")] target_url: Option<String> },
+}
+
+impl RawContext {
+    fn check(self) -> Check {
+        match self {
+            Self::CheckRun { name, status, conclusion, details_url } => Check {
+                name,
+                state: match (status.as_str(), conclusion.as_deref()) {
+                    (s, _) if s != "COMPLETED" => "pending",
+                    (_, Some("SUCCESS")) => "success",
+                    (_, Some("NEUTRAL" | "SKIPPED")) => "skipped",
+                    _ => "failure", // FAILURE, TIMED_OUT, CANCELLED, ACTION_REQUIRED, STARTUP_FAILURE, STALE
+                },
+                url: details_url,
+            },
+            Self::StatusContext { context, state, target_url } => Check {
+                name: context,
+                state: match state.as_str() {
+                    "SUCCESS" => "success",
+                    "PENDING" | "EXPECTED" => "pending",
+                    _ => "failure",
+                },
+                url: target_url,
+            },
+        }
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct RawFile {
+    path: String,
+    additions: i64,
+    deletions: i64,
+    change_type: String,
+}
+
+#[derive(Deserialize)]
+struct RawReview {
+    author: Option<Login>,
+    state: String,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct RawRequest {
+    requested_reviewer: Option<Who>,
+}
+
+#[derive(Deserialize)]
+struct Rollup {
+    contexts: Nodes<RawContext>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct RawItem {
+    #[serde(rename = "__typename")]
+    typename: String,
+    id: String,
+    number: i64,
+    title: String,
+    url: String,
+    state: String,
+    #[serde(default)]
+    is_draft: bool,
+    author: Option<Login>,
+    created_at: String,
+    updated_at: String,
+    body: String,
+    labels: Option<Nodes<Label>>,
+    assignees: Nodes<Person>,
+    comments: Count,
+    timeline_items: Nodes<RawEvent>,
+    base_ref_name: Option<String>,
+    head_ref_name: Option<String>,
+    #[serde(default)]
+    changed_files: i64,
+    #[serde(default)]
+    additions: i64,
+    #[serde(default)]
+    deletions: i64,
+    review_requests: Option<Nodes<RawRequest>>,
+    latest_reviews: Option<Nodes<RawReview>>,
+    status_check_rollup: Option<Rollup>,
+    files: Option<Nodes<RawFile>>,
+}
+
+impl RawItem {
+    fn details(self, repo: String) -> ItemDetails {
+        let pull = self.typename == "PullRequest";
+        let state = match self.state.as_str() {
+            "OPEN" if self.is_draft => "draft".to_owned(),
+            other => other.to_ascii_lowercase(),
+        };
+        // Latest review per person, then requested reviewers who have not reviewed yet.
+        let mut reviewers: Vec<Reviewer> = self
+            .latest_reviews
+            .map(Nodes::list)
+            .unwrap_or_default()
+            .into_iter()
+            .filter_map(|review| Some(Reviewer { login: review.author?.login, state: Some(review.state) }))
+            .collect();
+        for name in self.review_requests.map(Nodes::list).unwrap_or_default().into_iter().filter_map(|request| request.requested_reviewer?.name()) {
+            if !reviewers.iter().any(|reviewer| reviewer.login == name) {
+                reviewers.push(Reviewer { login: name, state: None });
+            }
+        }
+        ItemDetails {
+            id: self.id,
+            kind: if pull { "pull_request" } else { "issue" },
+            repo,
+            number: self.number,
+            title: self.title,
+            url: self.url,
+            state,
+            author: login(self.author),
+            created_at: self.created_at,
+            updated_at: self.updated_at,
+            body: self.body,
+            labels: self.labels.map(Nodes::list).unwrap_or_default(),
+            assignees: self.assignees.list(),
+            comments: self.comments.total_count,
+            timeline: self.timeline_items.list().into_iter().filter_map(RawEvent::event).collect(),
+            pull: pull.then(|| PullDetails {
+                base: self.base_ref_name.unwrap_or_default(),
+                head: self.head_ref_name.unwrap_or_default(),
+                is_draft: self.is_draft,
+                changed_files: self.changed_files,
+                additions: self.additions,
+                deletions: self.deletions,
+                reviewers,
+                checks: self.status_check_rollup.map(|rollup| rollup.contexts.list().into_iter().map(RawContext::check).collect()).unwrap_or_default(),
+                files: self
+                    .files
+                    .map(Nodes::list)
+                    .unwrap_or_default()
+                    .into_iter()
+                    .map(|file| FileChange { path: file.path, additions: file.additions, deletions: file.deletions, change_type: file.change_type.to_ascii_lowercase() })
+                    .collect(),
+            }),
+        }
+    }
+}
+
+fn split(slug: &str) -> (&str, &str) {
+    slug.split_once('/').unwrap_or((slug, ""))
+}
+
+/// Everything the preview shows about one issue or pull request.
+pub async fn item(gql: &dyn GraphQl, url: &str) -> Result<ItemDetails> {
+    #[derive(Deserialize)]
+    #[serde(rename_all = "camelCase")]
+    struct Repo {
+        name_with_owner: String,
+        issue_or_pull_request: Option<RawItem>,
+    }
+    #[derive(Deserialize)]
+    struct Reply {
+        repository: Option<Repo>,
+    }
+    let (slug, number) = parse_item_url(url)?;
+    let (owner, name) = split(&slug);
+    let reply: Reply = ask(gql, &details_query(), json!({ "owner": owner, "name": name, "number": number })).await?;
+    let repo = reply.repository.context("GitHub could not find the repository, or this account cannot open it.")?;
+    let raw = repo.issue_or_pull_request.with_context(|| format!("GitHub could not find #{number} in {slug}."))?;
+    Ok(raw.details(repo.name_with_owner))
+}
+
+/// Labels of a repository whose name contains `search`, for the label picker.
+pub async fn labels(gql: &dyn GraphQl, repo: &str, search: &str) -> Result<Vec<Label>> {
+    #[derive(Deserialize)]
+    struct Repo {
+        labels: Option<Nodes<Label>>,
+    }
+    #[derive(Deserialize)]
+    struct Reply {
+        repository: Option<Repo>,
+    }
+    let slug = parse_slug(repo)?;
+    let (owner, name) = split(&slug);
+    let reply: Reply = ask(
+        gql,
+        "query($owner: String!, $name: String!, $search: String) { repository(owner: $owner, name: $name) { labels(first: 100, query: $search) { nodes { id name color } } } }",
+        json!({ "owner": owner, "name": name, "search": search.trim() }),
+    )
+    .await?;
+    Ok(reply.repository.and_then(|repo| repo.labels).map(Nodes::list).unwrap_or_default())
+}
+
+/// People who can be assigned in a repository (also the reviewers GitHub offers), for the people pickers.
+pub async fn people(gql: &dyn GraphQl, repo: &str, search: &str) -> Result<Vec<Person>> {
+    #[derive(Deserialize)]
+    #[serde(rename_all = "camelCase")]
+    struct Repo {
+        assignable_users: Option<Nodes<Person>>,
+    }
+    #[derive(Deserialize)]
+    struct Reply {
+        repository: Option<Repo>,
+    }
+    let slug = parse_slug(repo)?;
+    let (owner, name) = split(&slug);
+    let reply: Reply = ask(
+        gql,
+        "query($owner: String!, $name: String!, $search: String) { repository(owner: $owner, name: $name) { assignableUsers(first: 50, query: $search) { nodes { id login } } } }",
+        json!({ "owner": owner, "name": name, "search": search.trim() }),
+    )
+    .await?;
+    Ok(reply.repository.and_then(|repo| repo.assignable_users).map(Nodes::list).unwrap_or_default())
+}
+
+// ---- writing ----
+
+/// Node ids come back from the webview, so they are checked before they reach GitHub.
+fn node_id(id: &str) -> Result<&str> {
+    let id = id.trim();
+    if id.is_empty() || id.len() > 100 || !id.bytes().all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'-' | b'=')) {
+        bail!("Invalid GitHub id");
+    }
+    Ok(id)
+}
+
+pub async fn mark_ready(gql: &dyn GraphQl, pull_id: &str) -> Result<()> {
+    gql.run(
+        "mutation($id: ID!) { markPullRequestReadyForReview(input: { pullRequestId: $id }) { clientMutationId } }",
+        json!({ "id": node_id(pull_id)? }),
+    )
+    .await?;
+    Ok(())
+}
+
+pub async fn request_reviewer(gql: &dyn GraphQl, pull_id: &str, user_id: &str) -> Result<()> {
+    // union keeps the reviewers already requested.
+    gql.run(
+        "mutation($id: ID!, $users: [ID!]) { requestReviews(input: { pullRequestId: $id, userIds: $users, union: true }) { clientMutationId } }",
+        json!({ "id": node_id(pull_id)?, "users": [node_id(user_id)?] }),
+    )
+    .await?;
+    Ok(())
+}
+
+pub async fn set_label(gql: &dyn GraphQl, item_id: &str, label_id: &str, on: bool) -> Result<()> {
+    let query = if on {
+        "mutation($id: ID!, $labels: [ID!]!) { addLabelsToLabelable(input: { labelableId: $id, labelIds: $labels }) { clientMutationId } }"
+    } else {
+        "mutation($id: ID!, $labels: [ID!]!) { removeLabelsFromLabelable(input: { labelableId: $id, labelIds: $labels }) { clientMutationId } }"
+    };
+    gql.run(query, json!({ "id": node_id(item_id)?, "labels": [node_id(label_id)?] })).await?;
+    Ok(())
+}
+
+pub async fn set_assignee(gql: &dyn GraphQl, item_id: &str, user_id: &str, on: bool) -> Result<()> {
+    let query = if on {
+        "mutation($id: ID!, $users: [ID!]!) { addAssigneesToAssignable(input: { assignableId: $id, assigneeIds: $users }) { clientMutationId } }"
+    } else {
+        "mutation($id: ID!, $users: [ID!]!) { removeAssigneesFromAssignable(input: { assignableId: $id, assigneeIds: $users }) { clientMutationId } }"
+    };
+    gql.run(query, json!({ "id": node_id(item_id)?, "users": [node_id(user_id)?] })).await?;
+    Ok(())
+}
+
+pub const MAX_COMMENT: usize = 65_536;
+
+pub async fn comment(gql: &dyn GraphQl, item_id: &str, body: &str) -> Result<()> {
+    let body = body.trim();
+    if body.is_empty() {
+        bail!("Write a comment first");
+    }
+    if body.chars().count() > MAX_COMMENT {
+        bail!("A comment can have at most {MAX_COMMENT} characters");
+    }
+    gql.run(
+        "mutation($id: ID!, $body: String!) { addComment(input: { subjectId: $id, body: $body }) { clientMutationId } }",
+        json!({ "id": node_id(item_id)?, "body": body }),
+    )
+    .await?;
+    Ok(())
+}
+
+#[cfg(test)]
+pub mod tests {
+    use super::*;
+    use std::sync::Mutex;
+
+    /// Answers every call with the next canned reply and records what was sent. Never reaches GitHub.
+    pub struct Fake {
+        replies: Mutex<Vec<Value>>,
+        pub calls: Mutex<Vec<(String, Value)>>,
+    }
+
+    impl Fake {
+        pub fn new(replies: Vec<Value>) -> Self {
+            Self { replies: Mutex::new(replies.into_iter().rev().collect()), calls: Mutex::new(Vec::new()) }
+        }
+        fn sent(&self) -> Vec<(String, Value)> {
+            self.calls.lock().unwrap().clone()
+        }
+    }
+
+    #[async_trait]
+    impl GraphQl for Fake {
+        async fn run(&self, query: &str, variables: Value) -> Result<Value> {
+            self.calls.lock().unwrap().push((query.to_owned(), variables));
+            Ok(self.replies.lock().unwrap().pop().unwrap_or(json!({})))
+        }
+    }
+
+    /// A made-up pull request in the shape GitHub returns it.
+    pub fn fake_pull() -> Value {
+        serde_json::from_str(include_str!("fixtures/fake_pull.json")).unwrap()
+    }
+
+    #[test]
+    fn item_urls_are_checked() {
+        assert_eq!(parse_item_url("https://github.com/Acme/Widgets/pull/42").unwrap(), ("acme/widgets".into(), 42));
+        assert_eq!(parse_item_url("https://github.com/acme/widgets/issues/7").unwrap().1, 7);
+        for bad in ["http://github.com/a/b/pull/1", "https://evil.test/a/b/pull/1", "https://github.com/a/b/pull/x", "https://github.com/a/b/pull/0", "https://github.com/a/../pull/1", "https://github.com/a/b/tree/1"] {
+            assert!(parse_item_url(bad).is_err(), "{bad}");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_pull_request_reads_into_the_preview_shape() {
+        let fake = Fake::new(vec![fake_pull()]);
+        let details = item(&fake, "https://github.com/acme/widgets/pull/42").await.unwrap();
+        assert_eq!(fake.sent()[0].1, json!({ "owner": "acme", "name": "widgets", "number": 42 }));
+        assert_eq!((details.kind, details.state.as_str(), details.comments), ("pull_request", "draft", 2));
+        let pull = details.pull.unwrap();
+        assert_eq!((pull.base.as_str(), pull.head.as_str(), pull.changed_files), ("main", "feature/picker", 3));
+        // Reviewed people keep their review; requested ones (users and teams) follow without a state, once each.
+        let reviewers: Vec<_> = pull.reviewers.iter().map(|r| (r.login.as_str(), r.state.as_deref())).collect();
+        assert_eq!(reviewers, vec![("cy", Some("APPROVED")), ("bob", None), ("core-team", None)]);
+        let states: Vec<_> = pull.checks.iter().map(|check| check.state).collect();
+        assert_eq!(states, vec!["success", "failure", "pending", "skipped", "success"]);
+        let kinds: Vec<_> = details.timeline.iter().map(|event| event.kind).collect();
+        assert_eq!(kinds, vec!["commit", "comment", "review", "review_requested"], "unknown events are skipped");
+        assert_eq!(details.timeline[0].actor.as_deref(), Some("Ann A"), "a commit without a GitHub user shows the author name");
+        assert_eq!(details.timeline[2].body, None, "an empty review body is dropped");
+    }
+
+    #[tokio::test]
+    async fn write_actions_send_the_right_mutations_and_reject_bad_input() {
+        let fake = Fake::new(vec![]);
+        mark_ready(&fake, "PR_fake1").await.unwrap();
+        request_reviewer(&fake, "PR_fake1", "U_bob").await.unwrap();
+        set_label(&fake, "PR_fake1", "LA_ui", true).await.unwrap();
+        set_label(&fake, "PR_fake1", "LA_ui", false).await.unwrap();
+        set_assignee(&fake, "I_fake2", "U_ann", true).await.unwrap();
+        comment(&fake, "PR_fake1", "  Thanks!  ").await.unwrap();
+        let sent = fake.sent();
+        let names: Vec<_> = sent.iter().map(|(query, _)| query.split(['(', '{']).nth(2).unwrap_or_default().split_whitespace().next().unwrap_or_default().to_owned()).collect();
+        assert_eq!(names, ["markPullRequestReadyForReview", "requestReviews", "addLabelsToLabelable", "removeLabelsFromLabelable", "addAssigneesToAssignable", "addComment"]);
+        assert_eq!(sent[1].1, json!({ "id": "PR_fake1", "users": ["U_bob"] }));
+        assert_eq!(sent[5].1, json!({ "id": "PR_fake1", "body": "Thanks!" }));
+
+        assert!(comment(&fake, "PR_fake1", "   ").await.is_err());
+        assert!(comment(&fake, "PR_fake1", &"x".repeat(MAX_COMMENT + 1)).await.is_err());
+        assert!(mark_ready(&fake, "PR_1\"}) { evil }").await.is_err());
+        assert_eq!(fake.sent().len(), 6, "rejected input never reaches GitHub");
+    }
+}

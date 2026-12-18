@@ -1,0 +1,354 @@
+import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
+import { getVersion } from '@tauri-apps/api/app'
+import { ArrowLeft, Check, ChevronDown, CircleUser, FolderGit2, Keyboard, Minus, Monitor, Moon, Palette, Plus, RefreshCw, Search, Sun, Terminal, TriangleAlert, type LucideIcon } from 'lucide-react'
+import type { GitHubCliStatus } from '@/api'
+import { Notice } from '@/components/shared/notice'
+import { SearchInput } from '@/components/shared/search-input'
+import { Button, IconButton } from '@/components/ui/button'
+import { controlStyles } from '@/components/ui/input'
+import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover'
+import { ToggleGroup, ToggleGroupItem } from '@/components/ui/toggle-group'
+import { AddRepositoryButtons, Repositories } from '@/features/repositories/repositories'
+import { CODE_SIZE, ZOOM_STEPS, defaultFontLabel, fontChoices, fontFamilies, nextCodeSize, nextZoom, setDisplay, useDisplay, type FontKind } from '@/lib/display'
+import { keys, overlayTitleBar } from '@/lib/platform'
+import { pickTheme, resolveColors, themeModes, type Appearance, type ThemeMode, type ThemeState } from '@/lib/theme'
+import { cn } from '@/lib/utils'
+
+const pages = {
+  appearance: { group: 'App', title: 'Appearance', icon: Palette, description: 'Themes, fonts and zoom, saved on this device.', terms: 'theme dark light system color custom palette json font typeface monospace code size zoom scale' },
+  shortcuts: { group: 'App', title: 'Shortcuts', icon: Keyboard, description: 'Keys that work in the main window.', terms: 'keyboard keys shortcut j k archive snooze pin' },
+  github: { group: 'Sources', title: 'GitHub', icon: CircleUser, description: 'GitDeck uses the account signed in to the GitHub CLI before a token saved for a repository.', terms: 'account login gh cli token sign in' },
+  repositories: { group: 'Sources', title: 'Repositories', icon: FolderGit2, description: 'Repositories GitDeck syncs, their connection and their local checkout.', terms: 'repository folder checkout sync token connect git status' },
+  t3: { group: 'Integrations', title: 'T3 Code', icon: Terminal, description: 'Start supervised T3 sessions for issues and pull requests.', terms: 't3 workflow session thread link integration' },
+} satisfies Record<string, { group: string; title: string; icon: LucideIcon; description: string; terms: string }>
+
+export type SettingsPage = keyof typeof pages
+
+const modeIcons = { system: Monitor, light: Sun, dark: Moon }
+
+function Group({ title, children }: { title: string; children: ReactNode }) {
+  return <section className="mt-[26px]">
+    <h2 className="mb-1.5 text-[13px] font-semibold">{title}</h2>
+    <div>{children}</div>
+  </section>
+}
+
+function Row({ label, description, children }: { label: string; description?: ReactNode; children?: ReactNode }) {
+  return <div className="flex items-center gap-6 border-t border-border-subtle py-[11px]">
+    <div className="min-w-0 flex-1">
+      <div className="text-[13px] font-medium">{label}</div>
+      {description && <div className="mt-0.5 text-xs leading-[17px] text-subtle-foreground">{description}</div>}
+    </div>
+    {children && <div className="flex shrink-0 flex-wrap items-center justify-end gap-2">{children}</div>}
+  </div>
+}
+
+function Keys({ value }: { value: string[] }) {
+  return <span className="flex items-center gap-1">{value.map((key, index) => key === 'then' || key === 'or'
+    ? <span key={index} className="px-0.5 text-[11px] text-muted-foreground">{key}</span>
+    : <kbd key={index} className="kbd h-5 min-w-5 text-[11px]">{key}</kbd>)}</span>
+}
+
+const shortcutGroups: { title: string; rows: [string, string[]][] }[] = [
+  { title: 'Navigation', rows: [
+    ['Next item / previous item', ['j', 'or', 'k']],
+    ['Open the selected item', ['↩']],
+    ['Inbox / Board', [keys('⌘', '1'), 'or', keys('⌘', '2')]],
+    ['Filter the current view', [keys('⌘', 'F')]],
+    ['Go to All, Assigned, Created, Pull requests, Issues, Snoozed', ['g', 'then', 'a · m · c · p · i · s']],
+    ['Settings', [keys('⌘', ',')]],
+  ] },
+  { title: 'Actions', rows: [
+    ['Archive until there is new activity', ['e']],
+    ['Snooze…', ['s']],
+    ['Pin to the top of its group', ['p']],
+    ['Mark as read / unread', ['u']],
+    ['Open on GitHub', ['o']],
+    ['Post the comment you are writing', [keys('⌘', '↩')]],
+    ['Sync now (and reload the project board)', [keys('⌘', 'R')]],
+  ] },
+  { title: 'Window', rows: [
+    ['Show or hide the inspector', [keys('⌥', '⌘', 'I')]],
+    ['Show or hide the sidebar', [keys('⌃', '⌘', 'S')]],
+    ['Shrink an expanded preview, close the inspector overlay or settings', ['esc']],
+    ['Zoom in / zoom out / actual size', [keys('⌘', '='), 'or', keys('⌘', '-'), 'or', keys('⌘', '0')]],
+  ] },
+]
+
+export function GitHubCliSummary({ status }: { status: GitHubCliStatus | null }) {
+  if (!status) return <span className="text-xs text-muted-foreground">Checking…</span>
+  if (status.login) return <span className="flex items-center gap-1.5 text-xs"><span className="size-1.5 rounded-full bg-success" aria-hidden="true" /> Signed in as <strong>{status.login}</strong></span>
+  if (!status.installed) return <span className="text-xs text-muted-foreground">Not installed</span>
+  if (status.error) return <span className="text-xs text-destructive">Token rejected</span>
+  return <span className="text-xs text-muted-foreground">Not signed in</span>
+}
+
+const previewColors = ['primary', 'destructive', 'success', 'warning', 'violet'] as const
+
+/** Theme cards for one appearance: window color, a text bar and the accent and status colors. */
+function ThemeChoices({ state, appearance }: { state: ThemeState; appearance: Appearance }) {
+  const { theme, setTheme, themes } = state
+  const value = pickTheme(theme, themes.filter(set => set.custom), appearance === 'dark').id
+  const label = appearance === 'dark' ? 'Dark' : 'Light'
+  return <section className="mt-[26px]">
+    <h2 className="mb-2.5 text-[13px] font-semibold">{label}</h2>
+    <div role="radiogroup" aria-label={`${label} themes`} className="grid grid-cols-[repeat(auto-fill,minmax(150px,1fr))] gap-3">
+      {themes.filter(set => set.appearance === appearance).map(set => {
+        const colors = resolveColors(set)
+        const selected = set.id === value
+        return <button key={set.id} type="button" role="radio" aria-checked={selected} title={set.custom ? `${set.name} · ${set.id.slice(7)}.json` : set.name}
+          onClick={() => setTheme({ [appearance]: set.id })}
+          className="flex min-w-0 flex-col gap-2 rounded-[10px] border-2 border-transparent bg-muted p-2 text-left outline-none hover:bg-accent focus-visible:ring-[3px] focus-visible:ring-ring/40 aria-checked:border-primary">
+          <span aria-hidden="true" className="flex h-14 w-full flex-col gap-2 overflow-hidden rounded-md border p-2" style={{ backgroundColor: colors.background, borderColor: colors.border }}>
+            <span className="h-1 w-1/2 rounded-full" style={{ backgroundColor: colors.foreground }} />
+            <span className="flex gap-1">{previewColors.map(key => <span key={key} className="size-2.5 rounded-full" style={{ backgroundColor: colors[key] }} />)}</span>
+          </span>
+          <span className="flex w-full items-center gap-1.5 text-[12.5px]">
+            <span className="truncate">{set.name}</span>
+            {selected && <Check size={13} aria-hidden="true" className="shrink-0 text-primary" />}
+          </span>
+        </button>
+      })}
+    </div>
+  </section>
+}
+
+/** Searchable list of the installed families; the first entry restores the default stack. */
+function FontPicker({ kind, value, onChange }: { kind: FontKind; value: string; onChange: (family: string) => void }) {
+  const [open, setOpen] = useState(false)
+  const [query, setQuery] = useState('')
+  const [families, setFamilies] = useState<string[]>([])
+  useEffect(() => { if (open) void fontFamilies().then(setFamilies) }, [open])
+  const choices = useMemo(() => fontChoices(kind, families), [kind, families])
+  const needle = query.trim().toLowerCase()
+  const shown = ['', ...choices].filter(family => !needle || (family || defaultFontLabel[kind]).toLowerCase().includes(needle))
+  const generic = kind === 'ui' ? 'sans-serif' : 'monospace'
+  const label = kind === 'ui' ? 'Interface font' : 'Code font'
+  const pick = (family: string) => { onChange(family); setOpen(false) }
+
+  return <Popover open={open} onOpenChange={next => { setOpen(next); if (!next) setQuery('') }}>
+    <PopoverTrigger aria-label={label} className={cn(controlStyles, 'flex w-[220px] items-center justify-between gap-2 hover:bg-accent')}>
+      <span className="truncate" style={value ? { fontFamily: `'${value}', ${generic}` } : undefined}>{value || defaultFontLabel[kind]}</span>
+      <ChevronDown size={13} aria-hidden="true" className="shrink-0 text-muted-foreground" />
+    </PopoverTrigger>
+    <PopoverContent align="end" aria-label={label} className="flex w-[280px] flex-col gap-1.5 p-1.5">
+      <SearchInput autoFocus containerClassName="h-7" aria-label={`Search ${label.toLowerCase()}`} placeholder="Search fonts" value={query}
+        onChange={event => setQuery(event.target.value)}
+        onKeyDown={event => { if (event.key === 'Enter' && shown.length) { event.preventDefault(); pick(shown[0]) } }} />
+      <div role="listbox" aria-label={label} className="max-h-72 overflow-y-auto">
+        {shown.map(family => {
+          const selected = family === value
+          return <button key={family || 'default'} type="button" role="option" aria-selected={selected} onClick={() => pick(family)}
+            className="flex h-7 w-full items-center gap-2 rounded-md px-2 text-left text-[13px] outline-none hover:bg-accent focus-visible:bg-accent">
+            <span className="min-w-0 flex-1 truncate" style={family ? { fontFamily: `'${family}', ${generic}` } : undefined}>{family || defaultFontLabel[kind]}</span>
+            {!family && <span className="text-[11px] text-muted-foreground">Default</span>}
+            {selected ? <Check size={13} aria-hidden="true" className="shrink-0 text-primary" /> : <span className="w-[13px] shrink-0" />}
+          </button>
+        })}
+        {!shown.length && <p className="px-2 py-3 text-center text-xs text-muted-foreground">No fonts found</p>}
+      </div>
+    </PopoverContent>
+  </Popover>
+}
+
+/** − value + control, with Reset when the value is not the default. */
+function Stepper({ label, value, onStep, onReset, atMin, atMax }: {
+  label: string; value: string; onStep: (dir: 1 | -1) => void; onReset?: () => void; atMin: boolean; atMax: boolean
+}) {
+  return <>
+    {onReset && <Button variant="ghost" size="sm" onClick={onReset} aria-label={`Reset ${label.toLowerCase()}`}>Reset</Button>}
+    <div role="group" aria-label={label} className="grid w-28 grid-cols-[auto_1fr_auto] items-center rounded-md border border-input p-0.5">
+      <IconButton size="icon-sm" label={`Decrease ${label.toLowerCase()}`} disabled={atMin} onClick={() => onStep(-1)}><Minus size={13} /></IconButton>
+      <output aria-label={`Current ${label.toLowerCase()}`} className="text-center text-xs font-medium tabular-nums">{value}</output>
+      <IconButton size="icon-sm" label={`Increase ${label.toLowerCase()}`} disabled={atMax} onClick={() => onStep(1)}><Plus size={13} /></IconButton>
+    </div>
+  </>
+}
+
+function DisplaySettings() {
+  const display = useDisplay()
+  const codeSize = display.codeSize ?? CODE_SIZE.base
+  return <Group title="Fonts and zoom">
+    <Row label="Zoom" description={<>Scales the whole window. Also {keys('⌘', '=')} / {keys('⌘', '-')} / {keys('⌘', '0')}.</>}>
+      <Stepper label="Zoom" value={`${Math.round(display.zoom * 100)}%`} onStep={dir => setDisplay({ zoom: nextZoom(display.zoom, dir) })}
+        onReset={display.zoom !== 1 ? () => setDisplay({ zoom: 1 }) : undefined}
+        atMin={display.zoom <= ZOOM_STEPS[0]} atMax={display.zoom >= ZOOM_STEPS[ZOOM_STEPS.length - 1]} />
+    </Row>
+    <Row label="Interface font" description="Menus, sidebar, lists and item text.">
+      <FontPicker kind="ui" value={display.ui} onChange={family => setDisplay({ ui: family })} />
+    </Row>
+    <Row label="Code font" description="Code blocks, branch names, paths and shortcut keys.">
+      <FontPicker kind="code" value={display.code} onChange={family => setDisplay({ code: family })} />
+    </Row>
+    <Row label="Code font size" description="Code blocks in descriptions and comments, local changes and checkout paths.">
+      <Stepper label="Code font size" value={String(codeSize)} onStep={dir => setDisplay({ codeSize: nextCodeSize(codeSize, dir) })}
+        onReset={display.codeSize !== null ? () => setDisplay({ codeSize: null }) : undefined}
+        atMin={codeSize <= CODE_SIZE.min} atMax={codeSize >= CODE_SIZE.max} />
+    </Row>
+  </Group>
+}
+
+function AppearanceSettings({ state }: { state: ThemeState }) {
+  const { theme, setTheme, folder, reload } = state
+  useEffect(() => void reload(), [reload]) // pick up files added since launch
+  const code = (text: string) => <code className="rounded-sm bg-code px-1 font-mono text-[11.5px]">{text}</code>
+  return <>
+    <Group title="Theme">
+      <Row label="Appearance" description="System follows the light or dark setting of your computer.">
+        <ToggleGroup type="single" aria-label="Theme" value={theme.mode} onValueChange={value => value && setTheme({ mode: value as ThemeMode })}>
+          {themeModes.map(({ value, label }) => {
+            const Icon = modeIcons[value]
+            return <ToggleGroupItem key={value} value={value}><Icon aria-hidden="true" /> {label}</ToggleGroupItem>
+          })}
+        </ToggleGroup>
+      </Row>
+    </Group>
+    <DisplaySettings />
+    <ThemeChoices state={state} appearance="dark" />
+    <ThemeChoices state={state} appearance="light" />
+    <Group title="Custom themes">
+      <Row label="Themes folder" description={<>Drop a {code('.json')} file with {code('background')} and {code('foreground')} in {folder ? code(folder.dir) : 'the themes folder of the desktop app'}. Reopen Settings to reload.</>}>
+        {!folder?.problems.length
+          ? <span className="text-xs text-muted-foreground">{folder ? 'No problems found' : 'Desktop app only'}</span>
+          : <ul aria-label="Theme problems" className="flex max-w-[340px] flex-col gap-1 text-xs">
+            {folder.problems.map((problem, index) => <li key={index} className={problem.skipped ? 'text-destructive' : 'text-warning'}>
+              {problem.file} · {problem.message}{problem.skipped && ' (skipped)'}
+            </li>)}
+          </ul>}
+      </Row>
+    </Group>
+  </>
+}
+
+export type RepositoriesSettings = Parameters<typeof Repositories>[0]
+
+export function Settings({ page, onPage, onBack, appearance, cli, checkingCli, onCheckCli, desktop, repositories, t3 }: {
+  page: SettingsPage
+  onPage: (page: SettingsPage) => void
+  onBack: () => void
+  appearance: ThemeState
+  cli: GitHubCliStatus | null
+  checkingCli: boolean
+  onCheckCli: () => void
+  desktop: boolean
+  repositories: RepositoriesSettings
+  t3: { installing: boolean; onInstall: () => void; onConfigure: () => void; hasLink: boolean }
+}) {
+  const [query, setQuery] = useState('')
+  const [version, setVersion] = useState('')
+  const search = useRef<HTMLInputElement>(null)
+  useEffect(() => { if (desktop) void getVersion().then(setVersion, () => {}) }, [desktop])
+  useEffect(() => {
+    const keyboard = (event: KeyboardEvent) => {
+      if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === 'f') { event.preventDefault(); search.current?.focus() }
+    }
+    document.addEventListener('keydown', keyboard)
+    return () => document.removeEventListener('keydown', keyboard)
+  }, [])
+
+  const terms = query.trim().toLowerCase()
+  const matching = (Object.keys(pages) as SettingsPage[]).filter(key => !terms || `${pages[key].title} ${pages[key].description} ${pages[key].terms}`.toLowerCase().includes(terms))
+  const groups = [...new Set(matching.map(key => pages[key].group))]
+  const current = pages[page]
+  const repoErrors = repositories.repositories.some(repo => repo.syncError)
+
+  return <div className="flex h-full min-h-0">
+    <nav aria-label="Settings sections" className="flex w-64 shrink-0 flex-col border-r bg-sidebar px-3 pb-3">
+      <div data-tauri-drag-region className="flex h-[52px] shrink-0 items-center pl-1.5">
+        {!overlayTitleBar && <span data-tauri-drag-region className="text-[13px] font-semibold">Settings</span>}
+      </div>
+      <button type="button" onClick={onBack} className="flex h-7 w-full items-center gap-2 rounded-md px-2 text-[12.5px] text-subtle-foreground outline-none hover:bg-accent focus-visible:ring-2 focus-visible:ring-ring/40">
+        <ArrowLeft size={14} aria-hidden="true" /><span className="flex-1 text-left">Back to Inbox</span><kbd className="kbd">esc</kbd>
+      </button>
+      <div className="relative mt-2 flex h-[30px] items-center rounded-[7px] bg-secondary text-[12.5px] focus-within:ring-[3px] focus-within:ring-ring/30">
+        <Search size={13} aria-hidden="true" className="pointer-events-none absolute left-[9px] text-muted-foreground" />
+        <input ref={search} type="search" aria-label="Search settings" placeholder="Search settings" value={query} onChange={event => setQuery(event.target.value)}
+          onKeyDown={event => {
+            if (event.key === 'Enter' && matching[0]) onPage(matching[0])
+            if (event.key === 'Escape' && query) { event.stopPropagation(); setQuery('') }
+          }}
+          className="h-full w-full bg-transparent pr-9 pl-7 outline-none [&::-webkit-search-cancel-button]:hidden" />
+        {!query && <kbd className="kbd pointer-events-none absolute right-2">{keys('⌘', 'F')}</kbd>}
+      </div>
+      <div className="mt-0.5 min-h-0 flex-1 overflow-y-auto">
+        {groups.map(group => <div key={group}>
+          <div className="section-label px-2 pt-3.5 pb-[5px]">{group}</div>
+          <div className="flex flex-col gap-px">
+            {matching.filter(key => pages[key].group === group).map(key => {
+              const { title, icon: Icon } = pages[key]
+              const selected = key === page
+              return <button key={key} type="button" aria-current={selected ? 'page' : undefined} onClick={() => onPage(key)}
+                className={cn('flex h-[30px] w-full items-center gap-[9px] rounded-md px-2 text-left text-[13px] outline-none hover:bg-accent focus-visible:ring-2 focus-visible:ring-ring/40',
+                  selected && 'bg-selection font-medium hover:bg-selection')}>
+                <Icon size={16} strokeWidth={1.8} aria-hidden="true" className={selected ? 'text-primary' : 'text-subtle-foreground'} />
+                <span className="min-w-0 flex-1 truncate">{title}</span>
+                {key === 'repositories' && repoErrors && <TriangleAlert size={14} className="text-warning" role="img" aria-label="A repository failed to sync" />}
+                {key === 'github' && cli && !cli.login && <TriangleAlert size={14} className="text-warning" role="img" aria-label="Not signed in" />}
+              </button>
+            })}
+          </div>
+        </div>)}
+        {!matching.length && <p className="px-2 pt-4 text-xs text-muted-foreground">No settings match “{query}”.</p>}
+      </div>
+      <div className="mt-2 flex items-center gap-2 border-t px-2 pt-2.5 text-[11.5px] text-muted-foreground">GitDeck {version}</div>
+    </nav>
+
+    <main className="min-w-0 flex-1 overflow-y-auto bg-background">
+      <div data-tauri-drag-region className="h-[52px]" />
+      <div className="mx-auto max-w-[760px] px-12 pb-10">
+        <div className="flex flex-wrap items-start gap-4">
+          <div className="min-w-0 flex-1">
+            <h1 className="text-[22px] font-semibold tracking-[-0.01em]">{current.title}</h1>
+            <p className="mt-1.5 text-[13px] leading-[19px] text-subtle-foreground">{current.description}</p>
+          </div>
+          {page === 'repositories' && repositories.repositories.length > 0 &&
+            <AddRepositoryButtons adding={repositories.adding} onAddFolder={repositories.onAddFolder} onConnect={() => repositories.onConnect()} />}
+        </div>
+
+        {page === 'appearance' && <AppearanceSettings state={appearance} />}
+
+        {page === 'shortcuts' && shortcutGroups.map(group => <Group key={group.title} title={group.title}>
+          {group.rows.map(([label, value]) => <Row key={label} label={label}><Keys value={value} /></Row>)}
+        </Group>)}
+
+        {page === 'github' && <>
+          <Group title="GitHub CLI">
+            <Row label="Account" description="Used first to read issues and pull requests, and to fill Assigned to me and Created by me.">
+              {desktop ? <GitHubCliSummary status={cli} /> : <span className="text-xs text-muted-foreground">Available in the desktop app</span>}
+              {desktop && <Button size="sm" disabled={checkingCli} onClick={onCheckCli}>
+                <RefreshCw size={12} className={checkingCli ? 'animate-spin' : undefined} /> Check again
+              </Button>}
+            </Row>
+            {desktop && cli && !cli.login && <div className="mb-2 flex items-start gap-2 rounded-lg bg-muted p-3 text-xs leading-relaxed text-subtle-foreground">
+              <Terminal size={14} className="mt-0.5 shrink-0" aria-hidden="true" />
+              <span>
+                {cli.installed ? 'Run ' : 'Install the GitHub CLI, then run '}
+                <code className="rounded-sm bg-background px-1 py-0.5 font-mono text-foreground">gh auth login</code>
+                {' '}and select Check again. Set GITDECK_GH if gh is installed outside the usual locations.
+              </span>
+            </div>}
+            {cli?.error && <Notice notice={{ message: cli.error, error: true }} />}
+          </Group>
+          <Group title="Tokens">
+            <Row label="Tokens saved for repositories" description="Stored in the system credential store. Add or replace one from Repositories › Connection.">
+              <span className="text-xs text-muted-foreground">{repositories.repositories.filter(repo => repo.hasToken).length} saved</span>
+              <Button size="sm" onClick={() => onPage('repositories')}>Repositories</Button>
+            </Row>
+          </Group>
+        </>}
+
+        {page === 'repositories' && <Repositories {...repositories} />}
+
+        {page === 't3' && <Group title="Sessions">
+          <Row label="Supervised workflow" description="New sessions ask for approval before running commands or editing files. In T3 Code, turn on Settings › Labs › Workflows.">
+            <Button size="sm" disabled={!desktop || t3.installing} onClick={t3.onInstall}>{t3.installing ? 'Installing…' : 'Install workflow'}</Button>
+          </Row>
+          <Row label="Thread links" description={t3.hasLink ? 'Open in T3 uses the environment of the saved thread link.' : 'Paste a thread link from T3 Code so older sessions can open in T3.'}>
+            <span className="text-xs text-muted-foreground">{t3.hasLink ? 'Configured' : 'Not set'}</span>
+            <Button size="sm" disabled={!desktop} onClick={t3.onConfigure}>Configure link…</Button>
+          </Row>
+        </Group>}
+      </div>
+    </main>
+  </div>
+}

@@ -1,0 +1,249 @@
+import { useCallback, useEffect, useRef, useState, type ReactNode, type RefObject } from 'react'
+import { Check, ChevronDown, CircleDashed, ExternalLink, KanbanSquare, TriangleAlert } from 'lucide-react'
+import { api, desktop, type ProjectBoard, type ProjectCard, type ProjectColor, type ProjectRef } from '@/api'
+import { EmptyState } from '@/components/shared/empty-state'
+import { SearchInput } from '@/components/shared/search-input'
+import { Button, IconButton } from '@/components/ui/button'
+import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover'
+import { errorText } from '@/lib/format'
+import { cn } from '@/lib/utils'
+import { UserAvatar, WorkKindIcon, WorkStatus } from './work-item-meta'
+
+/* The board shows one GitHub project (v2), read live: columns are its Status options, items those GitHub's filter keeps. */
+
+export type ProjectSelection = { owner: string; number: number; title: string; filter: string }
+
+const selectionKey = 'gitdeck.project'
+
+function loadSelection(): ProjectSelection | null {
+  try {
+    const saved = JSON.parse(localStorage.getItem(selectionKey) || 'null')
+    if (typeof saved?.owner !== 'string' || !Number.isInteger(saved.number)) return null
+    return { owner: saved.owner, number: saved.number, title: typeof saved.title === 'string' ? saved.title : `#${saved.number}`, filter: typeof saved.filter === 'string' ? saved.filter : '' }
+  } catch {
+    return null
+  }
+}
+
+/** The chosen project and its board, fetched while the board is on screen. */
+export function useProjectBoard(active: boolean) {
+  const [selection, setSelection] = useState(loadSelection)
+  const [board, setBoard] = useState<ProjectBoard | null>(null)
+  const [loading, setLoading] = useState(false)
+  const [error, setError] = useState<string | null>(null)
+  const [reloads, setReloads] = useState(0)
+
+  const choose = useCallback((next: ProjectSelection) => {
+    setSelection(current => {
+      if (current?.owner !== next.owner || current.number !== next.number) setBoard(null)
+      localStorage.setItem(selectionKey, JSON.stringify(next))
+      return next
+    })
+  }, [])
+  const reload = useCallback(() => setReloads(count => count + 1), [])
+
+  const { owner, number, filter } = selection ?? {}
+  useEffect(() => {
+    if (!active || !desktop || owner === undefined || number === undefined) return
+    let stale = false
+    setLoading(true)
+    setError(null)
+    api.projectBoard(owner, number, filter ?? '')
+      .then(result => { if (!stale) setBoard(result) }, failure => { if (!stale) setError(errorText(failure)) })
+      .finally(() => { if (!stale) setLoading(false) })
+    return () => { stale = true }
+  }, [active, owner, number, filter, reloads])
+
+  return { selection, board, loading, error, choose, reload }
+}
+
+export type ProjectBoardState = ReturnType<typeof useProjectBoard>
+
+/** Searchable list of open projects of your account and of your repositories' owners. */
+function ProjectPicker({ selection, onChoose, children }: { selection: ProjectSelection | null; onChoose: (project: ProjectRef) => void; children: ReactNode }) {
+  const [open, setOpen] = useState(false)
+  const [search, setSearch] = useState('')
+  const [projects, setProjects] = useState<ProjectRef[] | null>(null)
+  const [error, setError] = useState<string | null>(null)
+
+  useEffect(() => {
+    if (!open || !desktop) return
+    let stale = false
+    const timer = window.setTimeout(() => {
+      api.projects(search).then(found => { if (!stale) { setProjects(found); setError(null) } }, failure => { if (!stale) setError(errorText(failure)) })
+    }, search ? 250 : 0)
+    return () => { stale = true; window.clearTimeout(timer) }
+  }, [open, search])
+
+  return <Popover open={open} onOpenChange={next => { setOpen(next); if (!next) setSearch('') }}>
+    <PopoverTrigger asChild>{children}</PopoverTrigger>
+    <PopoverContent align="end" aria-label="GitHub projects" className="flex w-[320px] flex-col gap-1.5 p-1.5">
+      <SearchInput autoFocus containerClassName="h-7" aria-label="Search projects" placeholder="Search projects" value={search} onChange={event => setSearch(event.target.value)} />
+      <div role="listbox" aria-label="GitHub projects" className="max-h-80 overflow-y-auto">
+        {error ? <p className="flex gap-1.5 px-2 py-2 text-xs text-destructive"><TriangleAlert size={13} className="mt-px shrink-0" aria-hidden="true" />{error}</p>
+          : !projects ? <p className="px-2 py-3 text-center text-xs text-muted-foreground">Loading projects…</p>
+            : !projects.length ? <p className="px-2 py-3 text-center text-xs text-muted-foreground">No open projects found</p>
+              : projects.map(project => {
+                const selected = selection?.owner === project.owner && selection.number === project.number
+                return <button key={`${project.owner}/${project.number}`} type="button" role="option" aria-selected={selected}
+                  onClick={() => { onChoose(project); setOpen(false) }}
+                  className="flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-left outline-none hover:bg-accent focus-visible:bg-accent">
+                  <span className="min-w-0 flex-1">
+                    <span className="block truncate text-[13px]">{project.title}</span>
+                    <span className="block truncate text-[11px] text-muted-foreground">{project.owner} · #{project.number}</span>
+                  </span>
+                  {selected && <Check size={13} aria-hidden="true" className="shrink-0 text-primary" />}
+                </button>
+              })}
+      </div>
+    </PopoverContent>
+  </Popover>
+}
+
+/** Toolbar controls: project and open on GitHub. */
+export function ProjectBoardControls({ state }: { state: ProjectBoardState }) {
+  const { selection, board, choose } = state
+  if (!selection) return null
+  return <>
+    <ProjectPicker selection={selection} onChoose={project => choose({ ...project, filter: '' })}>
+      <Button className="max-w-52"><KanbanSquare size={13} /><span className="truncate">{selection.title}</span><ChevronDown size={13} /></Button>
+    </ProjectPicker>
+    {board && <IconButton label="Open the project on GitHub" onClick={() => void api.openLink(board.url)}><ExternalLink size={15} /></IconButton>}
+  </>
+}
+
+const optionColors: Record<ProjectColor, string> = {
+  GRAY: 'var(--draft)', BLUE: 'var(--primary)', GREEN: 'var(--success)', YELLOW: 'var(--warning)',
+  ORANGE: '#e8833a', RED: 'var(--destructive)', PINK: '#e0559f', PURPLE: 'var(--violet)',
+}
+
+function Card({ card, selected, onPreview }: {
+  card: ProjectCard
+  selected: boolean
+  onPreview: (card: ProjectCard) => void
+}) {
+  const draft = card.kind === 'draft_issue'
+  return <button type="button" disabled={draft || !card.url} aria-current={selected || undefined} onClick={() => onPreview(card)}
+    title={draft ? 'Draft issue: only in the project' : undefined}
+    className="flex w-full flex-col gap-1.5 rounded-[7px] border bg-background px-2.5 py-2 text-left outline-none transition-[border-color,box-shadow] hover:border-ring/45 focus-visible:ring-2 focus-visible:ring-ring/40 disabled:hover:border-border aria-[current=true]:border-primary aria-[current=true]:shadow-[0_0_0_1px_var(--primary)]">
+    <span className="flex items-center gap-1.5">
+      {draft ? <CircleDashed size={14} className="shrink-0 text-muted-foreground" role="img" aria-label="Draft issue" />
+        : <WorkKindIcon item={{ kind: card.kind as 'issue' | 'pull_request', state: card.state }} size={14} />}
+      <span className="min-w-0 flex-1 truncate font-mono text-[11px] text-muted-foreground" title={card.repo ?? undefined}>
+        {draft ? 'Draft' : `${card.repo?.split('/').at(-1)} #${card.number}`}
+      </span>
+      {card.assignees.length > 0 && <span className="flex shrink-0 -space-x-1">
+        {card.assignees.slice(0, 3).map(login => <UserAvatar key={login} name={login} size={18} className="ring-2 ring-background" />)}
+      </span>}
+    </span>
+    <span className="line-clamp-2 text-[12.5px] leading-[17px] font-medium wrap-anywhere">{card.title}</span>
+    {!draft && card.state !== 'open' && <span className="flex"><WorkStatus item={{ kind: card.kind as 'issue' | 'pull_request', state: card.state }} /></span>}
+  </button>
+}
+
+function SliceItem({ label, count, selected, onClick, avatar }: { label: string; count: number; selected: boolean; onClick: () => void; avatar?: ReactNode }) {
+  return <button type="button" aria-pressed={selected} onClick={onClick}
+    className={cn('flex h-8 w-full shrink-0 items-center gap-2 rounded-md px-2 text-left text-[13px] outline-none hover:bg-accent focus-visible:ring-2 focus-visible:ring-ring/40',
+      selected && 'bg-selection font-medium hover:bg-selection', !avatar && 'pl-[36px]')}>
+    {avatar}
+    <span className="min-w-0 flex-1 truncate">{label}</span>
+    <span className="rounded-full bg-secondary px-1.5 text-[11px] leading-[18px] text-subtle-foreground tabular-nums">{count}</span>
+  </button>
+}
+
+/** Assignee slice: undefined shows every card, null the cards without an assignee. */
+type Slice = string | null | undefined
+
+/** "Slice by Assignees", as on GitHub: everyone with cards on the board and their count; selecting one narrows the board. */
+function AssigneeSlice({ cards, value, onChange }: { cards: ProjectCard[]; value: Slice; onChange: (value: Slice) => void }) {
+  const counts = new Map<string, number>()
+  for (const card of cards) for (const login of card.assignees) counts.set(login, (counts.get(login) ?? 0) + 1)
+  const logins = [...counts.keys()].sort((a, b) => a.localeCompare(b, undefined, { sensitivity: 'base' }))
+  const unassigned = cards.filter(card => !card.assignees.length).length
+  const toggle = (next: Slice) => onChange(value === next ? undefined : next)
+  return <aside aria-label="Filter by assignee" className="flex w-[220px] shrink-0 flex-col gap-px overflow-y-auto border-r bg-muted p-2">
+    <div className="section-label px-2 pt-1 pb-1.5">Assignees</div>
+    <SliceItem label="All items" count={cards.length} selected={value === undefined} onClick={() => onChange(undefined)} />
+    {logins.map(login => <SliceItem key={login} label={login} count={counts.get(login)!} selected={value === login} onClick={() => toggle(login)}
+      avatar={<UserAvatar name={login} size={20} />} />)}
+    {unassigned > 0 && <SliceItem label="No assignees" count={unassigned} selected={value === null} onClick={() => toggle(null)} />}
+  </aside>
+}
+
+/** GitHub's project filter bar. GitHub applies it when ↩ is pressed, since a half-typed qualifier matches nothing; esc puts back the applied one. */
+function FilterBar({ value, count, inputRef, onApply }: { value: string; count: number; inputRef: RefObject<HTMLInputElement>; onApply: (filter: string) => void }) {
+  const [draft, setDraft] = useState(value)
+  useEffect(() => setDraft(value), [value])
+  const changed = draft.trim() !== value
+  return <div className="flex shrink-0 items-center gap-2 border-b px-3.5 py-2">
+    <SearchInput ref={inputRef} containerClassName="h-7 max-w-2xl flex-1" aria-label="Filter project items"
+      placeholder="Filter by keyword or by field, e.g. status:Todo assignee:@me sprint:@current" value={draft}
+      title="GitHub project filter: status:, assignee:, label:, sprint:, is:open, is:pr, no:assignee, -status:Done…"
+      onChange={event => setDraft(event.target.value)}
+      onKeyDown={event => {
+        if (event.key === 'Enter') { event.preventDefault(); onApply(draft.trim()) }
+        if (event.key === 'Escape') { event.stopPropagation(); if (changed) setDraft(value); else event.currentTarget.blur() }
+      }} />
+    {changed ? <span className="text-[11px] text-muted-foreground">Press ↩ to apply</span>
+      : <span className="text-[11px] text-muted-foreground tabular-nums">{count} items</span>}
+    {value && <Button variant="ghost" size="sm" onClick={() => onApply('')}>Clear</Button>}
+  </div>
+}
+
+export function ProjectBoardView({ state, filterRef, selectedUrl, onPreview }: {
+  state: ProjectBoardState
+  /** ⌘F focuses the filter. */
+  filterRef: RefObject<HTMLInputElement>
+  /** The URL the preview shows. */
+  selectedUrl: string | null
+  /** Every issue and pull request card opens the preview; draft issues have no page. */
+  onPreview: (card: ProjectCard) => void
+}) {
+  const { selection, board, loading, error, choose, reload } = state
+  const scroller = useRef<HTMLDivElement>(null)
+  const [assignee, setAssignee] = useState<Slice>(undefined)
+  useEffect(() => setAssignee(undefined), [selection?.owner, selection?.number])
+  useEffect(() => {
+    if (selectedUrl) scroller.current?.querySelector('[aria-current="true"]')?.scrollIntoView({ block: 'nearest', inline: 'nearest' })
+  }, [selectedUrl])
+
+  if (!desktop) return <EmptyState icon={KanbanSquare} title="Desktop app only" description="Open the GitDeck desktop app to show a GitHub project." />
+  if (!selection) return <EmptyState icon={KanbanSquare} title="Choose a GitHub project" description="The board shows a project's items in columns by Status, filtered as on GitHub.">
+    <ProjectPicker selection={null} onChoose={project => choose({ ...project, filter: '' })}><Button variant="default">Choose project</Button></ProjectPicker>
+  </EmptyState>
+  if (error && !board) return <EmptyState icon={TriangleAlert} title="Could not load the project" description={error}>
+    <Button onClick={reload} disabled={loading}>Try again</Button>
+  </EmptyState>
+  if (!board) return <EmptyState icon={KanbanSquare} title="Loading project…" description={selection.title} />
+
+  const cards = board.cards
+  const sliced = assignee === undefined ? cards
+    : cards.filter(card => assignee === null ? !card.assignees.length : card.assignees.includes(assignee))
+  const columns = board.columns.map(column => ({ ...column, cards: sliced.filter(card => card.column === column.id) }))
+  const loose = sliced.filter(card => !card.column)
+  if (loose.length) columns.unshift({ id: '', name: `No ${board.field}`, color: 'GRAY', cards: loose })
+
+  return <div className="flex min-h-0 min-w-0 flex-1 flex-col">
+    <FilterBar value={selection.filter} count={cards.length} inputRef={filterRef} onApply={filter => choose({ ...selection, filter })} />
+    <div className="flex min-h-0 min-w-0 flex-1">
+      <AssigneeSlice cards={cards} value={assignee} onChange={setAssignee} />
+      <div ref={scroller} className={cn('min-h-0 min-w-0 flex-1 overflow-auto bg-background transition-opacity', loading && 'opacity-60')}>
+        {(error || board.truncated) && <p className="mx-3.5 mt-3 flex items-center gap-1.5 text-xs text-warning">
+          <TriangleAlert size={13} aria-hidden="true" />{error ?? 'Showing the first 2,000 items. Narrow the filter to see the rest.'}
+        </p>}
+        <section aria-label={board.title} className="flex min-h-full w-max items-start gap-2.5 p-3.5">
+          {columns.map(column => <section key={column.id} aria-label={column.name}
+            className="flex w-[236px] shrink-0 flex-col gap-1.5 rounded-[10px] border border-border-subtle bg-muted p-2">
+            <header className="flex h-6 items-center gap-1.5 px-1">
+              <span className="size-2 shrink-0 rounded-full" style={{ backgroundColor: optionColors[column.color] ?? optionColors.GRAY }} aria-hidden="true" />
+              <h2 className="min-w-0 truncate text-xs font-semibold" title={column.name}>{column.name}</h2>
+              <span className="text-[11px] text-muted-foreground tabular-nums">{column.cards.length}</span>
+            </header>
+            {column.cards.map(card => <Card key={card.id} card={card} selected={!!card.url && card.url === selectedUrl} onPreview={onPreview} />)}
+            {!column.cards.length && <div className="rounded-[7px] border border-dashed px-2 py-4 text-center text-[11px] text-muted-foreground">No items</div>}
+          </section>)}
+        </section>
+      </div>
+    </div>
+  </div>
+}

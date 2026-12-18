@@ -1,0 +1,229 @@
+import { invoke, isTauri } from '@tauri-apps/api/core'
+
+export const desktop = isTauri()
+
+export type Repository = {
+  id: number
+  provider: string
+  host: string
+  slug: string
+  webUrl: string
+  defaultBranch: string
+  checkoutPath: string | null
+  hasToken: boolean
+  lastSyncedAt: string | null
+  syncError: string | null
+}
+export type WorkItem = {
+  id: number
+  repositoryId: number
+  kind: 'issue' | 'pull_request'
+  number: number
+  title: string
+  body: string
+  state: 'open' | 'closed' | 'draft' | 'merged'
+  author: string | null
+  labels: string[]
+  assignees: string[]
+  url: string
+  updatedAt: string
+  baseRef: string | null
+  baseSha: string | null
+  headSha: string | null
+}
+/** Local inbox state. Timestamps compare as text with WorkItem.updatedAt. */
+export type ItemTriage = {
+  itemId: number
+  pinnedAt: string | null
+  /** The item's updatedAt when it was archived; it stays hidden until it changes. */
+  archivedAt: string | null
+  snoozedUntil: string | null
+  /** The item's updatedAt when it was last opened. */
+  seenAt: string | null
+}
+export type Label = { id: string; name: string; color: string }
+export type Person = { id: string; login: string }
+export type ReviewState = 'APPROVED' | 'CHANGES_REQUESTED' | 'COMMENTED' | 'DISMISSED' | 'PENDING'
+export type ItemEvent = {
+  id: string
+  kind: 'comment' | 'review' | 'commit' | 'closed' | 'reopened' | 'merged' | 'ready' | 'draft' | 'review_requested' | 'labeled' | 'assigned' | 'referenced'
+  actor: string | null
+  at: string
+  /** Markdown of a comment or review. */
+  body: string | null
+  /** A commit headline, label, reviewer, review state or referencing title. */
+  detail: string | null
+  url: string | null
+}
+export type Check = { name: string; state: 'success' | 'failure' | 'pending' | 'skipped'; url: string | null }
+export type FileChange = { path: string; additions: number; deletions: number; changeType: string }
+export type PullDetails = {
+  base: string
+  head: string
+  isDraft: boolean
+  changedFiles: number
+  additions: number
+  deletions: number
+  /** Reviews first (with their state), then requested reviewers (state null). */
+  reviewers: { login: string; state: ReviewState | null }[]
+  checks: Check[]
+  files: FileChange[]
+}
+/** An issue or pull request as the preview shows it, read live from GitHub. */
+export type ItemDetails = {
+  /** Node id, for the write actions. */
+  id: string
+  kind: 'issue' | 'pull_request'
+  repo: string
+  number: number
+  title: string
+  url: string
+  state: WorkItem['state']
+  author: string | null
+  createdAt: string
+  updatedAt: string
+  body: string
+  labels: Label[]
+  assignees: Person[]
+  comments: number
+  timeline: ItemEvent[]
+  pull: PullDetails | null
+}
+export type ProjectRef = { owner: string; number: number; title: string; url: string }
+export type ProjectColor = 'GRAY' | 'BLUE' | 'GREEN' | 'YELLOW' | 'ORANGE' | 'RED' | 'PINK' | 'PURPLE'
+export type ProjectCard = {
+  id: string
+  /** Option id of the column field; null when the item has no value. */
+  column: string | null
+  kind: 'issue' | 'pull_request' | 'draft_issue'
+  number: number | null
+  title: string
+  state: WorkItem['state']
+  repo: string | null
+  url: string | null
+  assignees: string[]
+}
+/** A GitHub project read live: its Status options as columns and the cards the filter keeps. */
+export type ProjectBoard = {
+  title: string
+  url: string
+  field: string
+  columns: { id: string; name: string; color: ProjectColor }[]
+  cards: ProjectCard[]
+  truncated: boolean
+}
+export type IntegrationRun = {
+  id: number
+  itemId: number
+  integrationId: string
+  actionId: string
+  revision: string
+  externalId: string
+  externalKind: 'thread' | 'workflow'
+  externalUrl: string | null
+  projectPath: string
+  createdAt: string
+}
+export type IntegrationRequest = {
+  itemId: number
+  integrationId: string
+  actionId: string
+  revision: string
+  requestId: string
+}
+export type SessionDetails = {
+  title: string
+  status: string
+  messages: { role: string; text: string }[]
+}
+export type ActionOption = {
+  integrationId: string
+  actionId: string
+  revision: string | null
+  title: string
+  disabledReason: string | null
+}
+export type GitHubCliStatus = {
+  installed: boolean
+  login: string | null
+  error: string | null
+}
+export type GitChange = {
+  path: string
+  oldPath: string | null
+  area: 'staged' | 'unstaged' | 'untracked' | 'conflicted'
+  kind: 'modified' | 'added' | 'deleted' | 'renamed' | 'copied' | 'untracked' | 'conflicted'
+}
+export type GitStatus = {
+  repositoryId: number
+  path: string
+  head: string | null
+  branch: string | null
+  upstream: string | null
+  upstreamConfigured: boolean
+  ahead: number
+  behind: number
+  operation: 'merge' | 'rebase' | 'am' | 'cherry-pick' | 'revert' | null
+  staged: number
+  unstaged: number
+  untracked: number
+  conflicted: number
+  added: number | null
+  removed: number | null
+  changes: GitChange[]
+  hitLimit: boolean
+  error: string | null
+  checkedAt: string
+}
+export type Dashboard = {
+  repositories: Repository[]
+  items: WorkItem[]
+  runs: IntegrationRun[]
+  pendingRuns: IntegrationRequest[]
+  triage: ItemTriage[]
+}
+
+export const api = {
+  dashboard: () => invoke<Dashboard>('dashboard'),
+  saveRepository: (slug: string, token: string) => invoke<Repository>('save_repository', { slug, token: token || null }),
+  githubCli: () => invoke<GitHubCliStatus>('github_cli_status'),
+  githubCliRepositories: () => invoke<string[]>('github_cli_repositories'),
+  addRepositoryFolder: (path: string) => invoke<Repository>('add_repository_folder', { path }),
+  gitStatus: (repoId: number) => invoke<GitStatus>('git_status', { repoId }),
+  gitStatusStamps: () => invoke<{ repositoryId: number; stamp: string }[]>('git_status_stamps'),
+  sync: (repoId: number | null = null) => invoke<Dashboard>('sync_repositories', { repoId }),
+  chooseCheckout: () => invoke<string | null>('choose_checkout'),
+  setCheckout: (repoId: number, path: string | null) => invoke<void>('set_checkout', { repoId, path }),
+  projects: (search: string) => invoke<ProjectRef[]>('github_projects', { search }),
+  /** `filter` uses GitHub's project filter syntax and is applied by GitHub. */
+  projectBoard: (owner: string, number: number, filter: string) => invoke<ProjectBoard>('project_board', { owner, number, filter }),
+  pin: (itemId: number, pinned: boolean) => invoke<ItemTriage>('pin_item', { itemId, pinned }),
+  archive: (itemId: number, archived: boolean) => invoke<ItemTriage>('archive_item', { itemId, archived }),
+  snooze: (itemId: number, until: string | null) => invoke<ItemTriage>('snooze_item', { itemId, until }),
+  markSeen: (itemId: number, seen: boolean) => invoke<ItemTriage>('mark_seen', { itemId, seen }),
+  actions: (itemId: number) => invoke<ActionOption[]>('list_actions', { itemId }),
+  launch: (itemId: number, action: Pick<ActionOption, 'integrationId' | 'actionId' | 'revision'>, requestId: string | null = null) =>
+    invoke<IntegrationRun>('launch_action', {
+      itemId, integrationId: action.integrationId, actionId: action.actionId,
+      expectedRevision: action.revision, requestId,
+    }),
+  installT3Workflow: () => invoke<void>('install_t3_workflow'),
+  openRun: (runId: number) => invoke<void>('open_run', { runId }),
+  readRun: (runId: number) => invoke<SessionDetails>('read_run', { runId }),
+  t3LinkPrefix: () => invoke<string | null>('integration_settings'),
+  saveT3Link: (exampleLink: string) => invoke<void>('save_t3_link', { exampleLink }),
+  itemDetails: (url: string) => invoke<ItemDetails>('item_details', { url }),
+  repoLabels: (repo: string, search: string) => invoke<Label[]>('repo_labels', { repo, search }),
+  repoPeople: (repo: string, search: string) => invoke<Person[]>('repo_people', { repo, search }),
+  // Write actions: they change the issue or pull request on GitHub.
+  markReady: (id: string) => invoke<void>('mark_ready', { id }),
+  requestReviewer: (id: string, userId: string) => invoke<void>('request_reviewer', { id, userId }),
+  setLabel: (id: string, labelId: string, on: boolean) => invoke<void>('set_label', { id, labelId, on }),
+  setAssignee: (id: string, userId: string, on: boolean) => invoke<void>('set_assignee', { id, userId, on }),
+  addComment: (id: string, body: string) => invoke<void>('add_comment', { id, body }),
+  openLink: (url: string) => {
+    if (desktop) return invoke<void>('open_link', { url })
+    if (/^https?:\/\//i.test(url)) window.open(url, '_blank', 'noopener,noreferrer')
+    return Promise.resolve()
+  },
+}

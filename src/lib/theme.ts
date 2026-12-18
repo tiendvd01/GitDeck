@@ -1,0 +1,295 @@
+import { useCallback, useEffect, useState, useSyncExternalStore } from 'react'
+import { invoke, isTauri } from '@tauri-apps/api/core'
+
+/*
+ * Every color the UI uses is a role below. A theme lists only the roles it wants to change; the
+ * rest derive from background, foreground and primary. Each role is the CSS variable `--<key>`
+ * and, through styles.css, the Tailwind color `<key>` (bg-border-subtle, text-primary…).
+ * Adding a role: add it here and to the @theme block in styles.css. No theme needs editing.
+ *
+ * Custom themes are `<app data>/themes/*.json` files in the same shape as a built-in:
+ *   { "name": "Nord", "appearance": "dark", "background": "#2e3440", "foreground": "#d8dee9",
+ *     "colors": { "primary": "#88c0d0", "border": "#3b4252" } }
+ */
+
+export type ThemeMode = 'system' | 'light' | 'dark'
+export type Appearance = 'light' | 'dark'
+/** `light` and `dark` are the theme ids used in each appearance. */
+export type Theme = { mode: ThemeMode; light: string; dark: string }
+
+// `color` reads another role (its listed value or its own rule).
+type Derive = (dark: boolean, color: (key: string) => string) => string
+
+const pick = (light: string, dark: string): Derive => isDark => isDark ? dark : light
+const blend = (pct: number): Derive => (_dark, color) => mix(color('background'), color('foreground'), pct)
+const same = (key: string): Derive => (_dark, color) => color(key)
+
+const roles = {
+  background: pick('#ffffff', '#1e1e20'),
+  foreground: pick('#1d1d1f', '#ececef'),
+  primary: pick('#0a63d1', '#5aa2ff'),
+  // Surfaces
+  sidebar: blend(6),
+  muted: blend(3), // toolbar, group headers, board columns
+  secondary: blend(9), // chips, segmented controls, filter field
+  card: same('background'),
+  popover: (dark, color) => dark ? mix(color('background'), color('foreground'), 6) : color('background'),
+  code: (dark, color) => mix(color('background'), dark ? '#000000' : color('foreground'), dark ? 25 : 4),
+  selection: (dark, color) => mix(color('background'), color('primary-solid'), dark ? 40 : 15), // selected row
+  highlight: pick('#fde68a', '#6e5714'), // search match
+  scrim: () => '#000000', // overlay behind dialogs, used with opacity
+  // Hover fill laid over any surface, so it carries alpha.
+  accent: (dark, color) => color('foreground') + (dark ? '14' : '0f'),
+  // Text
+  'subtle-foreground': blend(72),
+  'muted-foreground': blend(58),
+  'card-foreground': same('foreground'),
+  'popover-foreground': same('foreground'),
+  'secondary-foreground': same('foreground'),
+  'sidebar-foreground': same('foreground'),
+  'accent-foreground': same('foreground'),
+  // Borders
+  border: blend(15),
+  'border-subtle': blend(8), // dividers between rows
+  input: same('border'),
+  'sidebar-border': same('border'),
+  ring: same('primary'),
+  // Accent: primary is text and icons, primary-solid fills buttons and count pills.
+  'primary-solid': same('primary'),
+  'primary-foreground': (_dark, color) => readableOn(color('primary-solid')),
+  // Status
+  success: pick('#1a7f37', '#3fb950'), // open, approved
+  destructive: pick('#cf222e', '#ff7b72'), // closed, failing
+  warning: pick('#9a6700', '#e3b341'), // running, expiring
+  violet: pick('#8250df', '#bc8cff'), // merged, completed
+  draft: pick('#5e666f', '#9ea7b3'), // draft, pending
+} satisfies Record<string, Derive>
+
+export type ColorKey = keyof typeof roles
+const colorKeys = Object.keys(roles) as ColorKey[]
+const alphaRoles = new Set<string>(['accent'])
+
+export type ThemeSet = { id: string; name: string; appearance: Appearance; colors: Partial<Record<ColorKey, string>>; custom?: boolean }
+
+export const builtinThemes: ThemeSet[] = [
+  { id: 'light', name: 'Light', appearance: 'light', colors: {
+    background: '#ffffff', foreground: '#1d1d1f', primary: '#0a63d1', secondary: '#ececeb', muted: '#f7f7f6',
+    'muted-foreground': '#6b6b70', 'subtle-foreground': '#55555a', border: '#dcdcdb', 'border-subtle': '#ebebea',
+    sidebar: '#f1f1f0', code: '#f5f5f4',
+  } },
+  { id: 'paper', name: 'Paper', appearance: 'light', colors: {
+    background: '#fbf8f2', foreground: '#2b2822', primary: '#a0480f', sidebar: '#f1ece1', muted: '#f6f2e9',
+    border: '#ddd5c5', 'border-subtle': '#ebe5d8', code: '#f3eee3',
+  } },
+  { id: 'clear-light', name: 'Clear Light', appearance: 'light', colors: {
+    background: '#fdfdfc', foreground: '#16181d', primary: '#1a56b8', sidebar: '#f4f5f7', muted: '#eef0f3',
+    'muted-foreground': '#5b616b', border: '#c3c8d0', selection: '#c9dcf5', code: '#f4f5f7',
+    success: '#1d6b33', destructive: '#b3261e', warning: '#7a5200', violet: '#8a2d8f',
+  } },
+  { id: 'minimal', name: 'Minimal', appearance: 'light', colors: {
+    background: '#fcfcfa', foreground: '#111111', primary: '#1f1fd6', sidebar: '#f3f3f0', muted: '#f3f3f0',
+    'muted-foreground': '#55554f', border: '#dcdcd7', selection: '#e3e3df', code: '#f3f3f0',
+    success: '#1a7537', destructive: '#be2b28', warning: '#9a6a00', violet: '#8a2be2', draft: '#55554f',
+  } },
+  { id: 'dark', name: 'Dark', appearance: 'dark', colors: {
+    background: '#1e1e20', foreground: '#ececef', popover: '#2a2a2d', primary: '#5aa2ff', 'primary-solid': '#2a6fd6',
+    secondary: '#333336', muted: '#242426', 'muted-foreground': '#9b9ba1', 'subtle-foreground': '#b0b0b5',
+    border: '#3b3b3e', 'border-subtle': '#2f2f32', sidebar: '#28282a', code: '#161618',
+  } },
+  { id: 'midnight', name: 'Midnight', appearance: 'dark', colors: {
+    background: '#10141d', foreground: '#dde3ee', primary: '#7aa2f7', 'primary-solid': '#3d63c9', popover: '#1a202c',
+    sidebar: '#151a25', muted: '#141925', secondary: '#232a38', border: '#2c3445', 'border-subtle': '#1f2633', code: '#0b0e15',
+  } },
+  { id: 'catppuccin-frappe', name: 'Catppuccin Frappé', appearance: 'dark', colors: {
+    background: '#303446', foreground: '#c6d0f5', primary: '#8caaee', sidebar: '#292c3c', popover: '#292c3c',
+    'muted-foreground': '#a5adce', border: '#51576d', 'border-subtle': '#414559', selection: '#414559', code: '#232634',
+    success: '#a6d189', destructive: '#e78284', warning: '#e5c890', violet: '#ca9ee6', draft: '#949cbb',
+  } },
+  { id: 'one-dark-pro', name: 'One Dark Pro', appearance: 'dark', colors: {
+    background: '#282c34', foreground: '#abb2bf', primary: '#61afef', sidebar: '#21252b', popover: '#2c313a',
+    border: '#3e4451', 'border-subtle': '#323842', selection: '#3e4451', code: '#21252b',
+    success: '#98c379', destructive: '#e06c75', warning: '#e5c07b', violet: '#c678dd', draft: '#7f848e',
+  } },
+]
+
+export const themeModes: { value: ThemeMode; label: string }[] = [
+  { value: 'system', label: 'System' },
+  { value: 'light', label: 'Light' },
+  { value: 'dark', label: 'Dark' },
+]
+
+const hex = /^#[0-9a-f]{6}$/i
+
+function mix(a: string, b: string, pct: number) {
+  const channel = (color: string, i: number) => parseInt(color.slice(1 + i * 2, 3 + i * 2), 16)
+  return '#' + [0, 1, 2].map(i => Math.round(channel(a, i) + (channel(b, i) - channel(a, i)) * pct / 100).toString(16).padStart(2, '0')).join('')
+}
+
+function luminance(color: string) {
+  const [r, g, b] = [1, 3, 5].map(i => {
+    const c = parseInt(color.slice(i, i + 2), 16) / 255
+    return c <= 0.03928 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4
+  })
+  return 0.2126 * r + 0.7152 * g + 0.0722 * b
+}
+
+function contrast(a: string, b: string) {
+  const [hi, lo] = [luminance(a), luminance(b)].sort((x, y) => y - x)
+  return (hi + 0.05) / (lo + 0.05)
+}
+
+/** White or black, whichever reads better on `fill`. */
+function readableOn(fill: string) {
+  return contrast('#ffffff', fill) >= contrast('#000000', fill) ? '#ffffff' : '#000000'
+}
+
+/** Every role's color for a theme: its own value, otherwise the role's rule. */
+export function resolveColors(set: ThemeSet): Record<ColorKey, string> {
+  const dark = set.appearance === 'dark'
+  const out = {} as Record<ColorKey, string>
+  const color = (key: string): string => out[key as ColorKey] ??= set.colors[key as ColorKey] ?? roles[key as ColorKey](dark, color)
+  for (const key of colorKeys) color(key)
+  return out
+}
+
+export type ThemeProblem = { file: string; message: string; skipped: boolean }
+export type ThemeFile = { file: string; text: string | null; error: string | null }
+
+/** Reads one custom theme file. Unknown roles and low contrast are warnings; a bad value skips the file. */
+export function parseThemeFile(file: string, text: string): { set?: ThemeSet; problems: ThemeProblem[] } {
+  const skip = (message: string) => ({ problems: [{ file, message, skipped: true }] })
+  let raw: unknown
+  try {
+    raw = JSON.parse(text)
+  } catch (error) {
+    return skip(`invalid JSON (${(error as Error).message})`)
+  }
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return skip('the file must contain a JSON object')
+  const o = raw as Record<string, unknown>
+  for (const field of ['background', 'foreground'] as const) if (typeof o[field] !== 'string' || !hex.test(o[field])) return skip(`${field} must be a color like #rrggbb`)
+  if (o.name !== undefined && (typeof o.name !== 'string' || !o.name.trim() || o.name.length > 40)) return skip('name must be 1–40 characters')
+  if (o.appearance !== undefined && o.appearance !== 'light' && o.appearance !== 'dark') return skip('appearance must be "light" or "dark"')
+  if (o.colors !== undefined && (!o.colors || typeof o.colors !== 'object' || Array.isArray(o.colors))) return skip('colors must be an object')
+
+  const problems: ThemeProblem[] = []
+  const colors: ThemeSet['colors'] = { background: o.background as string, foreground: o.foreground as string }
+  for (const [key, value] of Object.entries((o.colors ?? {}) as Record<string, unknown>)) {
+    if (!(key in roles)) { problems.push({ file, message: `colors.${key}: unknown color role (ignored)`, skipped: false }); continue }
+    const valid = typeof value === 'string' && (hex.test(value) || (alphaRoles.has(key) && /^#[0-9a-f]{8}$/i.test(value)))
+    if (!valid) return skip(`colors.${key} must be a color like ${alphaRoles.has(key) ? '#rrggbb or #rrggbbaa' : '#rrggbb'}`)
+    colors[key as ColorKey] = value
+  }
+  const base = file.replace(/\.json$/i, '')
+  const appearance = (o.appearance as Appearance | undefined) ?? (luminance(colors.background!) < 0.5 ? 'dark' : 'light')
+  const set: ThemeSet = { id: `custom:${base}`, name: (o.name as string | undefined)?.trim() ?? base, appearance, colors, custom: true }
+  const resolved = resolveColors(set)
+  const pairs: [ColorKey, ColorKey][] = [['foreground', 'background'], ['foreground', 'sidebar'], ['muted-foreground', 'background'], ['primary-foreground', 'primary-solid']]
+  for (const [fg, bg] of pairs) {
+    const ratio = contrast(resolved[fg], resolved[bg])
+    if (ratio < 4.5) problems.push({ file, message: `low contrast ${ratio.toFixed(2)}:1, ${fg} on ${bg} (needs 4.5:1)`, skipped: false })
+  }
+  return { set, problems }
+}
+
+/** Valid custom themes and what was wrong with the rest. A name already in use skips the later file. */
+export function readThemeFiles(files: ThemeFile[]): { custom: ThemeSet[]; problems: ThemeProblem[] } {
+  const custom: ThemeSet[] = []
+  const problems: ThemeProblem[] = []
+  const names = new Set(builtinThemes.map(set => set.name.toLowerCase()))
+  for (const { file, text, error } of files) {
+    if (text == null) { problems.push({ file, message: error ?? 'could not read the file', skipped: true }); continue }
+    const parsed = parseThemeFile(file, text)
+    if (parsed.set && names.has(parsed.set.name.toLowerCase())) { problems.push({ file, message: 'another theme already uses this name', skipped: true }); continue }
+    problems.push(...parsed.problems)
+    if (parsed.set) { names.add(parsed.set.name.toLowerCase()); custom.push(parsed.set) }
+  }
+  return { custom, problems }
+}
+
+const storageKey = 'gitdeck.theme'
+// Custom themes as last read, so the next launch paints them before the folder is read again.
+const customCacheKey = 'gitdeck.custom-themes'
+const defaultTheme: Theme = { mode: 'system', light: 'light', dark: 'dark' }
+const darkQuery = '(prefers-color-scheme: dark)'
+
+function readJson(key: string): unknown {
+  try {
+    return JSON.parse(localStorage.getItem(key) || 'null')
+  } catch {
+    return null
+  }
+}
+
+export function loadTheme(): Theme {
+  const saved = (readJson(storageKey) ?? {}) as Partial<Theme>
+  return {
+    mode: themeModes.some(mode => mode.value === saved.mode) ? saved.mode! : defaultTheme.mode,
+    light: typeof saved.light === 'string' ? saved.light : defaultTheme.light,
+    dark: typeof saved.dark === 'string' ? saved.dark : defaultTheme.dark,
+  }
+}
+
+function cachedCustomThemes(): ThemeSet[] {
+  const saved = readJson(customCacheKey)
+  // The cache holds files that were valid when read; drop anything that no longer looks like one.
+  return Array.isArray(saved) ? saved.filter(set => typeof set?.id === 'string' && hex.test(set.colors?.background) && hex.test(set.colors?.foreground)) : []
+}
+
+/** The theme chosen for this appearance, or the built-in default when it is gone or changed appearance. */
+export function pickTheme(theme: Theme, custom: ThemeSet[], dark: boolean): ThemeSet {
+  const appearance: Appearance = dark ? 'dark' : 'light'
+  const all = [...builtinThemes, ...custom]
+  return all.find(set => set.id === theme[appearance] && set.appearance === appearance) ?? all.find(set => set.id === appearance)!
+}
+
+export function applyTheme(theme: Theme, custom = cachedCustomThemes(), dark = theme.mode === 'dark' || (theme.mode === 'system' && window.matchMedia(darkQuery).matches)) {
+  const colors = resolveColors(pickTheme(theme, custom, dark))
+  const root = document.documentElement
+  for (const key of colorKeys) root.style.setProperty(`--${key}`, colors[key])
+  root.style.colorScheme = dark ? 'dark' : 'light'
+  root.classList.toggle('dark', dark)
+  document.querySelector('meta[name="theme-color"]')?.setAttribute('content', colors.background)
+}
+
+const subscribeDark = (onChange: () => void) => {
+  const media = window.matchMedia(darkQuery)
+  media.addEventListener('change', onChange)
+  return () => media.removeEventListener('change', onChange)
+}
+
+export function useTheme() {
+  const [theme, setThemeState] = useState(loadTheme)
+  const [custom, setCustom] = useState(cachedCustomThemes)
+  const [folder, setFolder] = useState<{ dir: string; problems: ThemeProblem[] } | null>(null)
+  const systemDark = useSyncExternalStore(subscribeDark, () => window.matchMedia(darkQuery).matches)
+  const dark = theme.mode === 'dark' || (theme.mode === 'system' && systemDark)
+
+  useEffect(() => applyTheme(theme, custom, dark), [theme, custom, dark])
+
+  /** Re-read the themes folder: at launch and every time Settings › Appearance opens. */
+  const reload = useCallback(async () => {
+    if (!isTauri()) return
+    try {
+      const { dir, files } = await invoke<{ dir: string; files: ThemeFile[] }>('theme_files')
+      const { custom, problems } = readThemeFiles(files)
+      localStorage.setItem(customCacheKey, JSON.stringify(custom))
+      setCustom(custom)
+      setFolder({ dir, problems })
+    } catch {
+      // No access to the folder: keep the themes already loaded.
+    }
+  }, [])
+  useEffect(() => void reload(), [reload])
+
+  const setTheme = useCallback((next: Partial<Theme>) => {
+    setThemeState(current => {
+      const theme = { ...current, ...next }
+      localStorage.setItem(storageKey, JSON.stringify(theme))
+      return theme
+    })
+  }, [])
+
+  return { theme, setTheme, dark, themes: [...builtinThemes, ...custom], folder, reload }
+}
+
+export type ThemeState = ReturnType<typeof useTheme>

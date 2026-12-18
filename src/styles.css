@@ -1,0 +1,101 @@
+@import "tailwindcss";
+@import "tw-animate-css";
+
+@custom-variant dark (&:where(.dark, .dark *));
+
+/*
+ * Colors come from the theme in src/lib/theme.ts, which sets every --<role> on <html>.
+ * Color carries status only: success (open, approved), destructive (closed PR, failing),
+ * warning (running, expiring), violet (merged, completed), draft (draft, pending).
+ * The accent marks unread, selection and the reason chip.
+ */
+:root {
+  --font-ui: -apple-system, BlinkMacSystemFont, "SF Pro Text", Inter, system-ui, "Segoe UI", sans-serif;
+  --font-code: "SF Mono", ui-monospace, "JetBrains Mono", Menlo, Consolas, monospace;
+  --radius: 0.5rem;
+}
+
+@theme inline {
+  --font-sans: var(--font-ui);
+  --font-mono: var(--font-code);
+  --radius-sm: calc(var(--radius) - 3px);
+  --radius-md: calc(var(--radius) - 2px);
+  --radius-lg: var(--radius);
+  --radius-xl: calc(var(--radius) + 2px);
+  --color-background: var(--background);
+  --color-foreground: var(--foreground);
+  --color-card: var(--card);
+  --color-card-foreground: var(--card-foreground);
+  --color-popover: var(--popover);
+  --color-popover-foreground: var(--popover-foreground);
+  --color-primary: var(--primary);
+  --color-primary-solid: var(--primary-solid);
+  --color-primary-foreground: var(--primary-foreground);
+  --color-secondary: var(--secondary);
+  --color-secondary-foreground: var(--secondary-foreground);
+  --color-muted: var(--muted);
+  --color-muted-foreground: var(--muted-foreground);
+  --color-subtle-foreground: var(--subtle-foreground);
+  --color-accent: var(--accent);
+  --color-accent-foreground: var(--accent-foreground);
+  --color-selection: var(--selection);
+  --color-border: var(--border);
+  --color-border-subtle: var(--border-subtle);
+  --color-input: var(--input);
+  --color-ring: var(--ring);
+  --color-sidebar: var(--sidebar);
+  --color-sidebar-foreground: var(--sidebar-foreground);
+  --color-sidebar-border: var(--sidebar-border);
+  --color-highlight: var(--highlight);
+  --color-code: var(--code);
+  --color-success: var(--success);
+  --color-destructive: var(--destructive);
+  --color-warning: var(--warning);
+  --color-violet: var(--violet);
+  --color-draft: var(--draft);
+  --color-scrim: var(--scrim);
+}
+
+@layer base {
+  * { @apply border-border; }
+  html, body, #root { height: 100%; }
+  body { @apply min-w-0 overflow-hidden bg-background font-sans text-[13px] text-foreground antialiased; }
+  button:not(:disabled), select:not(:disabled) { @apply cursor-pointer; }
+  input::placeholder { @apply text-muted-foreground; }
+
+  /* Thin scrollbars everywhere. Only ::-webkit-scrollbar: in Chromium (WebView2), setting scrollbar-width would switch these rules off. */
+  ::-webkit-scrollbar { width: 10px; height: 10px; background: transparent; }
+  ::-webkit-scrollbar-track, ::-webkit-scrollbar-corner { background: transparent; }
+  ::-webkit-scrollbar-thumb {
+    border: 3px solid transparent; /* a 4px bar inside a 10px hit area */
+    border-radius: 999px;
+    background: color-mix(in srgb, var(--foreground) 22%, transparent) padding-box;
+  }
+  ::-webkit-scrollbar-thumb:hover { background-color: color-mix(in srgb, var(--foreground) 38%, transparent); }
+}
+
+@layer components {
+  /* Section label: "Inbox", "Details", group headers. */
+  .section-label { @apply text-[11px] font-semibold tracking-[0.02em] text-muted-foreground; }
+  .kbd { @apply inline-flex h-4 min-w-4 items-center justify-center rounded-[4px] border border-border bg-background px-1 font-mono text-[10px] leading-none font-medium text-muted-foreground; }
+  .work-markdown { @apply space-y-2 text-[12.5px] leading-[18px] text-subtle-foreground wrap-anywhere; }
+  .work-markdown :is(h1, h2, h3, h4, h5, h6) { @apply font-semibold text-foreground; }
+  .work-markdown h1 { @apply text-base; }
+  .work-markdown h2 { @apply text-sm; }
+  .work-markdown a { @apply text-primary underline underline-offset-2 focus-visible:outline-ring; }
+  .work-markdown blockquote { @apply border-l-2 pl-3 text-muted-foreground; }
+  .work-markdown ul { @apply list-disc pl-5; }
+  .work-markdown ol { @apply list-decimal pl-5; }
+  .work-markdown li { @apply my-0.5; }
+  .work-markdown code { @apply rounded-sm bg-code px-1 font-mono text-[length:var(--code-font-size,11.5px)]; }
+  .work-markdown pre { @apply overflow-auto rounded-md border border-border-subtle bg-code p-2.5 font-mono text-[length:var(--code-font-size,11.5px)] leading-[1.65]; }
+  .work-markdown pre code { @apply bg-transparent p-0; }
+  .work-markdown :is(td, th) { @apply border p-1; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after {
+    animation-duration: 0.01ms !important;
+    transition-duration: 0.01ms !important;
+  }
+}

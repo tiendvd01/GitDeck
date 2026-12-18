@@ -1,0 +1,571 @@
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { CircleCheckBig, Moon, Archive, Search, UserRound, RefreshCw } from 'lucide-react'
+import { AnimatePresence, motion } from 'motion/react'
+import { api, desktop, type ActionOption, type Dashboard, type GitHubCliStatus, type ItemTriage, type ProjectCard, type Repository, type WorkItem } from '@/api'
+import { EmptyState } from '@/components/shared/empty-state'
+import { Notice, type NoticeData } from '@/components/shared/notice'
+import { Button } from '@/components/ui/button'
+import { ConnectionDialog } from '@/features/repositories/connection-dialog'
+import { useGitStatus } from '@/features/repositories/use-git-status'
+import { T3LinkDialog } from '@/features/sessions/session-dialogs'
+import { Settings, type SettingsPage } from '@/features/settings/settings'
+import { activeFilterCount, FilterMenu } from '@/features/work-items/filters'
+import { Inspector, InspectorEmpty, type PreviewSubject, type TriageAction } from '@/features/work-items/inspector'
+import { WorkList } from '@/features/work-items/list'
+import { ProjectBoardControls, ProjectBoardView, useProjectBoard } from '@/features/work-items/project-board'
+import { defaultFilters, describe, groupItems, inboxViews, inView, isOpen, matchesFilters, usesStatus, type InboxView, type ItemInfo, type WorkFilters } from '@/features/work-items/triage'
+import { WorkspaceSidebar, WorkspaceToolbar, type Mode, type ViewCount } from '@/features/workspace/layout'
+import { LIST, PaneResizer, SIDEBAR, usePaneWidth } from '@/features/workspace/pane-resizer'
+import { SyncBanner, Welcome } from '@/features/workspace/states'
+import { errorText } from '@/lib/format'
+import { handleZoomKey } from '@/lib/display'
+import { isMac, isTyping, keys } from '@/lib/platform'
+import { useTheme } from '@/lib/theme'
+
+type Modal = { type: 't3' }
+  | { type: 'connect'; repo?: Repository }
+
+type Layout = { mode: Mode; view: InboxView; inspector: boolean; sidebar: boolean; collapsed: string[] }
+
+const empty: Dashboard = { repositories: [], items: [], runs: [], pendingRuns: [], triage: [] }
+const layoutKey = 'gitdeck.layout'
+const defaultLayout: Layout = { mode: 'list', view: 'all', inspector: true, sidebar: true, collapsed: [] }
+/** Below this width the inspector leaves the row and opens over the list. */
+const wideQuery = '(min-width: 1000px)'
+const goKeys: Record<string, InboxView> = { a: 'all', m: 'assigned', c: 'created', p: 'pulls', i: 'issues', s: 'snoozed', e: 'archived' }
+
+// Drop data left by the sample board of earlier builds.
+for (const key of ['gitdeck.demo-board', 'gitdeck.show-demo']) localStorage.removeItem(key)
+
+function loadLayout(): Layout {
+  try {
+    const saved = JSON.parse(localStorage.getItem(layoutKey) || 'null') as Partial<Layout> | null
+    return {
+      mode: saved?.mode === 'board' ? 'board' : 'list',
+      view: saved?.view && saved.view in inboxViews ? saved.view : 'all',
+      inspector: saved?.inspector ?? true,
+      sidebar: saved?.sidebar ?? true,
+      collapsed: Array.isArray(saved?.collapsed) ? saved.collapsed.filter(entry => typeof entry === 'string') : [],
+    }
+  } catch {
+    return defaultLayout
+  }
+}
+
+function useMediaQuery(query: string) {
+  const [matches, setMatches] = useState(() => window.matchMedia(query).matches)
+  useEffect(() => {
+    const media = window.matchMedia(query)
+    const update = () => setMatches(media.matches)
+    media.addEventListener('change', update)
+    return () => media.removeEventListener('change', update)
+  }, [query])
+  return matches
+}
+
+export function App() {
+  const [data, setData] = useState<Dashboard>(empty)
+  const [isLoaded, setLoaded] = useState(!desktop)
+  const appearance = useTheme()
+  const [sidebarWidth, setSidebarWidth] = usePaneWidth(SIDEBAR)
+  const [listWidth, setListWidth] = usePaneWidth(LIST)
+  const [layout, setLayoutState] = useState(loadLayout)
+  const [cli, setCli] = useState<GitHubCliStatus | null>(null)
+  const [checkingCli, setCheckingCli] = useState(false)
+  const [cliRepositories, setCliRepositories] = useState<string[]>([])
+  const [repositoryId, setRepositoryId] = useState<number | null>(null)
+  const [selected, setSelected] = useState<number | null>(null)
+  const [overlayOpen, setOverlayOpen] = useState(false)
+  /** A board card that is not a synced item: the preview reads it from GitHub. */
+  const [external, setExternal] = useState<PreviewSubject | null>(null)
+  const [expanded, setExpanded] = useState(false)
+  const [snoozeOpen, setSnoozeOpen] = useState(false)
+  const [settingsPage, setSettingsPage] = useState<SettingsPage | null>(null)
+  const [query, setQuery] = useState('')
+  const [filters, setFilters] = useState<WorkFilters>(defaultFilters)
+  const [modal, setModal] = useState<Modal | null>(null)
+  const [notice, setNotice] = useState<NoticeData | null>(null)
+  const [isSyncing, setSyncing] = useState(false)
+  const [pending, setPending] = useState(false)
+  const [saving, setSaving] = useState(false)
+  const [formError, setFormError] = useState('')
+  const [t3LinkPrefix, setT3LinkPrefix] = useState<string | null>(null)
+  const [installingWorkflow, setInstallingWorkflow] = useState(false)
+  const [addingFolder, setAddingFolder] = useState(false)
+  const [now, setNow] = useState(() => new Date().toISOString())
+  const wide = useMediaQuery(wideQuery)
+  const git = useGitStatus(data.repositories)
+  const search = useRef<HTMLInputElement>(null)
+  const syncLock = useRef(false)
+  const launchLock = useRef(false)
+  const syncStarted = useRef(false)
+  /** Items the user marked unread while open; they stay unread until another item is opened. */
+  const keepUnread = useRef(new Set<number>())
+  const goPending = useRef(0)
+  const { mode, view } = layout
+
+  const setLayout = useCallback((next: Partial<Layout>) => {
+    setLayoutState(current => {
+      const value = { ...current, ...next }
+      localStorage.setItem(layoutKey, JSON.stringify(value))
+      return value
+    })
+  }, [])
+
+  const login = cli?.login ?? null
+  const repositories = useMemo(() => new Map(data.repositories.map(repo => [repo.id, repo])), [data.repositories])
+  const infos = useMemo(() => {
+    const triage = new Map(data.triage.map(entry => [entry.itemId, entry]))
+    return data.items.map(item => describe(item, repositories.get(item.repositoryId), triage.get(item.id), login, now))
+  }, [data.items, data.triage, repositories, login, now])
+  const infoById = useMemo(() => new Map(infos.map(info => [info.item.id, info])), [infos])
+  const current = selected === null ? undefined : infoById.get(selected)
+  const preview: { subject: PreviewSubject; info?: ItemInfo } | null = current ? { subject: { ...current.item, repo: current.repo?.slug ?? '' }, info: current }
+    : layout.mode === 'board' && external ? { subject: external } : null
+  const updated = data.repositories.map(repo => repo.lastSyncedAt).filter(Boolean).sort().at(-1)
+  const failed = data.repositories.filter(repo => repo.syncError)
+
+  const counts = useMemo(() => {
+    const result = Object.fromEntries(Object.keys(inboxViews).map(key => [key, { total: 0, unread: 0 }])) as Record<InboxView, ViewCount>
+    for (const info of infos) {
+      for (const key of Object.keys(inboxViews) as InboxView[]) {
+        if (!inView(info, key) || (usesStatus(key) && !isOpen(info.item))) continue
+        result[key].total += 1
+        if (info.unread) result[key].unread += 1
+      }
+    }
+    return result
+  }, [infos])
+  const repoCounts = useMemo(() => {
+    const result = new Map<number, number>()
+    for (const info of infos) if (inView(info, 'all') && isOpen(info.item)) result.set(info.item.repositoryId, (result.get(info.item.repositoryId) ?? 0) + 1)
+    return result
+  }, [infos])
+
+  const listed = useMemo(() => infos.filter(info => inView(info, view) && matchesFilters(info, query, filters, repositoryId, usesStatus(view))),
+    [infos, view, query, filters, repositoryId])
+  const groups = useMemo(() => groupItems(listed, view), [listed, view])
+  const collapsed = useMemo(() => new Set(layout.collapsed), [layout.collapsed])
+  const project = useProjectBoard(mode === 'board')
+  const itemIdsByUrl = useMemo(() => new Map(data.items.map(item => [item.url, item.id])), [data.items])
+  /** Items in the order j and k walk through them; the board has none. */
+  const order = useMemo(() => mode === 'board' ? []
+    : groups.filter(group => !collapsed.has(group.id)).flatMap(group => group.items.map(info => info.item.id)),
+  [mode, groups, collapsed])
+
+  const inlineInspector = wide && layout.inspector
+  const inspectorShown = !!preview && (expanded || inlineInspector || (!wide && overlayOpen))
+  const welcome = isLoaded && !data.repositories.length
+
+  const refresh = useCallback(async () => {
+    if (desktop) setData(await api.dashboard())
+  }, [])
+
+  const checkCli = useCallback(async () => {
+    if (!desktop) return
+    setCheckingCli(true)
+    try {
+      const status = await api.githubCli()
+      setCli(status)
+      setCliRepositories(status.login ? await api.githubCliRepositories().catch(() => []) : [])
+    } catch (error) {
+      setCli({ installed: false, login: null, error: errorText(error) })
+    } finally {
+      setCheckingCli(false)
+    }
+  }, [])
+
+  const sync = useCallback(async (repoId: number | null = null, quiet = false) => {
+    if (syncLock.current || !desktop) return
+    syncLock.current = true
+    setSyncing(true)
+    try {
+      const result = await api.sync(repoId)
+      setData(result)
+      const failures = result.repositories.filter(repo => (repoId === null || repo.id === repoId) && repo.syncError)
+      if (!quiet) setNotice(failures.length
+        ? { message: `${failures[0].slug}: ${failures[0].syncError}`, error: true }
+        : { message: 'Repositories synced.' })
+    } catch (error) {
+      setNotice({ message: errorText(error), error: true })
+    } finally {
+      setSyncing(false)
+      syncLock.current = false
+    }
+  }, [])
+
+  useEffect(() => {
+    if (!desktop) return
+    refresh().catch(error => setNotice({ message: errorText(error), error: true })).finally(() => setLoaded(true))
+    void checkCli()
+    void api.t3LinkPrefix().then(setT3LinkPrefix, () => {})
+  }, [refresh, checkCli])
+
+  useEffect(() => {
+    if (!desktop || !data.repositories.length) return
+    if (!syncStarted.current) { syncStarted.current = true; void sync(null, true) }
+    const timer = window.setInterval(() => { if (!document.hidden) void sync(null, true) }, 5 * 60_000)
+    return () => window.clearInterval(timer)
+  }, [data.repositories.length, sync])
+
+  // Snoozes end on time without a sync.
+  useEffect(() => {
+    const tick = () => setNow(new Date().toISOString())
+    const timer = window.setInterval(tick, 30_000)
+    window.addEventListener('focus', tick)
+    return () => { window.clearInterval(timer); window.removeEventListener('focus', tick) }
+  }, [])
+
+  useEffect(() => {
+    if (!notice || notice.error) return
+    const timer = window.setTimeout(() => setNotice(null), notice.action ? 6000 : 4200)
+    return () => window.clearTimeout(timer)
+  }, [notice])
+
+  useEffect(() => {
+    setSnoozeOpen(false)
+    for (const id of keepUnread.current) if (id !== selected) keepUnread.current.delete(id)
+  }, [selected])
+
+  useEffect(() => { if (wide) setOverlayOpen(false) }, [wide])
+
+  const applyTriage = useCallback((entry: ItemTriage) => {
+    setData(current => ({ ...current, triage: [...current.triage.filter(other => other.itemId !== entry.itemId), entry] }))
+  }, [])
+
+  // An item shown in the inspector for a moment counts as read, as does a snooze that ended.
+  const unseen = inspectorShown && current && (current.unread || current.snoozeEnded) && !keepUnread.current.has(current.item.id) ? current.item : null
+  useEffect(() => {
+    if (!unseen || !desktop) return
+    const timer = window.setTimeout(() => { void api.markSeen(unseen.id, true).then(applyTriage, () => {}) }, 600)
+    return () => window.clearTimeout(timer)
+  }, [unseen?.id, unseen?.updatedAt, applyTriage])
+
+  /** ⌘R and the sync button: sync repositories, and reload the project when the board is shown. */
+  const syncAll = () => {
+    if (data.repositories.length) void sync()
+    if (mode === 'board') project.reload()
+  }
+  const openModal = (next: Modal) => { setFormError(''); setModal(next) }
+  const openLink = (url: string) => { void api.openLink(url).catch(error => setNotice({ message: errorText(error), error: true })) }
+  const openSettings = (page: SettingsPage = 'appearance') => { setOverlayOpen(false); setSettingsPage(page) }
+
+  function select(id: number | null, open = false) {
+    setSelected(id)
+    setExternal(null)
+    if (open && id !== null && !wide) setOverlayOpen(true)
+  }
+
+  async function triage(info: ItemInfo, action: TriageAction, undoable = true) {
+    if (!desktop) { setNotice({ message: 'Open the GitDeck desktop app to triage items.', error: true }); return }
+    const { item } = info
+    const previous = info.triage ?? { itemId: item.id, pinnedAt: null, archivedAt: null, snoozedUntil: null, seenAt: null }
+    try {
+      const next = action.type === 'pin' ? await api.pin(item.id, action.value)
+        : action.type === 'archive' ? await api.archive(item.id, action.value)
+          : action.type === 'snooze' ? await api.snooze(item.id, action.until)
+            : await api.markSeen(item.id, action.value)
+      if (action.type === 'seen') {
+        if (action.value) keepUnread.current.delete(item.id)
+        else keepUnread.current.add(item.id)
+      }
+      // When the item leaves the list, the selection moves on to its neighbor, as in Mail.
+      const after = describe(item, info.repo, next, login, now)
+      if (mode === 'list' && selected === item.id && !inView(after, view)) {
+        const index = order.indexOf(item.id)
+        select(order[index + 1] ?? order[index - 1] ?? null)
+      }
+      applyTriage(next)
+      const undo = undoable ? { label: 'Undo', run: () => void restore(item, previous) } : undefined
+      if (action.type === 'archive' && action.value) setNotice({ message: 'Archived. It comes back when it changes.', action: undo })
+      if (action.type === 'snooze' && action.until) setNotice({ message: `Snoozed until ${new Date(action.until).toLocaleString(undefined, { weekday: 'short', hour: '2-digit', minute: '2-digit' })}.`, action: undo })
+    } catch (error) { setNotice({ message: errorText(error), error: true }) }
+  }
+
+  /** Undo for archive and snooze: puts back the archive and snooze state the item had. */
+  async function restore(item: WorkItem, previous: ItemTriage) {
+    try {
+      let entry = await api.archive(item.id, false)
+      if (previous.archivedAt && item.updatedAt <= previous.archivedAt) entry = await api.archive(item.id, true)
+      const until = previous.snoozedUntil && previous.snoozedUntil > new Date().toISOString() ? previous.snoozedUntil : null
+      entry = await api.snooze(item.id, until)
+      if (!previous.seenAt || item.updatedAt > previous.seenAt) entry = await api.markSeen(item.id, false)
+      applyTriage(entry)
+      setSelected(item.id)
+    } catch (error) { setNotice({ message: errorText(error), error: true }) }
+  }
+
+  async function saveModal(fields: FormData) {
+    if (!modal || saving) return
+    setSaving(true)
+    setFormError('')
+    try {
+      if (modal.type === 't3') {
+        const link = fields.get('exampleLink')
+        if (typeof link !== 'string') throw new Error('Enter a T3 thread link.')
+        await api.saveT3Link(link)
+        setT3LinkPrefix(await api.t3LinkPrefix())
+        setModal(null)
+        setNotice({ message: link.trim() ? 'T3 thread links enabled.' : 'T3 thread link removed.' })
+      } else if (modal.type === 'connect') {
+        if (!desktop) throw new Error('Open the GitDeck desktop app to connect a repository.')
+        const repo = await api.saveRepository(String(fields.get('slug')), String(fields.get('token') || ''))
+        syncStarted.current = true
+        await refresh()
+        setModal(null)
+        await sync(repo.id)
+      }
+    } catch (error) { setFormError(errorText(error)) }
+    finally { setSaving(false) }
+  }
+
+  async function addFolder() {
+    if (!desktop) {
+      setNotice({ message: 'Open the GitDeck desktop app to add a folder.', error: true })
+      return
+    }
+    setAddingFolder(true)
+    try {
+      const path = await api.chooseCheckout()
+      if (!path) return
+      const repo = await api.addRepositoryFolder(path)
+      syncStarted.current = true
+      await refresh()
+      setNotice({ message: `${repo.slug} added from ${repo.checkoutPath ?? path}.` })
+      await sync(repo.id, true)
+    } catch (error) {
+      setNotice({ message: errorText(error), error: true })
+    } finally {
+      setAddingFolder(false)
+    }
+  }
+
+  async function checkout(repo: Repository, unlink = false) {
+    try {
+      const path = unlink ? null : await api.chooseCheckout()
+      if (path || unlink) {
+        await api.setCheckout(repo.id, path)
+        await refresh()
+        setNotice({ message: unlink ? 'Checkout unlinked.' : 'Checkout linked.' })
+      }
+    } catch (error) { setNotice({ message: errorText(error), error: true }) }
+  }
+
+  async function launch(item: WorkItem, action: Pick<ActionOption, 'integrationId' | 'actionId' | 'revision'>, requestId: string | null = null) {
+    if (launchLock.current) return
+    launchLock.current = true
+    setPending(true)
+    try {
+      await api.launch(item.id, action, requestId)
+      await refresh()
+      setNotice({ message: 'T3 session saved. Open it when the workflow has started the thread.' })
+    } catch (error) {
+      await refresh().catch(() => {})
+      setNotice({ message: errorText(error), error: true })
+    } finally { launchLock.current = false; setPending(false) }
+  }
+
+  async function installWorkflow() {
+    setInstallingWorkflow(true)
+    try {
+      await api.installT3Workflow()
+      setNotice({ message: 'Supervised workflow installed. Enable Workflows in T3 Code under Settings → Labs.' })
+    } catch (error) {
+      setNotice({ message: errorText(error), error: true })
+    } finally {
+      setInstallingWorkflow(false)
+    }
+  }
+
+  const handleKey = useRef<(event: KeyboardEvent) => void>(() => {})
+  handleKey.current = event => {
+    if (event.defaultPrevented || event.isComposing) return
+    if (document.querySelector('[data-slot=dialog-content],[data-slot=sheet-content]')) return
+    const mod = isMac ? event.metaKey : event.ctrlKey
+    const key = event.key.toLowerCase()
+
+    if (mod && !event.altKey && !event.shiftKey && key === ',') { event.preventDefault(); openSettings(); return }
+    if (mod && !event.altKey && key === 'r') { event.preventDefault(); syncAll(); return }
+    if (mod && !event.altKey && handleZoomKey(key)) { event.preventDefault(); return }
+    if (settingsPage) {
+      if (event.key === 'Escape' && !isTyping(event.target)) { event.preventDefault(); setSettingsPage(null) }
+      return
+    }
+    if (mod && !event.altKey && !event.shiftKey && (key === '1' || key === '2')) { event.preventDefault(); setLayout({ mode: key === '1' ? 'list' : 'board' }); return }
+    if (mod && !event.altKey && !event.shiftKey && key === 'f') { event.preventDefault(); search.current?.focus(); search.current?.select(); return }
+    if (mod && event.altKey && event.code === 'KeyI') { event.preventDefault(); setLayout({ inspector: !layout.inspector }); return }
+    if ((isMac ? event.metaKey && event.ctrlKey : event.ctrlKey && !event.altKey) && event.code === 'KeyS') { event.preventDefault(); setLayout({ sidebar: !layout.sidebar }); return }
+    if (event.key === 'Escape') {
+      if (snoozeOpen) return
+      if (expanded && preview) { event.preventDefault(); setExpanded(false); return }
+      if (overlayOpen) { event.preventDefault(); setOverlayOpen(false) }
+      return
+    }
+    if (isTyping(event.target) || (event.target instanceof Element && event.target.closest('[data-slot=popover-content]'))) return
+    if (event.metaKey || event.ctrlKey || event.altKey) return
+
+    if (Date.now() - goPending.current < 1500 && goKeys[key]) {
+      goPending.current = 0
+      event.preventDefault()
+      setLayout({ view: goKeys[key], mode: 'list' })
+      return
+    }
+    goPending.current = 0
+    if (key === 'g') { goPending.current = Date.now(); return }
+
+    if (key === 'j' || key === 'k' || event.key === 'ArrowDown' || event.key === 'ArrowUp') {
+      if (!order.length) return
+      event.preventDefault()
+      const step = key === 'j' || event.key === 'ArrowDown' ? 1 : -1
+      const index = selected === null ? -1 : order.indexOf(selected)
+      select(order[index < 0 ? (step > 0 ? 0 : order.length - 1) : Math.min(order.length - 1, Math.max(0, index + step))])
+      return
+    }
+    if (key === 'o' && preview) { event.preventDefault(); openLink(preview.subject.url); return }
+    if (!current) return
+    // Enter on a focused button keeps clicking it; only a free Enter opens the selection.
+    if (event.key === 'Enter' && event.target === document.body) {
+      event.preventDefault()
+      if (!wide) setOverlayOpen(true)
+      else if (!layout.inspector) setLayout({ inspector: true })
+      return
+    }
+    if (key === 'e') { event.preventDefault(); void triage(current, { type: 'archive', value: !current.archived }); return }
+    if (key === 'p') { event.preventDefault(); void triage(current, { type: 'pin', value: !current.pinned }); return }
+    if (key === 'u') { event.preventDefault(); void triage(current, { type: 'seen', value: current.unread }); return }
+    if (key === 's') {
+      event.preventDefault()
+      if (!wide) setOverlayOpen(true)
+      else if (!layout.inspector) setLayout({ inspector: true })
+      // Wait for the inspector to render its snooze button before opening the menu.
+      window.setTimeout(() => setSnoozeOpen(true), 0)
+    }
+  }
+  useEffect(() => {
+    const listener = (event: KeyboardEvent) => handleKey.current(event)
+    document.addEventListener('keydown', listener)
+    return () => document.removeEventListener('keydown', listener)
+  }, [])
+
+  const form = {
+    busy: saving,
+    error: formError,
+    onClose: () => setModal(null),
+    onSave: (fields: FormData) => void saveModal(fields),
+  }
+  const connect = (repo?: Repository) => openModal({ type: 'connect', repo })
+  const repoName = repositoryId === null ? null : repositories.get(repositoryId)?.slug.split('/').at(-1)
+  const labels = useMemo(() => [...new Set(data.items.flatMap(item => item.labels))].sort(), [data.items])
+  const assignees = useMemo(() => [...new Set(data.items.flatMap(item => item.assignees))].sort(), [data.items])
+  const filtering = !!query.trim() || activeFilterCount(filters) > 0
+  const resetFilters = () => { setQuery(''); setFilters(defaultFilters) }
+
+  const listCount = listed.length
+  const listUnread = listed.filter(info => info.unread).length
+  const title = mode === 'board' ? project.selection?.title ?? 'Board' : inboxViews[view].title
+  const subtitle = isSyncing ? 'Syncing repositories…' : !isLoaded ? 'Loading…'
+    : mode === 'board' ? (project.loading ? 'Loading project…' : project.board ? `${project.board.cards.length} items · GitHub project` : 'GitHub project')
+      : view === 'snoozed' ? `${listCount} snoozed` : view === 'archived' ? `${listCount} archived`
+        : `${listCount} ${filters.status === 'open' ? 'open ' : ''}items · ${listUnread} unread`
+
+  const emptyList = view === 'snoozed'
+    ? <EmptyState icon={Moon} title="Nothing snoozed" description={<>Snooze an item with <kbd className="kbd">s</kbd> to hide it until later.</>} />
+    : view === 'archived'
+      ? <EmptyState icon={Archive} title="Nothing archived" description={<>Archive an item with <kbd className="kbd">e</kbd>. It comes back when it changes.</>} />
+      : filtering
+        ? <EmptyState icon={Search} title="No matching items" description="Nothing in this view matches the filter."><Button onClick={resetFilters}>Reset filters</Button></EmptyState>
+        : (view === 'assigned' || view === 'created') && !login
+          ? <EmptyState icon={UserRound} title="Sign in to the GitHub CLI" description="This view uses your GitHub account to find your work."><Button onClick={() => openSettings('github')}>GitHub settings</Button></EmptyState>
+          : <EmptyState icon={CircleCheckBig} title="Inbox zero" description={`Nothing needs you right now.${counts.snoozed.total ? ` ${counts.snoozed.total} snoozed ${counts.snoozed.total === 1 ? 'item comes' : 'items come'} back later.` : ''}`}>
+            {counts.snoozed.total > 0 && <Button onClick={() => setLayout({ view: 'snoozed', mode: 'list' })}>Show snoozed</Button>}
+            <Button disabled={isSyncing || !data.repositories.length} onClick={() => void sync()}><RefreshCw size={13} /> Sync <kbd className="kbd">{keys('⌘', 'R')}</kbd></Button>
+          </EmptyState>
+
+  /** Board cards that are synced items select them; the rest preview straight from GitHub. */
+  const previewCard = (card: ProjectCard) => {
+    const id = card.url ? itemIdsByUrl.get(card.url) : undefined
+    if (id !== undefined) { select(id, true); return }
+    if (!card.url || card.kind === 'draft_issue' || card.number === null) return
+    setSelected(null)
+    setExternal({ url: card.url, kind: card.kind, number: card.number, title: card.title, repo: card.repo ?? '', state: card.state })
+    if (!wide) setOverlayOpen(true)
+  }
+  const previewPane = (compact: boolean, onClose?: () => void) => preview && <Inspector key={preview.subject.url} subject={preview.subject} info={preview.info} data={data} compact={compact}
+    expanded={expanded} onToggleExpand={() => setExpanded(!expanded)}
+    pending={pending} snoozeOpen={snoozeOpen} onSnoozeOpenChange={setSnoozeOpen}
+    onTriage={action => { if (preview.info) void triage(preview.info, action) }}
+    onOpenLink={openLink} onLaunch={action => { if (preview.info) void launch(preview.info.item, action) }}
+    onClose={expanded ? () => setExpanded(false) : onClose} onNotice={(message, error) => setNotice({ message, error })} />
+
+  return <div className="flex h-full min-h-0">
+    {settingsPage ? <Settings page={settingsPage} onPage={setSettingsPage} onBack={() => setSettingsPage(null)}
+      appearance={appearance} desktop={desktop} cli={cli} checkingCli={checkingCli} onCheckCli={() => void checkCli()}
+      repositories={{
+        repositories: data.repositories, gitStatuses: git.statuses, gitChecking: git.checking, onRefreshGit: git.refresh,
+        syncing: isSyncing, adding: addingFolder, onAddFolder: () => void addFolder(), onConnect: connect,
+        onSync: repoId => void sync(repoId), onCheckout: (repo, unlink) => void checkout(repo, unlink),
+      }}
+      t3={{ installing: installingWorkflow, onInstall: () => void installWorkflow(), onConfigure: () => openModal({ type: 't3' }), hasLink: !!t3LinkPrefix }} />
+      : <>
+        {layout.sidebar && <WorkspaceSidebar view={view} onView={next => setLayout({ view: next, mode: 'list' })} counts={counts}
+          board={{ selected: mode === 'board', title: project.selection?.title ?? null }} onBoard={() => setLayout({ mode: 'board' })}
+          repositories={data.repositories} repoCounts={repoCounts} gitStatuses={git.statuses}
+          selectedRepository={mode === 'list' ? repositoryId : null} onSelectRepository={id => { setRepositoryId(id); setLayout({ mode: 'list' }) }} onAddFolder={() => void addFolder()}
+          login={login} syncing={isSyncing} updated={updated} onSettings={() => openSettings()}
+          width={sidebarWidth} onResize={setSidebarWidth} />}
+
+        <div className="flex min-w-0 flex-1 flex-col">
+          <WorkspaceToolbar title={repoName && mode === 'list' ? `${title} · ${repoName}` : title} subtitle={subtitle}
+            searchRef={search} query={query} onSearch={mode === 'list' ? setQuery : undefined} compact={!wide}
+            filterMenu={mode === 'list' && <FilterMenu filters={filters} onChange={setFilters} labels={labels} assignees={assignees} statusApplies={usesStatus(view)} />}
+            actions={mode === 'board' ? <ProjectBoardControls state={project} /> : undefined}
+            syncing={isSyncing} canSync={data.repositories.length > 0 || mode === 'board'} updated={updated} onSync={syncAll}
+            inspectorOpen={layout.inspector} onToggleInspector={() => setLayout({ inspector: !layout.inspector })}
+            sidebarVisible={layout.sidebar} onShowSidebar={() => setLayout({ sidebar: true })} />
+          {failed.length > 0 && <SyncBanner failed={failed} syncing={isSyncing} onRetry={() => void sync()} onOpenRepositories={() => openSettings('repositories')} />}
+
+          <div className="relative flex min-h-0 flex-1">
+            {expanded && preview ? <div className="flex min-w-0 flex-1 flex-col">{previewPane(false)}</div>
+              : welcome ? <Welcome cli={cli} adding={addingFolder} onAddFolder={() => void addFolder()} onConnect={() => connect()} onOpenGitHub={() => openSettings('github')} />
+              : mode === 'list' ? <>
+                <WorkList groups={groups} selected={selected} onSelect={id => select(id, true)}
+                  collapsed={collapsed} onToggleGroup={id => setLayout({ collapsed: collapsed.has(id) ? layout.collapsed.filter(entry => entry !== id) : [...layout.collapsed, id] })}
+                  loading={!isLoaded} empty={emptyList} className={inlineInspector ? 'w-(--list-width) shrink-0 border-r' : 'min-w-0 flex-1'}>
+                  {inlineInspector && <PaneResizer size={LIST} label="Resize list" width={listWidth} onResize={setListWidth} />}
+                </WorkList>
+                {inlineInspector && <div className="flex min-w-[360px] flex-1 flex-col">
+                  {preview ? previewPane(false) : <InspectorEmpty count={listCount} />}
+                </div>}
+              </> : <>
+                <ProjectBoardView state={project} filterRef={search} selectedUrl={preview?.subject.url ?? null} onPreview={previewCard} />
+                {inlineInspector && preview && <div className="flex w-[400px] shrink-0 flex-col border-l">{previewPane(true, () => select(null))}</div>}
+              </>}
+
+            <AnimatePresence>
+              {!wide && !expanded && overlayOpen && preview && <motion.div key="scrim" className="absolute inset-0 z-20 bg-scrim/15" aria-hidden="true" onClick={() => setOverlayOpen(false)}
+                initial={{ opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0 }} transition={{ duration: 0.15 }} />}
+              {!wide && !expanded && overlayOpen && preview && <motion.div key="inspector" className="absolute inset-y-0 right-0 z-30 flex w-[440px] max-w-full flex-col border-l bg-background shadow-2xl"
+                initial={{ x: '100%' }} animate={{ x: 0 }} exit={{ x: '100%', transition: { duration: 0.18, ease: 'easeIn' } }}
+                transition={{ type: 'spring', stiffness: 420, damping: 38 }}>
+                {previewPane(false, () => setOverlayOpen(false))}
+              </motion.div>}
+            </AnimatePresence>
+          </div>
+        </div>
+      </>}
+
+    <AnimatePresence>
+      {modal?.type === 't3' && <T3LinkDialog key="t3" {...form} hasLink={!!t3LinkPrefix} />}
+      {modal?.type === 'connect' && <ConnectionDialog key="connect" {...form} repo={modal.repo} cli={cli}
+        suggestions={cliRepositories.filter(slug => !data.repositories.some(repo => repo.slug === slug))} />}
+    </AnimatePresence>
+
+    <AnimatePresence>
+      {notice && <motion.div key={notice.message} className="fixed right-4 bottom-4 z-60 w-max max-w-[min(29rem,calc(100%-2rem))]"
+        initial={{ opacity: 0, y: 16, scale: 0.98 }} animate={{ opacity: 1, y: 0, scale: 1 }} exit={{ opacity: 0, y: 8, transition: { duration: 0.15 } }}
+        transition={{ type: 'spring', stiffness: 460, damping: 34 }}>
+        <Notice notice={notice} onDismiss={() => setNotice(null)} />
+      </motion.div>}
+    </AnimatePresence>
+  </div>
+}
