@@ -65,17 +65,56 @@ describe('timeline view', () => {
 
   it('opens an item from its bar or marker, never a draft', async () => {
     const { user, onPreview } = show()
-    await user.click(screen.getByRole('button', { name: /^Widgets flicker,/ }))
+    await user.click(screen.getByRole('button', { name: /^#7 Widgets flicker,/ }))
     expect(onPreview).toHaveBeenCalledWith(flicker)
-    await user.click(screen.getByRole('button', { name: /^Add the widget picker,/ }))
+    await user.click(screen.getByRole('button', { name: /^#42 Add the widget picker,/ }))
     expect(onPreview).toHaveBeenCalledWith(picker)
     expect(screen.getByRole('button', { name: /^Think about themes, from its iteration/ })).toBeDisabled()
   })
 
+  it('shows project status and assignees on scheduled and unscheduled rows', () => {
+    show(null, {
+      ...fakeBoard,
+      columns: [...fakeBoard.columns, { id: 'review', name: 'Ready for Review', color: 'PURPLE' }],
+      cards: [{ ...picker, column: 'review', options: { ...picker.options, Status: 'review' }, assignees: ['ann', 'bob'] }, flicker, themes, docs],
+    })
+
+    const widgets = within(screen.getByRole('region', { name: 'Widgets' }))
+    const reviewRow = within(widgets.getByRole('button', { name: /Add the widget picker.*Ready for Review/ }))
+    expect(reviewRow.getByText('@ann, @bob')).toBeVisible()
+    expect(reviewRow.getByText('Ready for Review')).toBeVisible()
+
+    const openRow = within(screen.getByRole('button', { name: /Widgets flicker.*In Progress/ }))
+    expect(openRow.getByText('Unassigned')).toBeVisible()
+
+    const unscheduled = within(screen.getByRole('region', { name: 'Not scheduled' }))
+    expect(unscheduled.getByText('No status')).toBeVisible()
+    expect(unscheduled.getByText('@ann')).toBeVisible()
+  })
+
+  it('keeps the item number inside each mark and hides the title on short bars', () => {
+    const oneDay = card('S', 12345, { title: 'One-day task', dates: { 'Start date': '2026-12-08', Deadline: '2026-12-08' } })
+    show(null, { ...fakeBoard, cards: [...fakeBoard.cards, oneDay] })
+
+    const longBar = screen.getByRole('button', { name: /^#42 Add the widget picker,/ })
+    expect(longBar.firstElementChild).toHaveTextContent('#42')
+    expect(within(longBar).getByText(picker.title)).toBeVisible()
+
+    const shortBar = screen.getByRole<HTMLButtonElement>('button', { name: /^#12345 One-day task,/ })
+    expect(shortBar).toHaveStyle({ width: '22px' })
+    expect(shortBar.style.minWidth).toBe('calc(6ch + 14px)')
+    expect(shortBar).toHaveTextContent(/^#12345$/)
+    expect(shortBar.firstElementChild).not.toHaveClass('absolute')
+    expect(shortBar).toHaveAttribute('title', expect.stringContaining(oneDay.title))
+    const marker = screen.getByRole('button', { name: /^#7 Widgets flicker,/ })
+    expect(marker).toHaveTextContent(/^#7$/)
+    expect(marker.firstElementChild).not.toHaveClass('absolute')
+  })
+
   it('marks the item the preview shows', () => {
     show(fakePull.url)
-    expect(screen.getByRole('button', { name: /^Add the widget picker,/ })).toHaveAttribute('aria-current', 'true')
-    expect(screen.getByRole('button', { name: /^Widgets flicker,/ })).not.toHaveAttribute('aria-current')
+    expect(screen.getByRole('button', { name: /^#42 Add the widget picker,/ })).toHaveAttribute('aria-current', 'true')
+    expect(screen.getByRole('button', { name: /^#7 Widgets flicker,/ })).not.toHaveAttribute('aria-current')
   })
 
   it('shows groups with counts, iterations and the unscheduled items', () => {

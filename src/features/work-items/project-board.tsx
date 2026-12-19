@@ -9,6 +9,7 @@ import { ASSIGNEES, PaneResizer, TIMELINE_LABEL, usePaneWidth } from '@/features
 import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover'
 import { errorText } from '@/lib/format'
 import { cn } from '@/lib/utils'
+import { ProjectFilter } from './project-filter'
 import { optionColors, pickFields, ProjectTimeline, type SavedFields, type TimelineFields } from './project-timeline'
 import { UserAvatar, WorkKindIcon, WorkStatus } from './work-item-meta'
 
@@ -41,16 +42,16 @@ function loadSelection(): ProjectSelection | null {
 }
 
 /** The chosen project and its board, fetched while the board is on screen. */
-export function useProjectBoard(active: boolean) {
+export function useProjectBoard(active: boolean, login: string | null) {
   const [selection, setSelection] = useState(loadSelection)
-  const [board, setBoard] = useState<ProjectBoard | null>(null)
+  const [result, setResult] = useState<{ board: ProjectBoard; login: string | null } | null>(null)
   const [loading, setLoading] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const [reloads, setReloads] = useState(0)
 
   const choose = useCallback((next: ProjectSelection) => {
     setSelection(current => {
-      if (current?.owner !== next.owner || current.number !== next.number) setBoard(null)
+      if (current?.owner !== next.owner || current.number !== next.number) setResult(null)
       localStorage.setItem(selectionKey, JSON.stringify(next))
       return next
     })
@@ -64,11 +65,12 @@ export function useProjectBoard(active: boolean) {
     setLoading(true)
     setError(null)
     api.projectBoard(owner, number, filter ?? '')
-      .then(result => { if (!stale) setBoard(result) }, failure => { if (!stale) setError(errorText(failure)) })
+      .then(board => { if (!stale) setResult({ board, login }) }, failure => { if (!stale) setError(errorText(failure)) })
       .finally(() => { if (!stale) setLoading(false) })
     return () => { stale = true }
-  }, [active, owner, number, filter, reloads])
+  }, [active, owner, number, filter, reloads, login])
 
+  const board = result?.login === login ? result.board : null
   return { selection, board, loading, error, choose, reload }
 }
 
@@ -139,8 +141,11 @@ function Card({ card, selected, onPreview }: {
     <span className="flex items-center gap-1.5">
       {draft ? <CircleDashed size={14} className="shrink-0 text-muted-foreground" role="img" aria-label="Draft issue" />
         : <WorkKindIcon item={{ kind: card.kind as 'issue' | 'pull_request', state: card.state }} size={14} />}
-      <span className="min-w-0 flex-1 truncate font-mono text-[11px] text-muted-foreground" title={card.repo ?? undefined}>
-        {draft ? 'Draft' : `${card.repo?.split('/').at(-1)} #${card.number}`}
+      <span className="flex min-w-0 flex-1 items-center gap-1.5 font-mono text-[11px] text-muted-foreground">
+        {draft ? 'Draft' : <>
+          {card.repo && <span className="min-w-0 truncate" title={card.repo}>{card.repo.split('/').at(-1)}</span>}
+          {card.number !== null && <span className="shrink-0 whitespace-nowrap">#{card.number}</span>}
+        </>}
       </span>
       {card.assignees.length > 0 && <span className="flex shrink-0 -space-x-1">
         {card.assignees.slice(0, 3).map(login => <UserAvatar key={login} name={login} size={18} className="ring-2 ring-background" />)}
@@ -178,29 +183,6 @@ function AssigneeSlice({ cards, value, onChange }: { cards: ProjectCard[]; value
       avatar={<UserAvatar name={login} size={20} />} />)}
     {unassigned > 0 && <SliceItem label="No assignees" count={unassigned} selected={value === null} onClick={() => toggle(null)} />}
   </aside>
-}
-
-/** GitHub's project filter bar. GitHub applies it when ↩ is pressed, since a half-typed qualifier matches nothing; esc puts back the applied one. */
-function FilterBar({ value, count, inputRef, onApply, children }: {
-  value: string; count: number; inputRef: RefObject<HTMLInputElement>; onApply: (filter: string) => void; children?: ReactNode
-}) {
-  const [draft, setDraft] = useState(value)
-  useEffect(() => setDraft(value), [value])
-  const changed = draft.trim() !== value
-  return <div className="flex shrink-0 items-center gap-2 border-b px-3.5 py-2">
-    <SearchInput ref={inputRef} containerClassName="h-7 max-w-2xl flex-1" aria-label="Filter project items"
-      placeholder="Filter by keyword or by field, e.g. status:Todo assignee:@me sprint:@current" value={draft}
-      title="GitHub project filter: status:, assignee:, label:, sprint:, is:open, is:pr, no:assignee, -status:Done…"
-      onChange={event => setDraft(event.target.value)}
-      onKeyDown={event => {
-        if (event.key === 'Enter') { event.preventDefault(); onApply(draft.trim()) }
-        if (event.key === 'Escape') { event.stopPropagation(); if (changed) setDraft(value); else event.currentTarget.blur() }
-      }} />
-    {changed ? <span className="text-[11px] text-muted-foreground">Press ↩ to apply</span>
-      : <span className="text-[11px] text-muted-foreground tabular-nums">{count} items</span>}
-    {value && <Button variant="ghost" size="sm" onClick={() => onApply('')}>Clear</Button>}
-    <div className="ml-auto flex shrink-0 items-center gap-2">{children}</div>
-  </div>
 }
 
 const fieldRows: [keyof TimelineFields, string, (fields: ProjectBoard['fields']) => string[]][] = [
@@ -271,36 +253,41 @@ export function ProjectBoardView({ state, filterRef, selectedUrl, onPreview }: {
   })
 
   return <div className="flex min-h-0 min-w-0 flex-1 flex-col">
-    <FilterBar value={selection.filter} count={cards.length} inputRef={filterRef} onApply={filter => choose({ ...selection, filter })}>
+    <ProjectFilter key={projectKey} board={board} value={selection.filter} inputRef={filterRef} onApply={filter => choose({ ...selection, filter })}>
       {timeline && <TimelineFieldsMenu board={board} fields={fields} onChange={setField} />}
-    </FilterBar>
+    </ProjectFilter>
     <div className="flex min-h-0 min-w-0 flex-1">
       <div className="relative flex min-h-0 shrink-0">
         <AssigneeSlice cards={cards} value={assignee} onChange={setAssignee} />
         <PaneResizer size={ASSIGNEES} label="Resize assignees" width={assigneesWidth} onResize={setAssigneesWidth} />
       </div>
-      <div className="relative flex min-h-0 min-w-0 flex-1">
-        <div ref={scroller} className={cn('min-h-0 min-w-0 flex-1 overflow-auto bg-background transition-opacity', loading && 'opacity-60')}>
-          {(error || board.truncated) && <p className="mx-3.5 mt-3 flex items-center gap-1.5 text-xs text-warning">
-            <TriangleAlert size={13} aria-hidden="true" />{error ?? 'Showing the first 2,000 items. Narrow the filter to see the rest.'}
-          </p>}
-          {timeline ? <ProjectTimeline board={board} cards={sliced} fields={fields} selectedUrl={selectedUrl} onPreview={onPreview} />
-          : <section aria-label={board.title} className="flex min-h-full w-max items-start gap-2.5 p-3.5">
-            {columns.map(column => <section key={column.id} aria-label={column.name}
-              className="flex w-[236px] shrink-0 flex-col gap-1.5 rounded-[10px] border border-border-subtle bg-muted p-2">
-              <header className="flex h-6 items-center gap-1.5 px-1">
-                <span className="size-2 shrink-0 rounded-full" style={{ backgroundColor: optionColors[column.color] ?? optionColors.GRAY }} aria-hidden="true" />
-                <h2 className="min-w-0 truncate text-xs font-semibold" title={column.name}>{column.name}</h2>
-                <span className="text-[11px] text-muted-foreground tabular-nums">{column.cards.length}</span>
-              </header>
-              {column.cards.map(card => <Card key={card.id} card={card} selected={!!card.url && card.url === selectedUrl} onPreview={onPreview} />)}
-              {!column.cards.length && <div className="rounded-[7px] border border-dashed px-2 py-4 text-center text-[11px] text-muted-foreground">No items</div>}
-            </section>)}
-          </section>}
+      <div className={cn('flex min-h-0 min-w-0 flex-1 flex-col bg-background transition-opacity', loading && 'opacity-60')}>
+        {(error || board.truncated) && <p className="mx-3.5 mt-3 flex shrink-0 items-center gap-1.5 text-xs text-warning">
+          <TriangleAlert size={13} aria-hidden="true" />{error ?? 'Showing the first 2,000 items. Narrow the filter to see the rest.'}
+        </p>}
+        <div className="relative flex min-h-0 min-w-0 flex-1">
+          <div ref={scroller} className={cn('min-h-0 min-w-0 flex-1', timeline ? 'overflow-auto' : 'overflow-x-auto overflow-y-hidden')}>
+            {timeline ? <ProjectTimeline board={board} cards={sliced} fields={fields} selectedUrl={selectedUrl} onPreview={onPreview} />
+              : <section aria-label={board.title} className="flex h-full w-max items-stretch gap-2.5 p-3.5">
+                {columns.map(column => <section key={column.id} aria-label={column.name}
+                  className="flex min-h-0 w-[236px] shrink-0 flex-col rounded-[10px] border border-border-subtle bg-muted pt-2">
+                  <header className="mx-2 flex h-6 shrink-0 items-center gap-1.5 px-1">
+                    <span className="size-2 shrink-0 rounded-full" style={{ backgroundColor: optionColors[column.color] ?? optionColors.GRAY }} aria-hidden="true" />
+                    <h2 className="min-w-0 truncate text-xs font-semibold" title={column.name}>{column.name}</h2>
+                    <span className="text-[11px] text-muted-foreground tabular-nums">{column.cards.length}</span>
+                  </header>
+                  <div role="group" aria-label={`${column.name} items`} tabIndex={column.cards.length ? 0 : undefined}
+                    className="grid min-h-0 flex-1 auto-rows-max grid-cols-1 content-start gap-1.5 overflow-x-hidden overflow-y-auto overscroll-y-contain px-2 pt-1.5 pb-2 outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring">
+                    {column.cards.map(card => <Card key={card.id} card={card} selected={!!card.url && card.url === selectedUrl} onPreview={onPreview} />)}
+                    {!column.cards.length && <div className="rounded-[7px] border border-dashed px-2 py-4 text-center text-[11px] text-muted-foreground">No items</div>}
+                  </div>
+                </section>)}
+              </section>}
+          </div>
+          {/* Outside the scroller, so the handle stays on the column's edge while the timeline scrolls sideways. */}
+          {timeline && (board.fields.dates.length > 0 || board.fields.iterations.length > 0) && <PaneResizer size={TIMELINE_LABEL} label="Resize item column"
+            width={labelWidth} onResize={setLabelWidth} className="right-auto left-[calc(var(--timeline-label-width)_-_6px)]" />}
         </div>
-        {/* Outside the scroller, so the handle stays on the column's edge while the timeline scrolls sideways. */}
-        {timeline && (board.fields.dates.length > 0 || board.fields.iterations.length > 0) && <PaneResizer size={TIMELINE_LABEL} label="Resize item column"
-          width={labelWidth} onResize={setLabelWidth} className="right-auto left-[calc(var(--timeline-label-width)_-_6px)]" />}
       </div>
     </div>
   </div>

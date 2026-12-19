@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { CircleCheckBig, Moon, Archive, Search, UserRound, RefreshCw } from 'lucide-react'
 import { AnimatePresence, motion, useReducedMotion } from 'motion/react'
-import { api, desktop, type ActionOption, type Dashboard, type GitHubCliStatus, type ItemTriage, type ProjectCard, type Repository, type WorkItem } from '@/api'
+import { api, desktop, type Dashboard, type GitHubCliStatus, type ItemTriage, type ProjectCard, type Repository, type WorkItem } from '@/api'
 import { EmptyState } from '@/components/shared/empty-state'
 import { FormDialog } from '@/components/shared/form-dialog'
 import { Notice, type NoticeData } from '@/components/shared/notice'
@@ -10,13 +10,14 @@ import { ConnectionDialog } from '@/features/repositories/connection-dialog'
 import { useGitStatus } from '@/features/repositories/use-git-status'
 import { T3LinkDialog } from '@/features/sessions/session-dialogs'
 import { Settings, pages as settingsPages, type SettingsPage } from '@/features/settings/settings'
-import { activeFilterCount, FilterMenu, SavedViewDialog } from '@/features/work-items/filters'
+import { activeFilterCount, FilterBar, SavedViewDialog } from '@/features/work-items/filters'
 import { Inspector, type PreviewSubject, type TriageAction } from '@/features/work-items/inspector'
 import { WorkList } from '@/features/work-items/list'
 import { ProjectBoardControls, ProjectBoardView, useProjectBoard } from '@/features/work-items/project-board'
 import { isSavedViewShown, savedViewNameProblem, savedViewState, toSavedView, useSavedViews, type SavedView } from '@/features/work-items/saved-views'
 import { defaultFilters, describe, groupItems, inboxViews, inView, isOpen, matchesFilters, usesStatus, type InboxView, type ItemInfo, type WorkFilters } from '@/features/work-items/triage'
 import { CommandPalette, type Command } from '@/features/workspace/command-palette'
+import type { GitHubAccountList } from '@/features/workspace/github-account-menu'
 import { WorkspaceSidebar, WorkspaceToolbar, type Mode, type ViewCount } from '@/features/workspace/layout'
 import { DETAIL, PaneResizer, SIDEBAR, usePaneWidth } from '@/features/workspace/pane-resizer'
 import { SyncBanner, Welcome } from '@/features/workspace/states'
@@ -36,7 +37,7 @@ type Layout = { mode: Mode; view: InboxView; sidebar: boolean; collapsed: string
 const empty: Dashboard = { repositories: [], items: [], runs: [], pendingRuns: [], triage: [], notifications: [] }
 const layoutKey = 'gitdeck.layout'
 const defaultLayout: Layout = { mode: 'list', view: 'all', sidebar: true, collapsed: [] }
-/** Below this width the detail panel leaves the row and opens over the list. */
+/** Wide windows keep more of the workspace visible beside the detail overlay. */
 const wideQuery = '(min-width: 1000px)'
 const goKeys: Record<string, InboxView> = { a: 'all', m: 'assigned', c: 'created', r: 'reviews', p: 'pulls', i: 'issues', s: 'snoozed', e: 'archived' }
 const openDialog = '[data-slot=dialog-content],[data-slot=sheet-content]'
@@ -78,6 +79,8 @@ export function App() {
   const [layout, setLayoutState] = useState(loadLayout)
   const [cli, setCli] = useState<GitHubCliStatus | null>(null)
   const [checkingCli, setCheckingCli] = useState(false)
+  const [accountList, setAccountList] = useState<GitHubAccountList>({ accounts: null, error: null })
+  const accountCheck = useRef(0)
   const [cliRepositories, setCliRepositories] = useState<string[]>([])
   const [repositoryId, setRepositoryId] = useState<number | null>(null)
   const [selected, setSelected] = useState<number | null>(null)
@@ -97,18 +100,20 @@ export function App() {
   const [modal, setModal] = useState<Modal | null>(null)
   const [notice, setNotice] = useState<NoticeData | null>(null)
   const [isSyncing, setSyncing] = useState(false)
+  const [isBackgroundSyncing, setBackgroundSyncing] = useState(false)
   const [pending, setPending] = useState(false)
   const [saving, setSaving] = useState(false)
   const [formError, setFormError] = useState('')
   const [t3LinkPrefix, setT3LinkPrefix] = useState<string | null>(null)
-  const [installingWorkflow, setInstallingWorkflow] = useState(false)
   const [addingFolder, setAddingFolder] = useState(false)
   const [now, setNow] = useState(() => new Date().toISOString())
   const wide = useMediaQuery(wideQuery)
   const reduceMotion = useReducedMotion()
   const git = useGitStatus(data.repositories)
   const search = useRef<HTMLInputElement>(null)
-  const syncLock = useRef(false)
+  const detailPanel = useRef<HTMLElement>(null)
+  const syncQueue = useRef<Promise<void> | null>(null)
+  const foregroundSyncs = useRef(0)
   const removalVersion = useRef(0)
   const launchLock = useRef(false)
   const syncStarted = useRef(false)
@@ -175,7 +180,7 @@ export function App() {
   }), [savedViews, data.repositories, infos, mode, view, query, filters, repositoryId])
   const shownSaved = savedRows.find(row => row.selected)?.view
   const collapsed = useMemo(() => new Set(layout.collapsed), [layout.collapsed])
-  const project = useProjectBoard(mode === 'board')
+  const project = useProjectBoard(mode === 'board', login)
   const itemIdsByUrl = useMemo(() => new Map(data.items.map(item => [item.url, item.id])), [data.items])
   /** Items in the order j and k walk through them; the board has none. */
   const order = useMemo(() => mode === 'board' ? []
@@ -193,38 +198,81 @@ export function App() {
     if (version === removalVersion.current) setData(snapshot)
   }, [])
 
-  const checkCli = useCallback(async () => {
+  const checkCli = useCallback(async (removed?: string) => {
     if (!desktop) return
+    const check = ++accountCheck.current
     setCheckingCli(true)
+    if (removed) setAccountList(current => ({
+      ...current, accounts: current.accounts?.filter(account => account !== removed) ?? null,
+    }))
+    const refreshAccounts = api.githubCliAccounts().then(
+      accounts => { if (check === accountCheck.current) setAccountList({ accounts, error: null }) },
+      error => {
+        if (check === accountCheck.current) setAccountList(current => ({ ...current, error: errorText(error) }))
+      },
+    )
     try {
       const status = await api.githubCli()
+      if (check !== accountCheck.current) return
       setCli(status)
-      setCliRepositories(status.login ? await api.githubCliRepositories().catch(() => []) : [])
+      const suggestions = status.login ? await api.githubCliRepositories().catch(() => []) : []
+      if (check === accountCheck.current) setCliRepositories(suggestions)
     } catch (error) {
-      setCli({ installed: false, login: null, error: errorText(error) })
+      if (check === accountCheck.current) setCli({ installed: false, login: null, error: errorText(error) })
     } finally {
-      setCheckingCli(false)
+      await refreshAccounts
+      if (check === accountCheck.current) setCheckingCli(false)
     }
   }, [])
 
-  const sync = useCallback(async (repoId: number | null = null, quiet = false, background = false) => {
-    if (syncLock.current || !desktop) return
-    syncLock.current = true
-    const version = removalVersion.current
-    setSyncing(true)
+  const switchGitHubAccount = async (account: string) => {
+    setCheckingCli(true)
     try {
-      const result = await api.sync(repoId, background)
-      if (version !== removalVersion.current) return
-      setData(result)
-      const failures = result.repositories.filter(repo => (repoId === null || repo.id === repoId) && repo.syncError)
-      if (!quiet) setNotice(failures.length
-        ? { message: `${failures[0].slug}: ${failures[0].syncError}`, error: true }
-        : { message: 'Repositories synced.' })
+      const status = await api.selectGitHubCliAccount(account)
+      setCli(status)
+      setCliRepositories([])
+      setCliRepositories(await api.githubCliRepositories().catch(() => []))
     } catch (error) {
       setNotice({ message: errorText(error), error: true })
     } finally {
-      setSyncing(false)
-      syncLock.current = false
+      setCheckingCli(false)
+    }
+  }
+
+  const sync = useCallback(async (repoId: number | null = null, quiet = false, background = false) => {
+    if (!desktop || (background && syncQueue.current)) return
+    if (background) {
+      setBackgroundSyncing(true)
+    } else {
+      foregroundSyncs.current++
+      setSyncing(true)
+    }
+
+    // Keep foreground requests that arrive during a background sync.
+    const task = (syncQueue.current ?? Promise.resolve()).then(async () => {
+      const version = removalVersion.current
+      try {
+        const result = await api.sync(repoId, background)
+        if (version !== removalVersion.current) return
+        setData(result)
+        const failures = result.repositories.filter(repo => (repoId === null || repo.id === repoId) && repo.syncError)
+        if (!quiet) setNotice(failures.length
+          ? { message: `${failures[0].slug}: ${failures[0].syncError}`, error: true }
+          : { message: 'Repositories synced.' })
+      } catch (error) {
+        setNotice({ message: errorText(error), error: true })
+      }
+    })
+    syncQueue.current = task
+    try {
+      await task
+    } finally {
+      if (syncQueue.current === task) syncQueue.current = null
+      if (background) {
+        setBackgroundSyncing(false)
+      } else if (--foregroundSyncs.current === 0) {
+        setSyncing(false)
+      }
       lastSyncAt.current = Date.now()
     }
   }, [])
@@ -288,7 +336,7 @@ export function App() {
 
   /** ⌘R and the sync button: sync repositories, and reload the project when the board is shown. */
   const syncAll = () => {
-    if (data.repositories.length) void sync()
+    if (data.repositories.length && !foregroundSyncs.current) void sync()
     if (mode === 'board') project.reload()
   }
   const openModal = (next: Modal) => { setFormError(''); setModal(next) }
@@ -423,30 +471,15 @@ export function App() {
     } catch (error) { setNotice({ message: errorText(error), error: true }) }
   }
 
-  async function launch(item: WorkItem, action: Pick<ActionOption, 'integrationId' | 'actionId' | 'revision'>, requestId: string | null = null) {
+  async function openT3Item(url: string) {
     if (launchLock.current) return
     launchLock.current = true
     setPending(true)
     try {
-      await api.launch(item.id, action, requestId)
-      await refresh()
-      setNotice({ message: 'T3 session saved. Open it when the workflow has started the thread.' })
+      await api.openT3Item(url)
     } catch (error) {
-      await refresh().catch(() => {})
       setNotice({ message: errorText(error), error: true })
     } finally { launchLock.current = false; setPending(false) }
-  }
-
-  async function installWorkflow() {
-    setInstallingWorkflow(true)
-    try {
-      await api.installT3Workflow()
-      setNotice({ message: 'Supervised workflow installed. Enable Workflows in T3 Code under Settings → Labs.' })
-    } catch (error) {
-      setNotice({ message: errorText(error), error: true })
-    } finally {
-      setInstallingWorkflow(false)
-    }
   }
 
   const snoozeCurrent = () => {
@@ -560,7 +593,7 @@ export function App() {
       if (panelShown) { event.preventDefault(); setPanelOpen(false) }
       return
     }
-    if (isTyping(event.target) || (event.target instanceof Element && event.target.closest('[data-slot=popover-content]'))) return
+    if (isTyping(event.target) || (event.target instanceof Element && event.target.closest('[data-slot=popover-content], [data-slot=work-filter-bar]'))) return
     // In a text field ⌘Z stays the field's own undo, so this comes after the typing check.
     if (mod && !event.altKey && !event.shiftKey && key === 'z') { command('undo'); return }
     if (event.metaKey || event.ctrlKey || event.altKey) return
@@ -618,7 +651,7 @@ export function App() {
   const listCount = listed.length
   const listUnread = listed.filter(info => info.unread).length
   const title = mode === 'board' ? project.selection?.title ?? 'Board' : inboxViews[view].title
-  const subtitle = isSyncing ? 'Syncing repositories…' : !isLoaded ? 'Loading…'
+  const subtitle = isSyncing || isBackgroundSyncing ? 'Syncing repositories…' : !isLoaded ? 'Loading…'
     : mode === 'board' ? (project.loading ? 'Loading project…' : project.board ? `${project.board.cards.length} items · GitHub project` : 'GitHub project')
       : view === 'snoozed' ? `${listCount} snoozed` : view === 'archived' ? `${listCount} archived`
         : `${listCount} ${filters.status === 'open' ? 'open ' : ''}items · ${listUnread} unread`
@@ -630,7 +663,7 @@ export function App() {
       : filtering
         ? <EmptyState icon={Search} title="No matching items" description="Nothing in this view matches the filter."><Button onClick={resetFilters}>Reset filters</Button></EmptyState>
         : (view === 'assigned' || view === 'created' || view === 'reviews') && !login
-          ? <EmptyState icon={UserRound} title="Sign in to the GitHub CLI" description="This view uses your GitHub account to find your work."><Button onClick={() => openSettings('github')}>GitHub settings</Button></EmptyState>
+          ? <EmptyState icon={UserRound} title="Sign in to the GitHub CLI" description="This view uses your GitHub account to find your work."><Button onClick={() => openSettings('accounts')}>Account settings</Button></EmptyState>
           : <EmptyState icon={CircleCheckBig} title="Inbox zero" description={`Nothing needs you right now.${counts.snoozed.total ? ` ${counts.snoozed.total} snoozed ${counts.snoozed.total === 1 ? 'item comes' : 'items come'} back later.` : ''}`}>
             {counts.snoozed.total > 0 && <Button onClick={() => setLayout({ view: 'snoozed', mode: 'list' })}>Show snoozed</Button>}
             <Button disabled={isSyncing || !data.repositories.length} onClick={() => void sync()}><RefreshCw size={13} /> Sync <kbd className="kbd">{keys('⌘', 'R')}</kbd></Button>
@@ -645,23 +678,29 @@ export function App() {
     setExternal({ url: card.url, kind: card.kind, number: card.number, title: card.title, repo: card.repo ?? '', state: card.state })
     setPanelOpen(true)
   }
-  const previewPane = (compact: boolean) => preview && <Inspector key={preview.subject.url} subject={preview.subject} info={preview.info} data={data} compact={compact}
+  const previewPane = (compact: boolean) => preview && <Inspector key={`${login ?? ''}:${preview.subject.url}`} subject={preview.subject} info={preview.info} compact={compact}
     expanded={expanded} onToggleExpand={() => setExpanded(!expanded)}
     pending={pending} snoozeOpen={snoozeOpen} onSnoozeOpenChange={setSnoozeOpen}
     onTriage={action => { if (preview.info) void triage(preview.info, action) }}
-    onOpenLink={openLink} onLaunch={action => { if (preview.info) void launch(preview.info.item, action) }}
+    onOpenLink={openLink} onLaunch={() => void openT3Item(preview.subject.url)}
     onClose={expanded ? () => setExpanded(false) : () => setPanelOpen(false)} onNotice={(message, error) => setNotice({ message, error })}
     onCommands={setItemCommands} onChanged={() => { if (preview.info) void sync(preview.info.item.repositoryId, true) }} />
 
-  return <div className="flex h-full min-h-0" data-sidebar-collapsed={!layout.sidebar}>
+  return <div className="flex h-full min-h-0" data-sidebar-collapsed={!layout.sidebar} onClickCapture={event => {
+    const panel = detailPanel.current
+    const target = event.target
+    // Portaled controls such as the panel's review menu live outside the workspace DOM.
+    if (panel && target instanceof Node && event.currentTarget.contains(target) && !panel.contains(target)) setPanelOpen(false)
+  }}>
     {settingsPage ? <Settings page={settingsPage} onPage={setSettingsPage} onBack={() => setSettingsPage(null)}
-      appearance={appearance} desktop={desktop} cli={cli} checkingCli={checkingCli} onCheckCli={() => void checkCli()}
+      appearance={appearance} desktop={desktop} cli={cli} accountList={accountList} checkingCli={checkingCli} onCheckCli={checkCli}
+      onSwitchAccount={account => void switchGitHubAccount(account)}
       repositories={{
         repositories: data.repositories, gitStatuses: git.statuses, gitChecking: git.checking, onRefreshGit: git.refresh,
         syncing: isSyncing, adding: addingFolder, onAddFolder: () => void addFolder(), onConnect: connect,
         onSync: repoId => void sync(repoId), onCheckout: (repo, unlink) => void checkout(repo, unlink), onRemove: removeRepository,
       }}
-      t3={{ installing: installingWorkflow, onInstall: () => void installWorkflow(), onConfigure: () => openModal({ type: 't3' }), hasLink: !!t3LinkPrefix }} />
+      t3={{ onConfigure: () => openModal({ type: 't3' }), hasLink: !!t3LinkPrefix }} />
       : <>
         <WorkspaceSidebar view={view} onView={next => setLayout({ view: next, mode: 'list' })} counts={counts}
           savedViews={savedRows} onSavedView={(saved, action) => action === 'select' ? showSavedView(saved) : action === 'delete' ? deleteSavedView(saved) : openModal({ type: 'save-view', rename: saved.name })}
@@ -670,51 +709,45 @@ export function App() {
           repositories={data.repositories} repoCounts={repoCounts} gitStatuses={git.statuses}
           selectedRepository={mode === 'list' ? repositoryId : null} onSelectRepository={id => { setRepositoryId(id); setLayout({ mode: 'list' }) }} onAddFolder={() => void addFolder()}
           onRemoveRepository={removeRepository}
-          login={login} syncing={isSyncing} updated={updated} onSettings={() => openSettings()}
+          login={login} syncing={isSyncing || isBackgroundSyncing} updated={updated} onSettings={() => openSettings()}
+          onAccountSettings={() => openSettings('accounts')} accountList={accountList} accountBusy={checkingCli}
+          onSwitchAccount={account => void switchGitHubAccount(account)}
+          onAccountsChanged={checkCli}
           collapsed={!layout.sidebar} width={sidebarWidth} onResize={setSidebarWidth} />
 
         <div className="flex min-w-0 flex-1 flex-col">
           <WorkspaceToolbar title={repoName && mode === 'list' ? `${title} · ${repoName}` : title} subtitle={subtitle}
             searchRef={search} query={query} onSearch={mode === 'list' ? setQuery : undefined} compact={!wide}
-            filterMenu={mode === 'list' && <FilterMenu filters={filters} onChange={setFilters} labels={labels} assignees={assignees} statusApplies={usesStatus(view)}
-              onSaveView={canSaveView ? () => openModal({ type: 'save-view' }) : undefined} />}
-            actions={mode === 'board' ? <ProjectBoardControls state={project} /> : undefined}
+            actions={mode === 'board' ? <ProjectBoardControls key={login} state={project} /> : undefined}
             syncing={isSyncing} canSync={data.repositories.length > 0 || mode === 'board'} updated={updated} onSync={syncAll}
             sidebarExpanded={layout.sidebar} onToggleSidebar={() => setLayout({ sidebar: !layout.sidebar })} />
           {failed.length > 0 && <SyncBanner failed={failed} syncing={isSyncing} onRetry={() => void sync()} onOpenRepositories={() => openSettings('repositories')} />}
+          {mode === 'list' && <FilterBar filters={filters} onChange={setFilters} labels={labels} assignees={assignees} statusApplies={usesStatus(view)}
+            onSaveView={canSaveView ? () => openModal({ type: 'save-view' }) : undefined} />}
 
-          {/* A container, so the panel can keep 320 points for the list or board beside it. */}
-          <div className="@container relative flex min-h-0 flex-1 overflow-hidden">
+          <div className="relative isolate flex min-h-0 flex-1 overflow-hidden">
             {expanded && preview ? <div className="flex min-w-0 flex-1 flex-col">{previewPane(false)}</div>
-              : welcome ? <Welcome cli={cli} adding={addingFolder} onAddFolder={() => void addFolder()} onConnect={() => connect()} onOpenGitHub={() => openSettings('github')} />
+              : welcome ? <Welcome cli={cli} adding={addingFolder} onAddFolder={() => void addFolder()} onConnect={() => connect()} onOpenAccountSettings={() => openSettings('accounts')} />
               : <>
                 {mode === 'list'
                   ? <WorkList groups={groups} selected={selected} onSelect={id => select(id, true)}
                     collapsed={collapsed} onToggleGroup={id => setLayout({ collapsed: collapsed.has(id) ? layout.collapsed.filter(entry => entry !== id) : [...layout.collapsed, id] })}
                     loading={!isLoaded} empty={emptyList} className="min-w-0 flex-1" />
                   : <ProjectBoardView state={project} filterRef={search} selectedUrl={preview?.subject.url ?? null} onPreview={previewCard} />}
-                {/* The outer box animates its width; the panel inside keeps its own, so text does not reflow while it slides. */}
-                {wide && <AnimatePresence initial={false}>
-                  {panelShown && <motion.aside key="panel" aria-label="Detail panel" className="relative flex min-w-0 shrink-0 bg-background"
-                    initial={{ width: 0 }} animate={{ width: 'auto' }}
-                    exit={{ width: 0, transition: reduceMotion ? { duration: 0 } : { duration: 0.18, ease: 'easeIn' } }}
-                    transition={reduceMotion ? { duration: 0 } : { type: 'spring', stiffness: 420, damping: 42 }}>
-                    <div className="flex w-[min(var(--detail-width),calc(100cqw-320px))] shrink-0 flex-col border-l">{previewPane(detailWidth < 420)}</div>
+                <AnimatePresence initial={false}>
+                  {panelShown && <motion.div key="scrim" className="absolute inset-0 z-20 bg-scrim/15" aria-hidden="true"
+                    initial={{ opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0 }} transition={{ duration: reduceMotion ? 0 : 0.15 }} />}
+                  {panelShown && <motion.aside key="panel" ref={detailPanel} aria-label="Detail panel"
+                    className="absolute inset-y-0 right-0 z-30 flex w-(--detail-width) max-w-full flex-col border-l bg-background shadow-2xl"
+                    style={{ maxWidth: wide ? 'calc(100% - 320px)' : undefined }}
+                    initial={reduceMotion ? false : { x: '100%' }} animate={{ x: 0 }}
+                    exit={{ x: '100%', transition: reduceMotion ? { duration: 0 } : { duration: 0.18, ease: 'easeIn' } }}
+                    transition={{ type: 'spring', stiffness: 420, damping: 38 }}>
+                    {previewPane(detailWidth < 420)}
                     <PaneResizer size={DETAIL} label="Resize detail panel" edge="left" width={detailWidth} onResize={setDetailWidth} />
                   </motion.aside>}
-                </AnimatePresence>}
+                </AnimatePresence>
               </>}
-
-            <AnimatePresence>
-              {!wide && !expanded && panelShown && <motion.div key="scrim" className="absolute inset-0 z-20 bg-scrim/15" aria-hidden="true" onClick={() => setPanelOpen(false)}
-                initial={{ opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0 }} transition={{ duration: 0.15 }} />}
-              {!wide && !expanded && panelShown && <motion.aside key="panel" aria-label="Detail panel" className="absolute inset-y-0 right-0 z-30 flex w-(--detail-width) max-w-full flex-col border-l bg-background shadow-2xl"
-                initial={{ x: '100%' }} animate={{ x: 0 }} exit={{ x: '100%', transition: { duration: 0.18, ease: 'easeIn' } }}
-                transition={{ type: 'spring', stiffness: 420, damping: 38 }}>
-                {previewPane(detailWidth < 420)}
-                <PaneResizer size={DETAIL} label="Resize detail panel" edge="left" width={detailWidth} onResize={setDetailWidth} />
-              </motion.aside>}
-            </AnimatePresence>
           </div>
         </div>
       </>}

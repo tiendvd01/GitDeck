@@ -1,4 +1,4 @@
-import { invoke, isTauri } from '@tauri-apps/api/core'
+import { Channel, invoke, isTauri } from '@tauri-apps/api/core'
 import { listen } from '@tauri-apps/api/event'
 
 export const desktop = isTauri()
@@ -73,9 +73,11 @@ export type PullDetails = {
   changedFiles: number
   additions: number
   deletions: number
+  approved: boolean
   /** Reviews first (with their state), then requested reviewers (state null). */
   reviewers: { login: string; state: ReviewState | null }[]
   checks: Check[]
+  discussion: { events: ItemEvent[]; hasOlder: boolean }
   files: FileChange[]
   /** UNKNOWN while GitHub is still working it out. */
   mergeable: 'MERGEABLE' | 'CONFLICTING' | 'UNKNOWN'
@@ -86,6 +88,8 @@ export type PullDetails = {
   viewerDidAuthor: boolean
 }
 export type MergeMethod = 'MERGE' | 'SQUASH' | 'REBASE'
+export type PlanningStatus = { id: string; name: string; category: { key: string; state: 'OPEN' | 'CLOSED' } }
+export type IssueStatusUpdate = { state: 'open' | 'closed'; status: PlanningStatus; updatedAt: string }
 /** An issue or pull request as the preview shows it, read live from GitHub. */
 export type ItemDetails = {
   /** Node id, for the write actions. */
@@ -93,15 +97,13 @@ export type ItemDetails = {
   kind: 'issue' | 'pull_request'
   repo: string
   number: number
-  title: string
   url: string
   state: WorkItem['state']
-  author: string | null
+  issuePlanning: { status: PlanningStatus | null; options: PlanningStatus[]; canSetStatus: boolean } | null
   createdAt: string
   updatedAt: string
-  body: string
-  labels: Label[]
-  assignees: Person[]
+  /** null when the preview can keep using the synced summary. */
+  summary: { title: string; author: string | null; body: string; labels: Label[]; assignees: Person[] } | null
   comments: number
   timeline: ItemEvent[]
   pull: PullDetails | null
@@ -119,6 +121,7 @@ export type ProjectCard = {
   repo: string | null
   url: string | null
   assignees: string[]
+  labels?: string[]
   /** Values of the item's date (YYYY-MM-DD), iteration and single-select (option id) fields, by field name. */
   dates: Record<string, string>
   iterations: Record<string, ProjectIteration>
@@ -249,6 +252,15 @@ export const api = {
   removeRepository: (repoId: number) => invoke<Dashboard>('remove_repository', { repoId }),
   saveRepository: (slug: string, token: string) => invoke<Repository>('save_repository', { slug, token: token || null }),
   githubCli: () => invoke<GitHubCliStatus>('github_cli_status'),
+  githubCliAccounts: () => invoke<string[]>('github_cli_accounts'),
+  githubCliSignIn: (showCode: (code: string) => void) => {
+    const onCode = new Channel<string>()
+    onCode.onmessage = showCode
+    return invoke<boolean>('github_cli_sign_in', { onCode })
+  },
+  cancelGitHubCliSignIn: () => invoke<void>('cancel_github_cli_sign_in'),
+  removeGitHubCliAccount: (login: string) => invoke<void>('remove_github_cli_account', { login }),
+  selectGitHubCliAccount: (login: string) => invoke<GitHubCliStatus>('select_github_cli_account', { login }),
   githubCliRepositories: () => invoke<string[]>('github_cli_repositories'),
   addRepositoryFolder: (path: string) => invoke<Repository>('add_repository_folder', { path }),
   gitStatus: (repoId: number) => invoke<GitStatus>('git_status', { repoId }),
@@ -266,17 +278,18 @@ export const api = {
   snooze: (itemId: number, until: string | null) => invoke<ItemTriage>('snooze_item', { itemId, until }),
   markSeen: (itemId: number, seen: boolean) => invoke<ItemTriage>('mark_seen', { itemId, seen }),
   actions: (itemId: number) => invoke<ActionOption[]>('list_actions', { itemId }),
-  launch: (itemId: number, action: Pick<ActionOption, 'integrationId' | 'actionId' | 'revision'>, requestId: string | null = null) =>
+  launch: (itemId: number, action: Pick<ActionOption, 'integrationId' | 'actionId' | 'revision'>, requestId: string | null = null, newThread = false) =>
     invoke<IntegrationRun>('launch_action', {
       itemId, integrationId: action.integrationId, actionId: action.actionId,
-      expectedRevision: action.revision, requestId,
+      expectedRevision: action.revision, requestId, newThread,
     }),
   installT3Workflow: () => invoke<void>('install_t3_workflow'),
-  openRun: (runId: number) => invoke<void>('open_run', { runId }),
+  openRun: (runId: number, waitForThread = false) => invoke<void>('open_run', { runId, waitForThread }),
+  openT3Item: (url: string) => invoke<void>('open_t3_item', { url }),
   readRun: (runId: number) => invoke<SessionDetails>('read_run', { runId }),
   t3LinkPrefix: () => invoke<string | null>('integration_settings'),
   saveT3Link: (exampleLink: string) => invoke<void>('save_t3_link', { exampleLink }),
-  itemDetails: (url: string) => invoke<ItemDetails>('item_details', { url }),
+  itemDetails: (url: string, syncedUpdatedAt?: string) => invoke<ItemDetails>('item_details', { url, syncedUpdatedAt }),
   pullFiles: (url: string) => invoke<PullFilePatch[]>('pull_files', { url }),
   repoLabels: (repo: string, search: string) => invoke<Label[]>('repo_labels', { repo, search }),
   repoPeople: (repo: string, search: string) => invoke<Person[]>('repo_people', { repo, search }),
@@ -291,6 +304,8 @@ export const api = {
   reviewPull: (id: string, event: 'APPROVE' | 'REQUEST_CHANGES', body = '') => invoke<void>('review_pull', { id, event, body }),
   /** Closes (`open` false) or reopens an issue or a pull request. */
   setOpen: (id: string, kind: ItemDetails['kind'], open: boolean) => invoke<void>('set_open', { id, kind, open }),
+  setIssueStatus: (id: string, statusId: string, repo: string, duplicate?: string) =>
+    invoke<IssueStatusUpdate>('set_issue_status', { id, statusId, repo, duplicate }),
   /** Calls `handler` with the id of each item chosen in the macOS menu bar. Returns the function that stops listening. */
   onMenu: (handler: (id: string) => void) => {
     if (!desktop) return () => {}

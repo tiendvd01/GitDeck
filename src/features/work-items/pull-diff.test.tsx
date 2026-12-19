@@ -2,7 +2,7 @@ import { render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import type { ItemDetails } from '@/api'
-import { emptyDashboard, fakePull, subjectOf } from '@/test/fixtures'
+import { fakePull, subjectOf } from '@/test/fixtures'
 import { Inspector } from './inspector'
 
 // Every GitHub call is a fake: no test reaches the network or a real pull request.
@@ -22,7 +22,7 @@ const onOpenLink = vi.fn<(url: string) => void>()
 async function showCode(updatedAt: string) {
   const details: ItemDetails = { ...fakePull, updatedAt }
   api.itemDetails.mockResolvedValue(details)
-  render(<Inspector subject={subjectOf(details)} data={emptyDashboard} pending={false} snoozeOpen={false} onSnoozeOpenChange={() => {}}
+  render(<Inspector subject={subjectOf(details)} pending={false} snoozeOpen={false} onSnoozeOpenChange={() => {}}
     onTriage={() => {}} onLaunch={() => {}} onOpenLink={onOpenLink} onNotice={() => {}} onClose={() => {}} onToggleExpand={() => {}} />)
   const user = userEvent.setup()
   await user.click(await screen.findByRole('tab', { name: 'Code' }))

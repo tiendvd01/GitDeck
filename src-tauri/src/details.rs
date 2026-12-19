@@ -1,5 +1,5 @@
 //! Issue and pull request details for the preview, read live from GitHub, and the preview's write actions
-//! (ready for review, reviewers, labels, assignees, comments, merge, review, close and reopen).
+//! (issue status, ready for review, reviewers, labels, assignees, comments, merge, review, close and reopen).
 //! Everything goes through `GraphQl`, so tests use a fake.
 
 use anyhow::{bail, Context, Result};
@@ -96,8 +96,10 @@ pub struct PullDetails {
     changed_files: i64,
     additions: i64,
     deletions: i64,
+    approved: bool,
     reviewers: Vec<Reviewer>,
     checks: Vec<Check>,
+    discussion: Discussion,
     files: Vec<FileChange>,
     /// MERGEABLE, CONFLICTING, or UNKNOWN while GitHub is still working it out.
     mergeable: String,
@@ -123,6 +125,43 @@ pub struct Event {
     url: Option<String>,
 }
 
+#[derive(Serialize, Debug, Default, PartialEq)]
+#[serde(rename_all = "camelCase")]
+struct Discussion {
+    events: Vec<Event>,
+    has_older: bool,
+}
+
+#[derive(Serialize, Debug, PartialEq)]
+pub struct ItemSummary {
+    title: String,
+    author: Option<String>,
+    body: String,
+    labels: Vec<Label>,
+    assignees: Vec<Person>,
+}
+
+#[derive(Serialize, Deserialize, Debug, PartialEq)]
+pub struct PlanningStatus {
+    id: String,
+    name: String,
+    category: PlanningStatusCategory,
+}
+
+#[derive(Serialize, Deserialize, Debug, PartialEq)]
+struct PlanningStatusCategory {
+    key: String,
+    state: String,
+}
+
+#[derive(Serialize, Debug, PartialEq)]
+#[serde(rename_all = "camelCase")]
+struct IssuePlanning {
+    status: Option<PlanningStatus>,
+    options: Vec<PlanningStatus>,
+    can_set_status: bool,
+}
+
 #[derive(Serialize, Debug, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct ItemDetails {
@@ -131,16 +170,13 @@ pub struct ItemDetails {
     kind: &'static str,
     repo: String,
     number: i64,
-    title: String,
     url: String,
     /// open, closed, merged or draft, as in work items.
     state: String,
-    author: Option<String>,
+    issue_planning: Option<IssuePlanning>,
     created_at: String,
     updated_at: String,
-    body: String,
-    labels: Vec<Label>,
-    assignees: Vec<Person>,
+    summary: Option<ItemSummary>,
     comments: i64,
     timeline: Vec<Event>,
     pull: Option<PullDetails>,
@@ -148,9 +184,11 @@ pub struct ItemDetails {
 
 // ---- reading ----
 
+const COMMENT: &str = "... on IssueComment { id author { login } createdAt body url }";
+const REVIEW: &str = "... on PullRequestReview { id author { login } createdAt body state url }";
+const PLANNING_STATUS: &str = "id name category { key state }";
+
 const EVENTS: &str = "
-  __typename
-  ... on IssueComment { id author { login } createdAt body url }
   ... on ClosedEvent { id actor { login } createdAt }
   ... on ReopenedEvent { id actor { login } createdAt }
   ... on LabeledEvent { id actor { login } createdAt label { name } }
@@ -158,7 +196,6 @@ const EVENTS: &str = "
   ... on CrossReferencedEvent { id actor { login } createdAt source { ... on Issue { title url } ... on PullRequest { title url } } }";
 
 const PULL_EVENTS: &str = "
-  ... on PullRequestReview { id author { login } createdAt body state url }
   ... on PullRequestCommit { id url commit { messageHeadline committedDate author { user { login } name } } }
   ... on MergedEvent { id actor { login } createdAt }
   ... on ReadyForReviewEvent { id actor { login } createdAt }
@@ -166,25 +203,31 @@ const PULL_EVENTS: &str = "
   ... on ReviewRequestedEvent { id actor { login } createdAt requestedReviewer { ... on User { login } ... on Team { name } } }";
 
 fn details_query() -> String {
+    const SUMMARY: &str = "title author { login } body labels(first: 30) { nodes { id name color } } assignees(first: 20) { nodes { id login } }";
     format!(
-        "query($owner: String!, $name: String!, $number: Int!) {{
+        "query($owner: String!, $name: String!, $number: Int!, $includeSummary: Boolean!) {{
       repository(owner: $owner, name: $name) {{ nameWithOwner viewerPermission mergeCommitAllowed squashMergeAllowed rebaseMergeAllowed
+        planningStatuses(first: 100) {{ nodes {{ {PLANNING_STATUS} }} }}
         issueOrPullRequest(number: $number) {{
         __typename
-        ... on Issue {{ id number title url state author {{ login }} createdAt updatedAt body
-          labels(first: 30) {{ nodes {{ id name color }} }} assignees(first: 20) {{ nodes {{ id login }} }} comments {{ totalCount }}
-          timelineItems(last: 60, itemTypes: [ISSUE_COMMENT, CLOSED_EVENT, REOPENED_EVENT, LABELED_EVENT, ASSIGNED_EVENT, CROSS_REFERENCED_EVENT]) {{ nodes {{ {EVENTS} }} }} }}
-        ... on PullRequest {{ id number title url state isDraft author {{ login }} createdAt updatedAt body
-          labels(first: 30) {{ nodes {{ id name color }} }} assignees(first: 20) {{ nodes {{ id login }} }} comments {{ totalCount }}
-          baseRefName headRefName changedFiles additions deletions mergeable viewerDidAuthor
+        ... on Issue @include(if: $includeSummary) {{ {SUMMARY} }}
+        ... on PullRequest @include(if: $includeSummary) {{ {SUMMARY} }}
+        ... on Issue {{ id number url state createdAt updatedAt comments {{ totalCount }}
+          status {{ {PLANNING_STATUS} }} viewerCanSetStatus
+          timelineItems(last: 60, itemTypes: [ISSUE_COMMENT, CLOSED_EVENT, REOPENED_EVENT, LABELED_EVENT, ASSIGNED_EVENT, CROSS_REFERENCED_EVENT]) {{ nodes {{ __typename {COMMENT} {EVENTS} }} }} }}
+        ... on PullRequest {{ id number url state isDraft createdAt updatedAt comments {{ totalCount }}
+          baseRefName headRefName changedFiles additions deletions mergeable viewerDidAuthor reviewDecision
           reviewRequests(first: 20) {{ nodes {{ requestedReviewer {{ ... on User {{ login }} ... on Team {{ name }} }} }} }}
           latestReviews(first: 20) {{ nodes {{ author {{ login }} state }} }}
+          latestOpinionatedReviews(first: 100) {{ nodes {{ state }} }}
           statusCheckRollup {{ contexts(first: 100) {{ nodes {{ __typename
             ... on CheckRun {{ name status conclusion detailsUrl }}
             ... on StatusContext {{ context state targetUrl }} }} }} }}
           files(first: 100) {{ nodes {{ path additions deletions changeType }} }}
+          discussion: timelineItems(last: 60, itemTypes: [ISSUE_COMMENT, PULL_REQUEST_REVIEW]) {{
+            nodes {{ __typename {COMMENT} {REVIEW} }} pageInfo {{ hasPreviousPage }} }}
           timelineItems(last: 60, itemTypes: [ISSUE_COMMENT, CLOSED_EVENT, REOPENED_EVENT, LABELED_EVENT, ASSIGNED_EVENT, CROSS_REFERENCED_EVENT,
-            PULL_REQUEST_REVIEW, PULL_REQUEST_COMMIT, MERGED_EVENT, READY_FOR_REVIEW_EVENT, CONVERT_TO_DRAFT_EVENT, REVIEW_REQUESTED_EVENT]) {{ nodes {{ {EVENTS} {PULL_EVENTS} }} }} }}
+            PULL_REQUEST_REVIEW, PULL_REQUEST_COMMIT, MERGED_EVENT, READY_FOR_REVIEW_EVENT, CONVERT_TO_DRAFT_EVENT, REVIEW_REQUESTED_EVENT]) {{ nodes {{ __typename {COMMENT} {REVIEW} {EVENTS} {PULL_EVENTS} }} }} }}
       }} }} }}"
     )
 }
@@ -375,24 +418,51 @@ struct Rollup {
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
+struct RawDiscussion {
+    #[serde(flatten)]
+    events: Nodes<RawEvent>,
+    page_info: DiscussionPageInfo,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct DiscussionPageInfo {
+    has_previous_page: bool,
+}
+
+impl RawDiscussion {
+    fn details(self) -> Discussion {
+        Discussion {
+            events: self.events.list().into_iter().filter_map(RawEvent::event).collect(),
+            has_older: self.page_info.has_previous_page,
+        }
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
 struct RawItem {
     #[serde(rename = "__typename")]
     typename: String,
     id: String,
     number: i64,
-    title: String,
+    title: Option<String>,
     url: String,
     state: String,
+    status: Option<PlanningStatus>,
+    #[serde(default)]
+    viewer_can_set_status: bool,
     #[serde(default)]
     is_draft: bool,
     author: Option<Login>,
     created_at: String,
     updated_at: String,
-    body: String,
+    body: Option<String>,
     labels: Option<Nodes<Label>>,
-    assignees: Nodes<Person>,
+    assignees: Option<Nodes<Person>>,
     comments: Count,
     timeline_items: Nodes<RawEvent>,
+    discussion: Option<RawDiscussion>,
     base_ref_name: Option<String>,
     head_ref_name: Option<String>,
     #[serde(default)]
@@ -401,8 +471,10 @@ struct RawItem {
     additions: i64,
     #[serde(default)]
     deletions: i64,
+    review_decision: Option<String>,
     review_requests: Option<Nodes<RawRequest>>,
     latest_reviews: Option<Nodes<RawReview>>,
+    latest_opinionated_reviews: Option<Nodes<RawReview>>,
     status_check_rollup: Option<Rollup>,
     files: Option<Nodes<RawFile>>,
     mergeable: Option<String>,
@@ -411,7 +483,7 @@ struct RawItem {
 }
 
 impl RawItem {
-    fn details(self, repo: String, can_merge: bool, merge_methods: Vec<&'static str>) -> ItemDetails {
+    fn details(self, repo: String, can_merge: bool, merge_methods: Vec<&'static str>, options: Vec<PlanningStatus>) -> ItemDetails {
         let pull = self.typename == "PullRequest";
         let state = match self.state.as_str() {
             "OPEN" if self.is_draft => "draft".to_owned(),
@@ -430,20 +502,31 @@ impl RawItem {
                 reviewers.push(Reviewer { login: name, state: None });
             }
         }
+        // GitHub can omit the decision even when reviews have been submitted.
+        let approved = match self.review_decision.as_deref() {
+            Some(decision) => decision == "APPROVED",
+            None => self.latest_opinionated_reviews.is_some_and(|reviews| {
+                reviews.nodes.iter().flatten().any(|review| review.state == "APPROVED")
+                    && !reviews.nodes.iter().flatten().any(|review| review.state == "CHANGES_REQUESTED")
+            }),
+        };
         ItemDetails {
             id: self.id,
             kind: if pull { "pull_request" } else { "issue" },
             repo,
             number: self.number,
-            title: self.title,
             url: self.url,
             state,
-            author: login(self.author),
+            issue_planning: (!pull).then_some(IssuePlanning { status: self.status, options, can_set_status: self.viewer_can_set_status }),
             created_at: self.created_at,
             updated_at: self.updated_at,
-            body: self.body,
-            labels: self.labels.map(Nodes::list).unwrap_or_default(),
-            assignees: self.assignees.list(),
+            summary: self.title.map(|title| ItemSummary {
+                title,
+                author: login(self.author),
+                body: self.body.unwrap_or_default(),
+                labels: self.labels.map(Nodes::list).unwrap_or_default(),
+                assignees: self.assignees.map(Nodes::list).unwrap_or_default(),
+            }),
             comments: self.comments.total_count,
             timeline: self.timeline_items.list().into_iter().filter_map(RawEvent::event).collect(),
             pull: pull.then(|| PullDetails {
@@ -453,8 +536,10 @@ impl RawItem {
                 changed_files: self.changed_files,
                 additions: self.additions,
                 deletions: self.deletions,
+                approved,
                 reviewers,
                 checks: self.status_check_rollup.map(|rollup| rollup.contexts.list().into_iter().map(RawContext::check).collect()).unwrap_or_default(),
+                discussion: self.discussion.map(RawDiscussion::details).unwrap_or_default(),
                 files: self
                     .files
                     .map(Nodes::list)
@@ -475,8 +560,8 @@ fn split(slug: &str) -> (&str, &str) {
     slug.split_once('/').unwrap_or((slug, ""))
 }
 
-/// Everything the preview shows about one issue or pull request.
-pub async fn item(gql: &dyn GraphQl, url: &str) -> Result<ItemDetails> {
+/// The fields the preview needs beyond a synced issue or pull request, plus its summary when newer.
+pub async fn item(gql: &dyn GraphQl, url: &str, synced_updated_at: Option<&str>) -> Result<ItemDetails> {
     #[derive(Deserialize)]
     #[serde(rename_all = "camelCase")]
     struct Repo {
@@ -488,6 +573,7 @@ pub async fn item(gql: &dyn GraphQl, url: &str) -> Result<ItemDetails> {
         squash_merge_allowed: bool,
         #[serde(default)]
         rebase_merge_allowed: bool,
+        planning_statuses: Option<Nodes<PlanningStatus>>,
         issue_or_pull_request: Option<RawItem>,
     }
     #[derive(Deserialize)]
@@ -496,13 +582,23 @@ pub async fn item(gql: &dyn GraphQl, url: &str) -> Result<ItemDetails> {
     }
     let (slug, number) = parse_item_url(url)?;
     let (owner, name) = split(&slug);
-    let reply: Reply = ask(gql, &details_query(), json!({ "owner": owner, "name": name, "number": number })).await?;
+    let query = details_query();
+    let read = |include_summary| ask::<Reply>(gql, &query, json!({
+        "owner": owner, "name": name, "number": number, "includeSummary": include_summary,
+    }));
+    let synced_at = synced_updated_at.and_then(|value| chrono::DateTime::parse_from_rfc3339(value).ok());
+    let mut reply = read(synced_at.is_none()).await?;
+    if let (Some(synced_at), Some(raw)) = (synced_at, reply.repository.as_ref().and_then(|repo| repo.issue_or_pull_request.as_ref())) {
+        if chrono::DateTime::parse_from_rfc3339(&raw.updated_at).map_or(true, |remote_at| remote_at > synced_at) {
+            reply = read(true).await?;
+        }
+    }
     let repo = reply.repository.context("GitHub could not find the repository, or this account cannot open it.")?;
     let raw = repo.issue_or_pull_request.with_context(|| format!("GitHub could not find #{number} in {slug}."))?;
     let allowed = [repo.merge_commit_allowed, repo.squash_merge_allowed, repo.rebase_merge_allowed];
     let merge_methods = MERGE_METHODS.into_iter().zip(allowed).filter_map(|(method, allowed)| allowed.then_some(method)).collect();
     let can_merge = matches!(repo.viewer_permission.as_deref(), Some("ADMIN" | "MAINTAIN" | "WRITE"));
-    Ok(raw.details(repo.name_with_owner, can_merge, merge_methods))
+    Ok(raw.details(repo.name_with_owner, can_merge, merge_methods, repo.planning_statuses.map(Nodes::list).unwrap_or_default()))
 }
 
 /// Labels of a repository whose name contains `search`, for the label picker.
@@ -569,12 +665,51 @@ pub async fn mark_ready(gql: &dyn GraphQl, pull_id: &str) -> Result<()> {
 }
 
 pub async fn request_reviewer(gql: &dyn GraphQl, pull_id: &str, user_id: &str) -> Result<()> {
+    #[derive(Deserialize)]
+    #[serde(rename_all = "camelCase")]
+    struct Reply {
+        request_reviews: Option<Payload>,
+    }
+    #[derive(Deserialize)]
+    #[serde(rename_all = "camelCase")]
+    struct Payload {
+        pull_request: Option<PullRequest>,
+    }
+    #[derive(Deserialize)]
+    #[serde(rename_all = "camelCase")]
+    struct PullRequest {
+        review_requests: Option<Nodes<ReviewRequest>>,
+    }
+    #[derive(Deserialize)]
+    #[serde(rename_all = "camelCase")]
+    struct ReviewRequest {
+        requested_reviewer: Option<ReviewerId>,
+    }
+    #[derive(Deserialize)]
+    struct ReviewerId {
+        id: Option<String>,
+    }
+
+    let user_id = node_id(user_id)?;
     // union keeps the reviewers already requested.
-    gql.run(
-        "mutation($id: ID!, $users: [ID!]) { requestReviews(input: { pullRequestId: $id, userIds: $users, union: true }) { clientMutationId } }",
-        json!({ "id": node_id(pull_id)?, "users": [node_id(user_id)?] }),
+    let reply: Reply = ask(
+        gql,
+        "mutation($id: ID!, $users: [ID!]) {
+            requestReviews(input: { pullRequestId: $id, userIds: $users, union: true }) {
+                pullRequest { reviewRequests(first: 100) { nodes { requestedReviewer { ... on User { id } } } } }
+            }
+        }",
+        json!({ "id": node_id(pull_id)?, "users": [user_id] }),
     )
     .await?;
+    let requests = reply.request_reviews
+        .and_then(|payload| payload.pull_request)
+        .and_then(|pull| pull.review_requests)
+        .map(Nodes::list)
+        .unwrap_or_default();
+    if !requests.into_iter().any(|request| request.requested_reviewer.and_then(|reviewer| reviewer.id).as_deref() == Some(user_id)) {
+        bail!("GitHub did not confirm the review request for this person.");
+    }
     Ok(())
 }
 
@@ -664,6 +799,64 @@ pub async fn set_open(gql: &dyn GraphQl, item_id: &str, kind: &str, open: bool) 
     Ok(())
 }
 
+#[derive(Serialize, Deserialize, Debug)]
+#[serde(rename_all = "camelCase")]
+pub struct IssueStatusUpdate {
+    state: String,
+    status: PlanningStatus,
+    updated_at: String,
+}
+
+/// Resolves the original issue before a write, so Duplicate never closes an issue without a target.
+async fn duplicate_issue_id(gql: &dyn GraphQl, repo: &str, reference: &str) -> Result<String> {
+    let reference = reference.trim();
+    let url = match reference.strip_prefix('#') {
+        Some(number) => format!("https://github.com/{}/issues/{number}", parse_slug(repo)?),
+        None => reference.to_owned(),
+    };
+    let (slug, number) = parse_item_url(&url).context("Enter an issue number like #123 or a GitHub issue URL")?;
+    let (owner, name) = split(&slug);
+    let response = gql.run(
+        "query($owner: String!, $name: String!, $number: Int!) { repository(owner: $owner, name: $name) { issue(number: $number) { id } } }",
+        json!({ "owner": owner, "name": name, "number": number }),
+    ).await?;
+    let id = response.pointer("/repository/issue/id").and_then(Value::as_str)
+        .with_context(|| format!("GitHub could not find issue #{number} in {slug}."))?;
+    Ok(id.to_owned())
+}
+
+pub async fn set_issue_status(
+    gql: &dyn GraphQl, issue_id: &str, status_id: &str, repo: &str, duplicate: Option<&str>,
+) -> Result<IssueStatusUpdate> {
+    #[derive(Deserialize)]
+    #[serde(rename_all = "camelCase")]
+    struct Reply {
+        set_issue_status: Changed,
+    }
+    #[derive(Deserialize)]
+    struct Changed {
+        issue: IssueStatusUpdate,
+    }
+    let (issue_id, status_id) = (node_id(issue_id)?, node_id(status_id)?);
+    let duplicate_id = match duplicate {
+        Some(reference) => Some(duplicate_issue_id(gql, repo, reference).await?),
+        None => None,
+    };
+    if duplicate_id.as_deref() == Some(issue_id) {
+        bail!("An issue cannot be a duplicate of itself");
+    }
+    let query = format!(
+        "mutation($input: SetIssueStatusInput!) {{ setIssueStatus(input: $input) {{ issue {{ state updatedAt status {{ {PLANNING_STATUS} }} }} }} }}"
+    );
+    let mut input = json!({ "issueId": issue_id, "statusId": status_id });
+    if let Some(id) = duplicate_id {
+        input["duplicateIssueId"] = json!(id);
+    }
+    let mut result = ask::<Reply>(gql, &query, json!({ "input": input })).await?.set_issue_status.issue;
+    result.state.make_ascii_lowercase();
+    Ok(result)
+}
+
 #[cfg(test)]
 pub mod tests {
     use super::*;
@@ -709,8 +902,8 @@ pub mod tests {
     #[tokio::test]
     async fn a_pull_request_reads_into_the_preview_shape() {
         let fake = Fake::new(vec![fake_pull()]);
-        let details = item(&fake, "https://github.com/acme/widgets/pull/42").await.unwrap();
-        assert_eq!(fake.sent()[0].1, json!({ "owner": "acme", "name": "widgets", "number": 42 }));
+        let details = item(&fake, "https://github.com/acme/widgets/pull/42", None).await.unwrap();
+        assert_eq!(fake.sent()[0].1, json!({ "owner": "acme", "name": "widgets", "number": 42, "includeSummary": true }));
         assert_eq!((details.kind, details.state.as_str(), details.comments), ("pull_request", "draft", 2));
         let pull = details.pull.unwrap();
         assert_eq!((pull.base.as_str(), pull.head.as_str(), pull.changed_files), ("main", "feature/picker", 3));
@@ -728,18 +921,138 @@ pub mod tests {
     }
 
     #[tokio::test]
+    async fn a_synced_issue_or_pull_request_only_reads_details_for_the_same_version() {
+        for (path, typename) in [("issues", "Issue"), ("pull", "PullRequest")] {
+            let mut reply = fake_pull();
+            let fields = reply["repository"]["issueOrPullRequest"].as_object_mut().unwrap();
+            fields.insert("__typename".into(), json!(typename));
+            for key in ["title", "author", "body", "labels", "assignees"] {
+                fields.remove(key);
+            }
+            let fake = Fake::new(vec![reply]);
+            let url = format!("https://github.com/acme/widgets/{path}/42");
+            let details = item(&fake, &url, Some("2026-01-02T00:00:00.000Z")).await.unwrap();
+            assert!(details.summary.is_none());
+            assert_eq!(details.comments, 2);
+            let sent = fake.sent();
+            assert_eq!(sent.len(), 1);
+            assert_eq!(sent[0].1["includeSummary"], false);
+            assert!(sent[0].0.contains("... on Issue @include(if: $includeSummary)"));
+            assert!(sent[0].0.contains("... on PullRequest @include(if: $includeSummary)"));
+        }
+    }
+
+    #[tokio::test]
+    async fn herdsman_issue_status_loads_with_a_synced_summary() {
+        let url = "https://github.com/tiendvd01/herdsman/issues/2";
+        let status = json!({ "id": "IS_todo", "name": "Todo", "category": { "key": "planned", "state": "OPEN" } });
+        let fake = Fake::new(vec![json!({ "repository": {
+            "nameWithOwner": "tiendvd01/Herdsman",
+            "planningStatuses": { "nodes": [status] },
+            "issueOrPullRequest": {
+                "__typename": "Issue", "id": "I_2", "number": 2, "url": url, "state": "OPEN",
+                "createdAt": "2026-01-01T00:00:00Z", "updatedAt": "2026-01-02T00:00:00Z",
+                "status": status, "viewerCanSetStatus": true,
+                "comments": { "totalCount": 0 }, "timelineItems": { "nodes": [] }
+            }
+        } })]);
+        let details = item(&fake, url, Some("2026-01-02T00:00:00Z")).await.unwrap();
+        assert!(details.summary.is_none());
+        assert_eq!(json!(details)["issuePlanning"], json!({ "status": status, "options": [status], "canSetStatus": true }));
+        assert_eq!(fake.sent().len(), 1);
+    }
+
+    #[tokio::test]
+    async fn herdsman_issue_status_resolves_duplicate_before_writing() {
+        let original = json!({ "repository": { "issue": { "id": "I_7" } } });
+        let fake = Fake::new(vec![original.clone(), json!({ "setIssueStatus": { "issue": {
+            "state": "CLOSED", "updatedAt": "2026-01-02T00:00:00Z",
+            "status": { "id": "IS_duplicate", "name": "Duplicate", "category": { "key": "duplicate", "state": "CLOSED" } }
+        } } }), original]);
+        let update = set_issue_status(&fake, "I_2", "IS_duplicate", "tiendvd01/herdsman", Some("#7")).await.unwrap();
+        assert_eq!(update.state, "closed");
+        let sent = fake.sent();
+        assert_eq!(sent[0].1, json!({ "owner": "tiendvd01", "name": "herdsman", "number": 7 }));
+        assert!(sent[1].0.starts_with("mutation"));
+        assert_eq!(sent[1].1, json!({ "input": { "issueId": "I_2", "statusId": "IS_duplicate", "duplicateIssueId": "I_7" } }));
+        assert!(set_issue_status(&fake, "I_7", "IS_duplicate", "tiendvd01/herdsman", Some("#7")).await.is_err());
+        assert_eq!(fake.sent().len(), 3, "a self-reference only runs the lookup");
+    }
+
+    #[tokio::test]
+    async fn an_older_synced_version_reads_the_new_summary() {
+        let fake = Fake::new(vec![fake_pull(), fake_pull()]);
+        let details = item(&fake, "https://github.com/acme/widgets/pull/42", Some("2026-01-01T00:00:00.000Z")).await.unwrap();
+        assert_eq!(details.summary.unwrap().title, "Add the widget picker");
+        let sent = fake.sent();
+        assert_eq!(sent.len(), 2);
+        assert_eq!(sent[0].1["includeSummary"], false);
+        assert_eq!(sent[1].1["includeSummary"], true);
+    }
+
+    #[tokio::test]
+    async fn pull_approval_uses_the_review_decision_then_the_latest_opinions() {
+        for (decision, opinions, approved) in [
+            (Some("APPROVED"), vec![], true),
+            (Some("REVIEW_REQUIRED"), vec!["APPROVED"], false),
+            (Some("CHANGES_REQUESTED"), vec!["APPROVED"], false),
+            (None, vec!["APPROVED"], true),
+            (None, vec!["APPROVED", "CHANGES_REQUESTED"], false),
+            (None, vec!["DISMISSED"], false),
+        ] {
+            let mut reply = fake_pull();
+            let pull = &mut reply["repository"]["issueOrPullRequest"];
+            pull["reviewDecision"] = json!(decision);
+            let nodes: Vec<_> = opinions.iter().map(|state| json!({ "state": state })).collect();
+            pull["latestOpinionatedReviews"] = json!({ "nodes": nodes });
+            let fake = Fake::new(vec![reply]);
+            let details = item(&fake, "https://github.com/acme/widgets/pull/42", None).await.unwrap();
+
+            assert_eq!(json!(details)["pull"]["approved"], json!(approved), "{decision:?}, {opinions:?}");
+            let query = &fake.sent()[0].0;
+            assert!(query.contains("reviewDecision"));
+            assert!(query.contains("latestOpinionatedReviews"));
+        }
+    }
+
+    #[tokio::test]
+    async fn pull_discussion_includes_comments_and_reviews_outside_the_timeline_page() {
+        let mut reply = fake_pull();
+        let pull = &mut reply["repository"]["issueOrPullRequest"];
+        let timeline = &pull["timelineItems"]["nodes"];
+        pull["discussion"] = json!({
+            "nodes": [timeline[1], timeline[2]],
+            "pageInfo": { "hasPreviousPage": true }
+        });
+        pull["timelineItems"]["nodes"] = json!([pull["timelineItems"]["nodes"][0]]);
+
+        let fake = Fake::new(vec![reply]);
+        let details = item(&fake, "https://github.com/acme/widgets/pull/42", None).await.unwrap();
+        assert!(fake.sent()[0].0.contains("discussion: timelineItems(last: 60, itemTypes: [ISSUE_COMMENT, PULL_REQUEST_REVIEW])"));
+        assert_eq!(details.timeline.len(), 1);
+        let discussion = details.pull.unwrap().discussion;
+        assert!(discussion.has_older);
+        let entries: Vec<_> = discussion.events.iter().map(|event| (event.kind, event.detail.as_deref())).collect();
+        assert_eq!(entries, [("comment", None), ("review", Some("APPROVED"))]);
+    }
+
+    #[tokio::test]
     async fn merging_needs_write_access() {
         for (permission, can_merge) in [("ADMIN", true), ("MAINTAIN", true), ("WRITE", true), ("TRIAGE", false), ("READ", false)] {
             let mut reply = fake_pull();
             reply["repository"]["viewerPermission"] = json!(permission);
-            let details = item(&Fake::new(vec![reply]), "https://github.com/acme/widgets/pull/42").await.unwrap();
+            let details = item(&Fake::new(vec![reply]), "https://github.com/acme/widgets/pull/42", None).await.unwrap();
             assert_eq!(details.pull.unwrap().can_merge, can_merge, "{permission}");
         }
     }
 
     #[tokio::test]
     async fn write_actions_send_the_right_mutations_and_reject_bad_input() {
-        let fake = Fake::new(vec![]);
+        let fake = Fake::new(vec![json!({}), json!({
+            "requestReviews": { "pullRequest": { "reviewRequests": { "nodes": [
+                { "requestedReviewer": { "id": "U_bob" } }
+            ] } } }
+        })]);
         mark_ready(&fake, "PR_fake1").await.unwrap();
         request_reviewer(&fake, "PR_fake1", "U_bob").await.unwrap();
         set_label(&fake, "PR_fake1", "LA_ui", true).await.unwrap();
@@ -756,6 +1069,18 @@ pub mod tests {
         assert!(comment(&fake, "PR_fake1", &"x".repeat(MAX_COMMENT + 1)).await.is_err());
         assert!(mark_ready(&fake, "PR_1\"}) { evil }").await.is_err());
         assert_eq!(fake.sent().len(), 6, "rejected input never reaches GitHub");
+    }
+
+    #[tokio::test]
+    async fn reviewer_request_rejects_a_success_reply_that_omits_the_requested_user() {
+        let fake = Fake::new(vec![json!({
+            "requestReviews": { "pullRequest": { "reviewRequests": { "nodes": [
+                { "requestedReviewer": {} },
+                { "requestedReviewer": { "id": "U_other" } }
+            ] } } }
+        })]);
+        let error = request_reviewer(&fake, "PR_herdsman6", "U_tiendvd01").await.unwrap_err();
+        assert!(error.to_string().contains("GitHub did not confirm the review request"));
     }
 
     #[tokio::test]

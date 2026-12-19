@@ -1,6 +1,6 @@
 import type { ReactNode, RefObject } from 'react'
 import * as ContextMenu from '@radix-ui/react-context-menu'
-import { Bookmark, ChartGantt, FolderGit2, FolderPlus, KanbanSquare, PanelLeftClose, PanelLeftOpen, Pencil, RefreshCw, Settings, Trash, type LucideIcon } from 'lucide-react'
+import { Bookmark, ChartGantt, FolderGit2, FolderPlus, KanbanSquare, PanelLeftClose, PanelLeftOpen, Pencil, RefreshCw, Trash, type LucideIcon } from 'lucide-react'
 import type { GitStatus, Repository } from '@/api'
 import { SearchInput } from '@/components/shared/search-input'
 import { Badge } from '@/components/ui/badge'
@@ -13,6 +13,7 @@ import { relativeTime } from '@/lib/format'
 import { keys, overlayTitleBar } from '@/lib/platform'
 import { cn } from '@/lib/utils'
 import { PaneResizer, SIDEBAR } from './pane-resizer'
+import { GitHubAccountMenu, type GitHubAccountList } from './github-account-menu'
 
 export type Mode = 'list' | 'board'
 export type ViewCount = { total: number; unread: number }
@@ -50,7 +51,7 @@ function GitHint({ status }: { status?: GitStatus }) {
 }
 
 export function WorkspaceSidebar({ view, onView, savedViews, onSavedView, board, onBoard, counts, repositories, repoCounts, gitStatuses, selectedRepository, onSelectRepository,
-  onAddFolder, onRemoveRepository, login, syncing, updated, onSettings, collapsed, width, onResize }: {
+  onAddFolder, onRemoveRepository, login, syncing, updated, onSettings, onAccountSettings, onSwitchAccount, onAccountsChanged, accountList, accountBusy, collapsed, width, onResize }: {
   view: InboxView
   onView: (view: InboxView) => void
   /** Each saved view with the number of items it lists; `selected` while the list shows exactly that view. */
@@ -71,6 +72,11 @@ export function WorkspaceSidebar({ view, onView, savedViews, onSavedView, board,
   syncing: boolean
   updated?: string | null
   onSettings: () => void
+  onAccountSettings: () => void
+  onSwitchAccount: (login: string) => void
+  onAccountsChanged: (removed?: string) => void
+  accountList: GitHubAccountList
+  accountBusy: boolean
   collapsed: boolean
   width: number
   onResize: (width: number, commit?: boolean) => number
@@ -152,19 +158,27 @@ export function WorkspaceSidebar({ view, onView, savedViews, onSavedView, board,
         {(collapsed || !repositories.length) && <SidebarItem icon={FolderPlus} label="Add folder" collapsed={collapsed} selected={false} onClick={onAddFolder} />}
       </div>
     </div>
-    <div className={cn('mt-2 flex shrink-0 items-center gap-2 border-t pt-2.5', !collapsed && 'pr-1 pl-1.5')}>
-      {!collapsed && <><UserAvatar name={login ?? '?'} size={26} />
-      <div className="min-w-0 flex-1">
-        <div className="truncate text-xs font-semibold">{login ?? 'Not signed in'}</div>
-        <div className="truncate text-[11px] text-muted-foreground">GitHub · {sync}</div>
-      </div></>}
-      <IconButton label="Settings" title={`Settings (${keys('⌘', ',')})`} onClick={onSettings}><Settings size={15} /></IconButton>
+    <div className="mt-2 flex shrink-0 items-center border-t pt-2.5">
+      <GitHubAccountMenu login={login} accountList={accountList} busy={accountBusy} onSwitch={onSwitchAccount}
+        onAccountsChanged={onAccountsChanged} onSettings={onSettings} onAccountSettings={onAccountSettings}>
+        <button type="button" aria-label={login ? `Switch GitHub account, current account @${login}` : 'GitHub accounts'}
+          className={cn('flex min-w-0 items-center gap-2 rounded-md text-left outline-none hover:bg-accent focus-visible:ring-2 focus-visible:ring-ring data-[state=open]:bg-accent',
+            collapsed ? 'size-7 justify-center' : 'flex-1 px-1.5 py-1')}>
+          <UserAvatar name={login ?? '?'} size={26} />
+          {!collapsed && <>
+            <span className="min-w-0 flex-1">
+              <span className="block truncate text-xs font-semibold">{login ?? 'Not signed in'}</span>
+              <span className="block truncate text-[11px] text-muted-foreground">GitHub · {sync}</span>
+            </span>
+          </>}
+        </button>
+      </GitHubAccountMenu>
     </div>
     {!collapsed && <PaneResizer size={SIDEBAR} label="Resize sidebar" width={width} onResize={onResize} />}
   </nav>
 }
 
-export function WorkspaceToolbar({ title, subtitle, searchRef, query, onSearch, filterMenu, actions, syncing, canSync, updated, onSync,
+export function WorkspaceToolbar({ title, subtitle, searchRef, query, onSearch, actions, syncing, canSync, updated, onSync,
   sidebarExpanded, onToggleSidebar, compact }: {
   title: string
   subtitle: string
@@ -172,7 +186,6 @@ export function WorkspaceToolbar({ title, subtitle, searchRef, query, onSearch, 
   query: string
   /** Without it the toolbar has no filter field (the board has its own). */
   onSearch?: (query: string) => void
-  filterMenu: ReactNode
   actions?: ReactNode
   syncing: boolean
   canSync: boolean
@@ -195,10 +208,9 @@ export function WorkspaceToolbar({ title, subtitle, searchRef, query, onSearch, 
       <div data-tauri-drag-region className="mt-px truncate text-[11px] text-muted-foreground" aria-live="polite">{subtitle}</div>
     </div>
     {actions}
-    {onSearch && <SearchInput ref={searchRef} aria-label="Filter issues and pull requests" placeholder="Filter" containerClassName={compact ? 'w-32' : 'w-40'}
+    {onSearch && <SearchInput ref={searchRef} aria-label="Filter issues and pull requests" placeholder="Search items" containerClassName={compact ? 'w-32' : 'w-40'}
       shortcut={keys('⌘', 'F')} value={query} onChange={event => onSearch(event.target.value)}
       onKeyDown={event => { if (event.key === 'Escape') { event.stopPropagation(); if (query) onSearch(''); else event.currentTarget.blur() } }} />}
-    {filterMenu}
     <IconButton label="Sync now" title={updated ? `Sync now (${keys('⌘', 'R')}) · last synced ${relativeTime(updated).toLowerCase()}` : `Sync now (${keys('⌘', 'R')})`}
       disabled={syncing || !canSync} onClick={onSync}>
       <RefreshCw size={15} className={syncing ? 'animate-spin' : undefined} />

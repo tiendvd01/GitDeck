@@ -85,12 +85,30 @@ pub trait ActionIntegration: Send + Sync {
     async fn prepare(&self, context: &ActionContext) -> Result<PreparedLaunch>;
     async fn launch(&self, request: &IntegrationRequest) -> Result<ExternalSession>;
     async fn read(&self, run: &IntegrationRun) -> Result<SessionDetails>;
-    async fn open(&self, app: &AppHandle, db: &SqlitePool, run: &IntegrationRun) -> Result<()>;
+    async fn open(
+        &self,
+        app: &AppHandle,
+        db: &SqlitePool,
+        run: &IntegrationRun,
+        wait_for_thread: bool,
+    ) -> Result<()>;
 }
 
 const WORKFLOW: &str = "gitdeck-session";
 const WORKFLOW_FILE: &str = "gitdeck-session.ts";
 const WORKFLOW_SOURCE: &str = include_str!("../t3/gitdeck-session.ts");
+
+pub fn new_thread_link(item_url: &str) -> Result<String> {
+    let (repo, _) = crate::details::parse_item_url(item_url)?;
+    let mut item = reqwest::Url::parse(item_url.trim())?;
+    item.set_query(None);
+    item.set_fragment(None);
+    let mut link = reqwest::Url::parse("t3code://new")?;
+    link.query_pairs_mut()
+        .append_pair("repo", &repo)
+        .append_pair("prompt", item.as_str());
+    Ok(link.into())
+}
 
 #[derive(Clone)]
 pub struct T3Integration {
@@ -175,8 +193,9 @@ impl T3Integration {
                 return Err(error).context("Could not register the checkout. Open T3 Code first.");
             }
         }
-        let output = run_command(t3, &workflow_start_args(request, &input, &brief_file), None).await
-            .context("Could not start the supervised workflow. Open T3 Code and enable Settings → Labs → Workflows.")?;
+        let output = run_command(t3, &workflow_start_args(request, &input, &brief_file), None)
+            .await
+            .map_err(workflow_start_error)?;
         let details: WorkflowDetails = serde_json::from_str(&output).context(
             "T3 did not return a valid workflow response. Retry this session to recover it.",
         )?;
@@ -189,6 +208,14 @@ impl T3Integration {
             kind: "workflow",
             url: None,
         })
+    }
+}
+
+fn workflow_start_error(error: anyhow::Error) -> anyhow::Error {
+    if error.to_string().contains("Workflows are off on this server") {
+        anyhow!("Enable Workflows in T3 Code under Settings → Labs → Workflows, then try again.")
+    } else {
+        error.context("Could not start the supervised workflow in T3 Code")
     }
 }
 
@@ -291,7 +318,34 @@ async fn workflow_details(run: &IntegrationRun) -> Result<WorkflowDetails> {
     serde_json::from_str(&output).context("T3 did not return valid workflow details")
 }
 
-async fn read_thread(thread_id: &str) -> Result<SessionDetails> {
+async fn workflow_thread(run: &IntegrationRun, wait_for_thread: bool) -> Result<WorkflowDetails> {
+    timeout(Duration::from_secs(25), async {
+        loop {
+            let details = workflow_details(run).await?;
+            if details.thread().is_some() {
+                return Ok(details);
+            }
+            if matches!(
+                details.run.status.as_str(),
+                "paused" | "stopped" | "cancelled" | "completed" | "skipped"
+            ) {
+                bail!(
+                    "T3 did not open a thread: {}",
+                    details.run.detail.as_deref().unwrap_or(&details.run.status)
+                );
+            }
+            anyhow::ensure!(
+                wait_for_thread,
+                "The T3 workflow has not opened its agent thread yet. Try again shortly."
+            );
+            tokio::time::sleep(Duration::from_millis(500)).await;
+        }
+    })
+    .await
+    .context("T3 is still preparing the thread. Check the workflow in T3 Code.")?
+}
+
+async fn thread_details(thread_id: &str, messages: &str) -> Result<ThreadDetails> {
     let output = run_command(
         &t3_path(),
         &[
@@ -299,15 +353,18 @@ async fn read_thread(thread_id: &str) -> Result<SessionDetails> {
             "show".into(),
             "--json".into(),
             "--messages".into(),
-            "5".into(),
+            messages.into(),
             thread_id.into(),
         ],
         None,
     )
     .await
     .context("Could not read this thread from T3")?;
-    let response: ThreadDetails =
-        serde_json::from_str(&output).context("T3 did not return valid session details")?;
+    serde_json::from_str(&output).context("T3 did not return valid session details")
+}
+
+async fn read_thread(thread_id: &str) -> Result<SessionDetails> {
+    let response = thread_details(thread_id, "5").await?;
     Ok(SessionDetails {
         title: response.thread.title,
         status: response.thread.status,
@@ -428,11 +485,17 @@ impl ActionIntegration for T3Integration {
         })
     }
 
-    async fn open(&self, app: &AppHandle, db: &SqlitePool, run: &IntegrationRun) -> Result<()> {
+    async fn open(
+        &self,
+        app: &AppHandle,
+        db: &SqlitePool,
+        run: &IntegrationRun,
+        wait_for_thread: bool,
+    ) -> Result<()> {
         let url = if let Some(url) = &run.external_url {
             url.clone()
         } else if run.external_kind == "workflow" {
-            let details = workflow_details(run).await?;
+            let details = workflow_thread(run, wait_for_thread).await?;
             let (thread_id, environment) = details.thread().context(
                 "The T3 workflow has not opened its agent thread yet. Check Details and try again.",
             )?;
@@ -455,6 +518,7 @@ struct ThreadDetails {
 struct ThreadSummary {
     title: String,
     status: String,
+    link: Option<String>,
 }
 
 fn parse_link_prefix(input: &str) -> Result<String> {
@@ -508,6 +572,12 @@ pub async fn save_link_prefix(db: &SqlitePool, example_link: &str) -> Result<()>
 
 async fn thread_url(db: &SqlitePool, thread_id: &str, environment: Option<&str>) -> Result<String> {
     let prefix = link_prefix(db).await?;
+    if environment.is_none() && prefix.is_none() {
+        if let Some(link) = thread_details(thread_id, "0").await?.thread.link {
+            parse_link_prefix(&link).context("T3 returned an invalid thread link")?;
+            return Ok(link);
+        }
+    }
     let mut url =
         reqwest::Url::parse(prefix.as_deref().unwrap_or("https://app.t3.codes/threads/"))?;
     let mut segments = url
@@ -539,10 +609,12 @@ pub struct Checkout {
 /// (name, URL), `origin` first. `git remote get-url` applies the user's
 /// `url.<base>.insteadOf` rules from their gitconfig.
 async fn checkout_remotes(path: &Path) -> Result<(PathBuf, Vec<(String, String)>)> {
-    let path = path.canonicalize().context("The folder was not found")?;
+    let path = path
+        .canonicalize()
+        .with_context(|| format!("Could not resolve the selected folder {}", path.display()))?;
     let root = git(&path, &["rev-parse", "--show-toplevel"])
         .await
-        .context("Choose a folder inside a Git checkout")?;
+        .with_context(|| format!("Could not find a Git checkout at {}", path.display()))?;
     let path = PathBuf::from(root.trim()).canonicalize()?;
     let names = git(&path, &["remote"]).await?;
     let mut names: Vec<_> = names
@@ -841,6 +913,35 @@ async fn run_command(program: &OsStr, args: &[OsString], cwd: Option<&Path>) -> 
 mod tests {
     use super::*;
 
+    #[test]
+    fn opens_a_new_t3_composer_with_the_repository_and_github_item() -> Result<()> {
+        for path in ["issues/2", "pull/6"] {
+            let item = format!("https://github.com/tiendvd01/herdsman/{path}");
+            let link = reqwest::Url::parse(&new_thread_link(&format!("{item}?ignored=1#comment"))?)?;
+            assert_eq!(link.scheme(), "t3code");
+            assert_eq!(link.host_str(), Some("new"));
+            assert_eq!(
+                link.query_pairs().into_owned().collect::<Vec<_>>(),
+                vec![("repo".into(), "tiendvd01/herdsman".into()), ("prompt".into(), item)]
+            );
+        }
+        assert!(new_thread_link("https://example.com/tiendvd01/herdsman/issues/2").is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn reports_a_short_actionable_error_when_workflows_are_disabled() {
+        let disabled = workflow_start_error(anyhow!(
+            "/opt/bin/t3 failed (exit status: 1). Workflows are off on this server."
+        ));
+        assert_eq!(
+            format!("{disabled:#}"),
+            "Enable Workflows in T3 Code under Settings → Labs → Workflows, then try again."
+        );
+        let unrelated = workflow_start_error(anyhow!("connection refused"));
+        assert!(format!("{unrelated:#}").contains("connection refused"));
+    }
+
     #[cfg(unix)]
     #[tokio::test]
     async fn workflow_start_recovers_after_the_cli_reply_is_lost() -> Result<()> {
@@ -937,6 +1038,25 @@ printf '{"run":{"runId":"recovered","title":"Review PR","status":"waiting","deta
         );
         assert!(parse_link_prefix("https://app.t3.codes/settings").is_err());
         assert!(parse_link_prefix("http://untrusted.example/threads/env/thread").is_err());
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn opens_new_threads_in_the_environment_reported_by_the_workflow() -> Result<()> {
+        let pool = sqlx::sqlite::SqlitePoolOptions::new()
+            .max_connections(1)
+            .connect("sqlite::memory:")
+            .await?;
+        sqlx::migrate!().run(&pool).await?;
+        save_link_prefix(
+            &pool,
+            "https://app.t3.codes/threads/old-environment/old-thread",
+        )
+        .await?;
+        assert_eq!(
+            thread_url(&pool, "new-thread", Some("actual-environment")).await?,
+            "https://app.t3.codes/threads/actual-environment/new-thread"
+        );
         Ok(())
     }
 

@@ -299,8 +299,9 @@ async fn poll(app: &AppHandle) -> Result<Duration> {
     if !settings(&state.db).await?.enabled {
         return Ok(MIN_WAIT);
     }
+    let account_guard = state.github_account.lock().await;
     // Tokens saved for a repository are fine-grained and cannot read notifications.
-    let gh_cli::CliToken::Token(token) = gh_cli::token().await else {
+    let gh_cli::CliToken::Token(token) = gh_cli::token_for_app(&state.db).await? else {
         return Ok(MIN_WAIT);
     };
     let since: Option<String> =
@@ -313,6 +314,7 @@ async fn poll(app: &AppHandle) -> Result<Duration> {
         return Ok(wait);
     };
     let raised = record(&state.db, threads, page.last_modified.as_deref()).await?;
+    drop(account_guard);
     if raised.is_empty() {
         return Ok(wait);
     }

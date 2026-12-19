@@ -34,29 +34,36 @@ export function WorkStatus({ item }: { item: Pick<WorkItem, 'kind' | 'state'> })
   return <Badge variant={stateTone(item).badge}><Icon strokeWidth={2} aria-hidden="true" />{stateLabels[item.state]}</Badge>
 }
 
-type Signal = { icon: LucideIcon; tone: string; label: string }
+type Signal = { icon: LucideIcon; variant: BadgeVariant; label: string }
 const checkSignals: Record<NonNullable<WorkItem['checks']>, Signal> = {
-  success: { icon: CircleCheck, tone: 'text-success', label: 'Checks passed' },
-  failure: { icon: CircleX, tone: 'text-destructive', label: 'Checks failed' },
-  pending: { icon: Clock, tone: 'text-warning', label: 'Checks running' },
+  success: { icon: CircleCheck, variant: 'success', label: 'Checks passed' },
+  failure: { icon: CircleX, variant: 'danger', label: 'Checks failed' },
+  pending: { icon: Clock, variant: 'warning', label: 'Checks running' },
 }
 const reviewSignals: Record<NonNullable<WorkItem['reviewDecision']>, Signal> = {
-  APPROVED: { icon: ThumbsUp, tone: 'text-success', label: 'Approved' },
-  CHANGES_REQUESTED: { icon: FileDiff, tone: 'text-destructive', label: 'Changes requested' },
-  REVIEW_REQUIRED: { icon: Eye, tone: 'text-warning', label: 'Review required' },
+  APPROVED: { icon: ThumbsUp, variant: 'success', label: 'Approved' },
+  CHANGES_REQUESTED: { icon: FileDiff, variant: 'danger', label: 'Changes requested' },
+  REVIEW_REQUIRED: { icon: Eye, variant: 'warning', label: 'Review required' },
 }
 
-// The selected row draws the icon in the foreground color, like its text; the shape still tells the state.
-function SignalIcon({ icon: Icon, tone, label }: Signal) {
-  return <Icon size={13} strokeWidth={2} role="img" aria-label={label} className={cn('shrink-0 group-aria-[current=true]:text-foreground', tone)}><title>{label}</title></Icon>
+function SignalChip({ icon: Icon, variant, label, compact }: Signal & { compact?: boolean }) {
+  return <Badge variant={variant} title={label}
+    className={compact ? 'px-1 group-aria-[current=true]:text-foreground @min-[36rem]/work-list:px-1.5' : undefined}>
+    <Icon strokeWidth={2} aria-hidden="true" />
+    <span className={compact ? 'sr-only @min-[36rem]/work-list:not-sr-only' : undefined}>{label}</span>
+  </Badge>
+}
+
+export function PullCheckSignal({ state, compact }: { state: NonNullable<WorkItem['checks']>; compact?: boolean }) {
+  return <SignalChip {...checkSignals[state]} compact={compact} />
 }
 
 /** CI result and review decision of an open pull request on its list row. A value that is not known draws nothing. */
 export function PullSignals({ item }: { item: Pick<WorkItem, 'kind' | 'state' | 'checks' | 'reviewDecision'> }) {
   if (item.kind !== 'pull_request' || (item.state !== 'open' && item.state !== 'draft')) return null
   return <>
-    {item.checks && <SignalIcon {...checkSignals[item.checks]} />}
-    {item.reviewDecision && <SignalIcon {...reviewSignals[item.reviewDecision]} />}
+    {item.checks && <PullCheckSignal state={item.checks} compact />}
+    {item.reviewDecision && <SignalChip {...reviewSignals[item.reviewDecision]} compact />}
   </>
 }
 

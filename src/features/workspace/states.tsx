@@ -23,12 +23,12 @@ export function SyncBanner({ failed, syncing, onRetry, onOpenRepositories }: {
 }
 
 /** First run: no repository yet. */
-export function Welcome({ cli, adding, onAddFolder, onConnect, onOpenGitHub }: {
+export function Welcome({ cli, adding, onAddFolder, onConnect, onOpenAccountSettings }: {
   cli: GitHubCliStatus | null
   adding: boolean
   onAddFolder: () => void
   onConnect: () => void
-  onOpenGitHub: () => void
+  onOpenAccountSettings: () => void
 }) {
   const steps = ['Add a repository', 'Sync its issues and pull requests', 'Archive, snooze and pin as you go']
   return <div className="flex min-h-0 flex-1 items-center justify-center overflow-y-auto bg-background p-8">
@@ -39,7 +39,7 @@ export function Welcome({ cli, adding, onAddFolder, onConnect, onOpenGitHub }: {
       <div className="mt-6"><AddRepositoryButtons size="lg" adding={adding} onAddFolder={onAddFolder} onConnect={onConnect} /></div>
       <p className="mt-4 text-xs text-muted-foreground">
         {cli?.login ? <>Signed in to the GitHub CLI as <b className="font-semibold text-foreground">{cli.login}</b>.</>
-          : <>Sign in with <code className="rounded-sm bg-secondary px-1 font-mono text-foreground">gh auth login</code> to use your GitHub account. <Button variant="link" size="inline" className="text-xs" onClick={onOpenGitHub}>GitHub settings</Button></>}
+          : <>Sign in with <code className="rounded-sm bg-secondary px-1 font-mono text-foreground">gh auth login</code> to use your GitHub account. <Button variant="link" size="inline" className="text-xs" onClick={onOpenAccountSettings}>Account settings</Button></>}
       </p>
       <ol className="mt-8 flex w-full flex-col gap-1.5 border-t pt-5 text-left text-xs text-subtle-foreground">
         {steps.map((step, index) => <li key={step} className="flex items-center gap-2.5">

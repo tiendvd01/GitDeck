@@ -1,28 +1,29 @@
-import { useCallback, useEffect, useRef, useState, type Dispatch, type ReactNode, type SetStateAction } from 'react'
+import { useCallback, useEffect, useId, useMemo, useRef, useState, type Dispatch, type ReactNode, type SetStateAction } from 'react'
 import {
-  Archive, ArchiveRestore, Check, ChevronDown, ChevronRight, CircleCheck, CircleDot, CircleX, Clock, Copy, Ellipsis, ExternalLink, FileDiff, GitBranch,
+  Archive, ArchiveRestore, Check, ChevronDown, ChevronRight, CircleCheck, CircleDot, CircleSlash2, CircleX, Clock, Copy, Ellipsis, ExternalLink, FileDiff,
   GitCommitHorizontal, GitMerge, GitPullRequest, Layers, Mail, MailOpen, Maximize2, MessageSquare, Minimize2, Moon,
   PanelRightClose, Pin, PinOff, Tag, Terminal, UserPlus, X, type LucideIcon,
 } from 'lucide-react'
 import { AnimatePresence } from 'motion/react'
 import ReactMarkdown from 'react-markdown'
 import remarkGfm from 'remark-gfm'
-import { api, type ActionOption, type Check as CheckRun, type Dashboard, type ItemDetails, type ItemEvent, type Label, type MergeMethod, type Person, type WorkItem } from '@/api'
+import { api, desktop, type Check as CheckRun, type IssueStatusUpdate, type ItemDetails, type ItemEvent, type Label, type MergeMethod, type Person, type PlanningStatus, type WorkItem } from '@/api'
 import { FormDialog } from '@/components/shared/form-dialog'
 import { FormField } from '@/components/shared/form-field'
 import { Notice } from '@/components/shared/notice'
 import { SearchInput } from '@/components/shared/search-input'
+import { Badge } from '@/components/ui/badge'
 import { Button, IconButton } from '@/components/ui/button'
+import { Input } from '@/components/ui/input'
 import { NativeSelect } from '@/components/ui/native-select'
 import { MenuItem, Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover'
-import { launchableActions, useItemActions } from '@/features/sessions/work-sessions'
 import type { Command } from '@/features/workspace/command-palette'
 import { errorText, relativeTime, untilTime } from '@/lib/format'
 import { cn } from '@/lib/utils'
-import { snoozePresets, type ItemInfo } from './triage'
+import { isOpen, snoozePresets, type ItemInfo } from './triage'
 import { LARGE_PATCH_ROWS, PatchView, usePullPatches } from './pull-diff'
 import { linkReferences } from './references'
-import { UserAvatar, WorkKindIcon, WorkStatus } from './work-item-meta'
+import { PullCheckSignal, UserAvatar, WorkKindIcon, WorkLabels, WorkStatus } from './work-item-meta'
 
 export type TriageAction =
   | { type: 'pin'; value: boolean }
@@ -83,23 +84,62 @@ export type PreviewSubject = {
   body?: string
 }
 
-/** Live details of an issue or pull request; reload after a write action. */
-export function useItemDetails(url: string) {
-  const [details, setDetails] = useState<ItemDetails | null>(null)
+type DetailUpdate = Pick<ItemDetails, 'state'> | IssueStatusUpdate
+type DetailTransition = { from: ItemDetails; to: DetailUpdate }
+
+/** Live fields supplement the synced row. A write refreshes the whole item. */
+function useItemDetails(url: string, synced?: WorkItem) {
+  const syncedUpdatedAt = synced?.updatedAt
+  // A sync can change the row without advancing updatedAt, especially for CI and reviews.
+  const version = useMemo(() => synced ? JSON.stringify([
+    synced.updatedAt, synced.state, synced.title, synced.author, synced.body, synced.labels, synced.assignees,
+    synced.baseRef, synced.headSha, synced.checks, synced.reviewDecision, synced.requestedReviewers,
+  ]) : '', [synced])
+  const [snapshot, setSnapshot] = useState<{ version: string; details: ItemDetails } | null>(null)
   const [error, setError] = useState<string | null>(null)
   const [loading, setLoading] = useState(true)
-  const [version, setVersion] = useState(0)
+  const [request, setRequest] = useState<{ refreshVersion?: string; transition?: DetailTransition }>({})
+  const details = snapshot?.version === version ? snapshot.details : null
+  const updatedAt = request.refreshVersion === version ? undefined : syncedUpdatedAt
   useEffect(() => {
     let stale = false
     setLoading(true)
     setError(null)
-    api.itemDetails(url)
-      .then(result => { if (!stale) setDetails(result) }, failure => { if (!stale) setError(errorText(failure)) })
+    const read = updatedAt ? api.itemDetails(url, updatedAt) : api.itemDetails(url)
+    read
+      .then(result => {
+        if (stale) return
+        // The first read after a successful write can still show the previous state.
+        const transition = request.refreshVersion === version ? request.transition : undefined
+        setSnapshot({ version, details: withTransition(result, transition) })
+      }, failure => { if (!stale) setError(errorText(failure)) })
       .finally(() => { if (!stale) setLoading(false) })
     return () => { stale = true }
-  }, [url, version])
-  const reload = useCallback(() => setVersion(count => count + 1), [])
-  return { details, error, loading, reload }
+  }, [url, updatedAt, version, request])
+  const reload = useCallback((from?: ItemDetails, to?: DetailUpdate) => {
+    const transition = from && to ? { from, to } : undefined
+    if (transition) {
+      setSnapshot(current => current?.version === version
+        ? { version, details: withTransition(current.details, transition) } : current)
+    }
+    setRequest(current => ({
+      refreshVersion: from ? version : current.refreshVersion,
+      transition,
+    }))
+  }, [version])
+  const newerSummaryAt = updatedAt && details?.summary && Date.parse(details.updatedAt) > Date.parse(updatedAt) ? details.updatedAt : null
+  return { details, error, loading, reload, newerSummaryAt }
+}
+
+function withTransition(details: ItemDetails, transition?: DetailTransition): ItemDetails {
+  if (!transition || details.state !== transition.from.state) return details
+  const { from, to } = transition
+  if ('status' in to) {
+    const planning = details.issuePlanning
+    if (!planning || planning.status?.id !== from.issuePlanning?.status?.id || Date.parse(details.updatedAt) > Date.parse(to.updatedAt)) return details
+    return { ...details, state: to.state, updatedAt: to.updatedAt, issuePlanning: { ...planning, status: to.status } }
+  }
+  return { ...details, state: to.state, pull: details.pull && { ...details.pull, isDraft: to.state === 'draft' } }
 }
 
 function Markdown({ text, repo, onOpenLink }: { text: string; repo?: string; onOpenLink: (url: string) => void }) {
@@ -113,7 +153,7 @@ function Markdown({ text, repo, onOpenLink }: { text: string; repo?: string; onO
 }
 
 /** A searchable checklist in a popover: labels, reviewers, assignees. It stays open so several can be toggled. */
-function Picker<T extends { id: string }>({ label, icon: Icon, load, name, render, isOn, lockOn, onToggle, disabled }: {
+function Picker<T extends { id: string }>({ label, icon: Icon, load, name, render, isOn, lockOn, onToggle, disabled, emptyMessage = 'Nothing found' }: {
   label: string
   icon: LucideIcon
   load: (search: string) => Promise<T[]>
@@ -124,6 +164,7 @@ function Picker<T extends { id: string }>({ label, icon: Icon, load, name, rende
   lockOn?: boolean
   onToggle: (option: T, on: boolean) => void
   disabled?: boolean
+  emptyMessage?: string
 }) {
   const [open, setOpen] = useState(false)
   const [search, setSearch] = useState('')
@@ -144,7 +185,7 @@ function Picker<T extends { id: string }>({ label, icon: Icon, load, name, rende
       <div className="max-h-64 overflow-y-auto">
         {error ? <p className="px-2 py-2 text-xs text-destructive">{error}</p>
           : !options ? <p className="px-2 py-3 text-center text-xs text-muted-foreground">Loading…</p>
-            : !options.length ? <p className="px-2 py-3 text-center text-xs text-muted-foreground">Nothing found</p>
+            : !options.length ? <p className="px-2 py-3 text-center text-xs text-muted-foreground">{emptyMessage}</p>
               : options.map(option => {
                 const on = isOn(option)
                 return <button key={option.id} type="button" role="menuitemcheckbox" aria-checked={on} aria-label={name(option)} disabled={on && lockOn}
@@ -184,11 +225,11 @@ function ReviewerAvatar({ login, state }: { login: string; state: string | null 
 }
 
 // The ! beats MenuItem's own icon color.
-const checkIcons: Record<CheckRun['state'], { icon: LucideIcon; className: string }> = {
-  success: { icon: CircleCheck, className: 'text-success!' },
-  skipped: { icon: CircleCheck, className: 'text-muted-foreground!' },
-  failure: { icon: CircleX, className: 'text-destructive!' },
-  pending: { icon: Clock, className: 'text-warning!' },
+const checkStatus: Record<CheckRun['state'], { icon: LucideIcon; className: string; label: string }> = {
+  success: { icon: CircleCheck, className: 'text-success!', label: 'Passed' },
+  skipped: { icon: CircleSlash2, className: 'text-muted-foreground!', label: 'Skipped' },
+  failure: { icon: CircleX, className: 'text-destructive!', label: 'Failed' },
+  pending: { icon: Clock, className: 'text-warning!', label: 'Pending' },
 }
 
 /** "19 of 20 passing", as on GitHub; the popover lists every check. Skipped and neutral checks count as passing. */
@@ -202,7 +243,7 @@ export function checksSummary(checks: CheckRun[]) {
 function ChecksMenu({ checks, onOpenLink }: { checks: CheckRun[]; onOpenLink: (url: string) => void }) {
   if (!checks.length) return null
   const summary = checksSummary(checks)
-  const { icon: Icon, className } = checkIcons[summary.state]
+  const { icon: Icon, className } = checkStatus[summary.state]
   return <Popover>
     <PopoverTrigger asChild>
       <Button variant="ghost" size="sm" className="text-xs text-foreground"><Icon size={14} className={className} />{summary.text}</Button>
@@ -210,15 +251,51 @@ function ChecksMenu({ checks, onOpenLink }: { checks: CheckRun[]; onOpenLink: (u
     <PopoverContent align="end" aria-label="Checks" className="w-72 p-1">
       <div className="max-h-72 overflow-y-auto">
         {checks.map((check, index) => {
-          const tone = checkIcons[check.state]
-          return <MenuItem key={`${check.name}-${index}`} title={check.url ? 'Open on GitHub' : undefined} onClick={() => check.url && onOpenLink(check.url)}>
+          const tone = checkStatus[check.state]
+          return <MenuItem key={`${check.name}-${index}`} aria-label={`${check.name} ${tone.label}`}
+            title={check.url ? 'Open on GitHub' : undefined} onClick={() => check.url && onOpenLink(check.url)}>
             <tone.icon className={tone.className} /><span className="min-w-0 flex-1 truncate">{check.name}</span>
-            <span className="text-[11px] text-muted-foreground">{check.state}</span>
+            <span className="text-[11px] text-muted-foreground">{tone.label}</span>
           </MenuItem>
         })}
       </div>
     </PopoverContent>
   </Popover>
+}
+
+function SummarySection({ title, open, onToggle, children }: { title: string; open: boolean; onToggle: () => void; children: ReactNode }) {
+  const id = useId()
+  return <section className="flex flex-col gap-2">
+    <h2>
+      <button type="button" aria-expanded={open} aria-controls={id} onClick={onToggle}
+        className="flex min-h-6 items-center gap-1.5 rounded-sm text-[13px] font-semibold text-foreground outline-none hover:text-primary focus-visible:ring-2 focus-visible:ring-ring">
+        {title}
+        <ChevronDown size={14} className={cn('text-muted-foreground transition-transform', !open && '-rotate-90')} aria-hidden="true" />
+      </button>
+    </h2>
+    <div id={id} hidden={!open}>{open && children}</div>
+  </section>
+}
+
+function ChecksList({ checks, onOpenLink }: { checks: CheckRun[]; onOpenLink: (url: string) => void }) {
+  if (!checks.length) return <p className="text-xs text-muted-foreground">No checks reported.</p>
+  const row = 'flex min-h-8 w-full items-center gap-2 rounded-md px-2 py-1.5 text-left text-xs'
+  return <ul aria-label="Checks">
+    {checks.map(({ name, state, url }, index) => {
+      const { icon: Icon, className, label } = checkStatus[state]
+      const content = <>
+        <Icon size={15} className={cn('shrink-0', className)} aria-hidden="true" />
+        <span className="min-w-0 flex-1 wrap-anywhere">{name}</span>
+        <span className="shrink-0 text-muted-foreground">{label}</span>
+      </>
+      return <li key={`${name}-${index}`}>
+        {url ? <button type="button" aria-label={`${name} ${label}`} title="Open check details" onClick={() => onOpenLink(url)}
+          className={cn(row, 'outline-none hover:bg-accent focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring')}>
+          {content}
+        </button> : <div className={row}>{content}</div>}
+      </li>
+    })}
+  </ul>
 }
 
 const eventIcons: Record<ItemEvent['kind'], LucideIcon> = {
@@ -258,6 +335,29 @@ function Timeline({ events, repo, onOpenLink }: { events: ItemEvent[]; repo: str
           </p>
           {event.body && <div className="mt-1.5 rounded-lg border border-border-subtle px-3 py-2"><Markdown text={event.body} repo={repo} onOpenLink={onOpenLink} /></div>}
         </div>
+      </li>
+    })}
+  </ol>
+}
+
+function Comments({ events, repo, onOpenLink }: { events: ItemEvent[]; repo: string; onOpenLink: (url: string) => void }) {
+  if (!events.length) return <p className="text-xs text-muted-foreground">No comments yet.</p>
+  return <ol aria-label="Comments and reviews" className="flex flex-col gap-2">
+    {events.slice().reverse().map(({ id, kind, actor, at, body, detail, url }) => {
+      const tone = kind === 'review' ? reviewTone[detail ?? ''] : undefined
+      const time = <time dateTime={at} title={new Date(at).toLocaleString()}>{relativeTime(at).toLowerCase()}</time>
+      return <li key={id} className="rounded-lg border border-border-subtle bg-card px-3 py-2.5 text-card-foreground">
+        <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-xs">
+          {actor && <UserAvatar name={actor} size={20} />}
+          <span className="min-w-0 font-semibold wrap-anywhere">{actor ?? 'Someone'}</span>
+          {url ? <a href={url} className="text-muted-foreground hover:text-primary hover:underline"
+            onClick={event => { event.preventDefault(); onOpenLink(url) }}>{time}</a> : <span className="text-muted-foreground">{time}</span>}
+          {kind === 'review' && <span className="ml-auto inline-flex items-center gap-1 rounded-md bg-secondary px-1.5 py-0.5 text-[11px] text-secondary-foreground">
+            <span className={cn('size-1.5 rounded-full', tone?.className ?? 'bg-draft')} aria-hidden="true" />
+            <span className="first-letter:uppercase">{tone?.label ?? 'Reviewed'}</span>
+          </span>}
+        </div>
+        {body && <div className="mt-2"><Markdown text={body} repo={repo} onOpenLink={onOpenLink} /></div>}
       </li>
     })}
   </ol>
@@ -312,31 +412,41 @@ function Field({ icon: Icon, label, children }: { icon: LucideIcon; label: strin
   </div>
 }
 
-/** T3 sessions of a synced item: as menu items in Check out, or as buttons. */
-function T3Actions({ item, checkoutPath, data, pending, onLaunch, asMenu }: {
-  item: WorkItem
-  checkoutPath?: string | null
-  data: Dashboard
-  pending: boolean
-  onLaunch: (action: ActionOption) => void
-  asMenu?: boolean
-}) {
-  const { actions } = useItemActions(item, checkoutPath)
-  const runs = data.runs.filter(run => run.itemId === item.id)
-  const requests = (data.pendingRuns || []).filter(request => request.itemId === item.id)
-  return <>{launchableActions(item, actions, runs, requests).map(({ action, title }) => asMenu
-    ? <MenuItem key={`${action.integrationId}/${action.actionId}`} disabled={!!action.disabledReason || pending} title={action.disabledReason ?? undefined} onClick={() => onLaunch(action)}>
-      <Terminal />{pending ? 'Starting…' : title}
-    </MenuItem>
-    : <Button key={`${action.integrationId}/${action.actionId}`} disabled={!!action.disabledReason || pending} title={action.disabledReason ?? undefined} onClick={() => onLaunch(action)}>
-      <Terminal size={13} />{pending ? 'Starting…' : title}
-    </Button>)}</>
-}
-
 type Tab = 'summary' | 'timeline' | 'code'
 
 const mergeMethodNames: Record<MergeMethod, string> = { MERGE: 'Create a merge commit', SQUASH: 'Squash and merge', REBASE: 'Rebase and merge' }
 const textareaStyles = 'min-h-20 w-full resize-y rounded-md border border-input bg-background px-2.5 py-2 text-[13px] font-normal outline-none focus-visible:border-ring focus-visible:ring-2 focus-visible:ring-ring'
+
+function IssueStatusIcon({ status }: { status: PlanningStatus | null }) {
+  const completed = status?.category.key === 'completed'
+  const closed = status?.category.state === 'CLOSED'
+  const Icon = completed ? CircleCheck : closed ? CircleSlash2 : CircleDot
+  return <Icon size={14} className={cn('shrink-0', completed ? 'text-violet!' : !status || closed ? 'text-muted-foreground!' : 'text-success!')} aria-hidden="true" />
+}
+
+function IssueStatusControl({ planning, state, busy, onSelect }: {
+  planning: ItemDetails['issuePlanning']
+  state: ItemDetails['state']
+  busy: boolean
+  onSelect: (status: PlanningStatus) => void
+}) {
+  const status = planning?.status ?? null
+  if (!planning?.canSetStatus || !planning.options.length) {
+    return status ? <Badge><IssueStatusIcon status={status} />{status.name}</Badge> : <WorkStatus item={{ kind: 'issue', state }} />
+  }
+  const label = status?.name ?? 'No status'
+  return <Popover>
+    <PopoverTrigger asChild><Button size="sm" aria-label={`Issue status: ${label}`} disabled={busy}>
+      <IssueStatusIcon status={status} />{label}<ChevronDown size={12} aria-hidden="true" />
+    </Button></PopoverTrigger>
+    <PopoverContent align="start" aria-label="Issue status" className="max-h-(--radix-popover-content-available-height) w-44 overflow-y-auto p-1">
+      {planning.options.map(option => <MenuItem key={option.id} aria-current={option.id === status?.id} onClick={() => onSelect(option)}>
+        <IssueStatusIcon status={option} /><span className="flex-1">{option.name}</span>
+        {option.id === status?.id && <Check className="text-muted-foreground" aria-hidden="true" />}
+      </MenuItem>)}
+    </PopoverContent>
+  </Popover>
+}
 
 /**
  * The preview of an issue or pull request, laid out as GitHub's: header, branch and files, tabs (Summary, Timeline, Code) and a
@@ -344,11 +454,10 @@ const textareaStyles = 'min-h-20 w-full resize-y rounded-md border border-input 
  * review, close and reopen) change the item on GitHub with the GitHub CLI account, then reload. Inbox actions (pin, read,
  * archive, snooze) need a synced item.
  */
-export function Inspector({ subject, info, data, compact = false, expanded, onToggleExpand, pending, snoozeOpen, onSnoozeOpenChange, onTriage, onOpenLink, onLaunch, onClose, onNotice, onChanged, onCommands }: {
+export function Inspector({ subject, info, compact = false, expanded, onToggleExpand, pending, snoozeOpen, onSnoozeOpenChange, onTriage, onOpenLink, onLaunch, onClose, onNotice, onChanged, onCommands }: {
   subject: PreviewSubject
-  /** The synced work item, when the preview shows one: enables pin, read, archive, snooze and T3. */
+  /** The synced work item, when the preview shows one: enables pin, read, archive and snooze. */
   info?: ItemInfo
-  data: Dashboard
   compact?: boolean
   expanded?: boolean
   onToggleExpand?: () => void
@@ -357,7 +466,7 @@ export function Inspector({ subject, info, data, compact = false, expanded, onTo
   onSnoozeOpenChange: (open: boolean) => void
   onTriage: (action: TriageAction) => void
   onOpenLink: (url: string) => void
-  onLaunch: (action: ActionOption) => void
+  onLaunch: () => void
   onClose?: () => void
   onNotice: (message: string, error?: boolean) => void
   /** After a merge, review, close or reopen: the list row of the item is out of date. */
@@ -365,13 +474,22 @@ export function Inspector({ subject, info, data, compact = false, expanded, onTo
   /** Receives the merge, review, close and reopen commands that work right now, for the command palette. */
   onCommands?: Dispatch<SetStateAction<Command[]>>
 }) {
-  const { details, error, loading, reload } = useItemDetails(subject.url)
+  const synced = info?.item
+  const { details, error, loading, reload, newerSummaryAt } = useItemDetails(subject.url, synced)
+  const refreshedSummaryAt = useRef<string | null>(null)
+  useEffect(() => {
+    if (!newerSummaryAt || !onChanged || refreshedSummaryAt.current === newerSummaryAt) return
+    refreshedSummaryAt.current = newerSummaryAt
+    onChanged()
+  }, [newerSummaryAt, onChanged])
   const [tab, setTab] = useState<Tab>('summary')
   const [descriptionOpen, setDescriptionOpen] = useState(true)
+  const [checksOpen, setChecksOpen] = useState(true)
+  const [commentsOpen, setCommentsOpen] = useState(true)
   const [composing, setComposing] = useState(false)
   const [comment, setComment] = useState('')
   const [busy, setBusy] = useState(false)
-  const [dialog, setDialog] = useState<'merge' | 'changes' | null>(null)
+  const [dialog, setDialog] = useState<'merge' | 'changes' | { status: PlanningStatus } | null>(null)
   const [dialogError, setDialogError] = useState('')
   const [scrolled, setScrolled] = useState(false)
   const collapsible = useRef<HTMLDivElement>(null)
@@ -380,50 +498,61 @@ export function Inspector({ subject, info, data, compact = false, expanded, onTo
 
   const isPull = subject.kind === 'pull_request'
   const pull = details?.pull ?? null
+  const summary = details?.summary
+  const syncedPull = !details && synced?.kind === 'pull_request' && isOpen(synced) ? synced : null
+  const approved = pull?.approved ?? (syncedPull?.reviewDecision === 'APPROVED')
+  const reviewers = pull?.reviewers ?? synced?.requestedReviewers.map(login => ({ login, state: null })) ?? []
+  const assignees = summary?.assignees.map(person => person.login) ?? synced?.assignees ?? []
   const state = details?.state ?? subject.state
   const repo = details?.repo ?? subject.repo
   const number = details?.number ?? subject.number
-  const author = details?.author ?? subject.author ?? null
+  const title = summary?.title ?? subject.title
+  const author = summary ? summary.author : subject.author
   const updatedAt = details?.updatedAt ?? subject.updatedAt
-  const body = details?.body ?? subject.body ?? ''
-  const checkout = `gh pr checkout ${number}`
+  const body = summary?.body ?? subject.body ?? ''
   const pad = compact ? 'px-[18px]' : 'px-[22px]'
 
   /** Runs a write action on GitHub, then reloads the details. `fail` shows the error: a notice, unless a dialog shows its own. */
-  async function act(run: (id: string) => Promise<void>, done: string, fail = (message: string) => onNotice(message, true)) {
+  async function act(run: (id: string) => Promise<void | IssueStatusUpdate>, done: string, fail = (message: string) => onNotice(message, true), nextState?: ItemDetails['state']) {
     if (!details || busy) return false
     setBusy(true)
     try {
-      await run(details.id)
+      const updated = await run(details.id)
       onNotice(done)
-      reload()
+      reload(details, updated || (nextState ? { state: nextState } : undefined))
       return true
     } catch (failure) {
       fail(errorText(failure))
       return false
     } finally { setBusy(false) }
   }
-  /** As `act`, for merge, review, close and reopen: the list shows what they change, so the item's repository is synced too. */
-  async function change(run: (id: string) => Promise<void>, done: string, fail?: (message: string) => void) {
-    const changed = await act(run, done, fail)
+  /** Sync the item's repository after actions that affect the list. */
+  async function change(run: (id: string) => Promise<void | IssueStatusUpdate>, done: string, fail?: (message: string) => void, nextState?: ItemDetails['state']) {
+    const changed = await act(run, done, fail, nextState)
     if (changed) onChanged?.()
     return changed
   }
   /** A dialog's action: a failure stays in the dialog, which a notice could not be dismissed behind. */
-  async function submit(run: (id: string) => Promise<void>, done: string) {
+  async function submit(run: (id: string) => Promise<void | IssueStatusUpdate>, done: string) {
     setDialogError('')
-    if (await change(run, done, setDialogError)) setDialog(null)
+    if (await change(run, done, setDialogError, dialog === 'merge' ? 'merged' : undefined)) setDialog(null)
   }
-  const openDialog = (next: 'merge' | 'changes') => { setDialogError(''); setDialog(next) }
+  const openDialog = (next: NonNullable<typeof dialog>) => { setDialogError(''); setDialog(next) }
   const approve = () => void change(id => api.reviewPull(id, 'APPROVE'), 'Pull request approved.')
   const setOpen = (open: boolean) => void change(id => api.setOpen(id, subject.kind, open), `${isPull ? 'Pull request' : 'Issue'} ${open ? 'reopened' : 'closed'}.`)
+  const selectIssueStatus = (status: PlanningStatus) => {
+    if (status.id === details?.issuePlanning?.status?.id) return
+    if (status.category.key === 'duplicate') openDialog({ status })
+    else void change(id => api.setIssueStatus(id, status.id, repo), `Issue status changed to ${status.name}.`)
+  }
 
   const kindName = isPull ? 'pull request' : 'issue'
   const openNow = details?.state === 'open' || details?.state === 'draft'
   const showMerge = !!pull && details?.state === 'open'
   const mergeBlocked = !pull ? null
     : pull.mergeable === 'CONFLICTING' ? `This pull request conflicts with ${pull.base}. Resolve the conflicts on ${pull.head}, then merge.`
-      : !pull.canMerge ? `Your GitHub CLI account cannot merge in ${repo}. Ask a maintainer for write access.` : null
+      : !pull.canMerge ? `Your GitHub CLI account cannot merge in ${repo}. Ask a maintainer for write access.`
+        : !pull.mergeMethods.length ? `${repo} has no merge method enabled.` : null
   // GitHub rejects a review of your own pull request.
   const canReview = !!pull && openNow && !pull.viewerDidAuthor
   const commands: Command[] = !details || busy ? [] : [
@@ -444,6 +573,10 @@ export function Inspector({ subject, info, data, compact = false, expanded, onTo
   const copy = (text: string, done: string) => void navigator.clipboard.writeText(text).then(() => onNotice(done), () => window.prompt('Copy', text))
   const loadLabels = useCallback((search: string) => api.repoLabels(repo, search), [repo])
   const loadPeople = useCallback((search: string) => api.repoPeople(repo, search), [repo])
+  const loadReviewers = useCallback(async (search: string) => {
+    const people = await loadPeople(search)
+    return people.filter(person => person.login.toLowerCase() !== author?.toLowerCase())
+  }, [author, loadPeople])
   async function sendComment() {
     if (await act(id => api.addComment(id, comment), 'Comment posted.')) { setComment(''); setComposing(false); setTab('timeline') }
   }
@@ -464,10 +597,13 @@ export function Inspector({ subject, info, data, compact = false, expanded, onTo
         <span className="inline-flex h-6 shrink-0 items-center gap-1.5 rounded-md bg-secondary px-2 text-xs text-subtle-foreground">
           <WorkKindIcon item={{ kind: subject.kind, state }} size={13} />#{number}
         </span>
-        <span aria-hidden={!collapsed} title={details?.title ?? subject.title}
+        <span aria-hidden={!collapsed} title={title}
           className={cn('min-w-0 flex-1 truncate pl-1.5 text-[13px] font-semibold transition-opacity duration-200', collapsed ? 'opacity-100' : 'invisible opacity-0')}>
-          {details?.title ?? subject.title}
+          {title}
         </span>
+        <Button disabled={pending || !desktop} title="Open a new thread in T3 Code" onClick={onLaunch}>
+          <Terminal size={13} />Open in T3
+        </Button>
         {onToggleExpand && <IconButton label={expanded ? 'Collapse preview' : 'Expand preview'} onClick={onToggleExpand}>{expanded ? <Minimize2 size={15} /> : <Maximize2 size={15} />}</IconButton>}
         {onClose && <IconButton label="Close preview" title="Close (esc)" onClick={onClose}><PanelRightClose size={15} /></IconButton>}
       </div>
@@ -490,26 +626,19 @@ export function Inspector({ subject, info, data, compact = false, expanded, onTo
           <MessageSquare size={14} />{details.comments}
         </Button>}
         {isPull && state === 'draft' && <Button disabled={!details || busy} title="Mark this pull request ready for review on GitHub"
-          onClick={() => void act(api.markReady, 'Marked ready for review.')}>
+          onClick={() => void change(api.markReady, 'Marked ready for review.', undefined, 'open')}>
           <GitPullRequest size={13} />Ready for review
         </Button>}
         {showMerge && <Button disabled={busy || !!mergeBlocked} aria-describedby={mergeBlocked ? 'merge-blocked' : undefined} onClick={() => openDialog('merge')}>
           <GitMerge size={13} />Merge
         </Button>}
-        {canReview && <Popover>
+        {approved ? <Badge variant="success" className="h-[26px] gap-1.5 rounded-lg px-[9px] text-xs [&>svg]:size-[13px]">
+          <Check aria-hidden="true" />Approved
+        </Badge> : canReview && <Popover>
           <PopoverTrigger asChild><Button disabled={busy}><CircleCheck size={13} />Review<ChevronDown size={13} /></Button></PopoverTrigger>
           <PopoverContent align="end" aria-label="Review" className="w-56 p-1">
             <MenuItem onClick={approve}><CircleCheck />Approve</MenuItem>
             <MenuItem onClick={() => openDialog('changes')}><FileDiff />Request changes…</MenuItem>
-          </PopoverContent>
-        </Popover>}
-        {!isPull && info && <T3Actions item={info.item} checkoutPath={info.repo?.checkoutPath} data={data} pending={pending} onLaunch={onLaunch} />}
-        {isPull && <Popover>
-          <PopoverTrigger asChild><Button><GitBranch size={13} />Check out<ChevronDown size={13} /></Button></PopoverTrigger>
-          <PopoverContent align="end" aria-label="Check out" className="w-64 p-1">
-            <MenuItem onClick={() => copy(checkout, 'Command copied.')}><Copy />Copy <code className="font-mono text-[11.5px]">{checkout}</code></MenuItem>
-            {pull && <MenuItem onClick={() => copy(pull.head, 'Branch name copied.')}><GitBranch />Copy branch name</MenuItem>}
-            {info && <T3Actions item={info.item} checkoutPath={info.repo?.checkoutPath} data={data} pending={pending} onLaunch={onLaunch} asMenu />}
           </PopoverContent>
         </Popover>}
         {info && <SnoozeMenu info={info} open={snoozeOpen} onOpenChange={onSnoozeOpenChange}
@@ -538,14 +667,13 @@ export function Inspector({ subject, info, data, compact = false, expanded, onTo
       {/* Shown as text: a disabled button takes no pointer, so it could not show the reason as a tooltip. */}
       {showMerge && mergeBlocked && <p id="merge-blocked" className="text-xs text-subtle-foreground">{mergeBlocked}</p>}
 
-      <h2 className={cn('font-semibold wrap-anywhere', compact ? 'text-[15px] leading-[21px]' : 'text-[17px] leading-6')}>{details?.title ?? subject.title}</h2>
+      <h2 className={cn('font-semibold wrap-anywhere', compact ? 'text-[15px] leading-[21px]' : 'text-[17px] leading-6')}>{title}</h2>
 
       <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-subtle-foreground">
         {author && <span className="flex items-center gap-1.5"><UserAvatar name={author} size={18} /><b className="font-semibold text-foreground">{author}</b></span>}
         {updatedAt && <span title={new Date(updatedAt).toLocaleString()}>· updated {relativeTime(updatedAt).toLowerCase()}</span>}
-        {state !== 'open' && <WorkStatus item={{ kind: subject.kind, state }} />}
-        {isPull && <button type="button" title="Copy the checkout command" onClick={() => copy(checkout, 'Command copied.')}
-          className="ml-auto rounded font-mono text-[11.5px] hover:text-foreground">{checkout}</button>}
+        {!isPull && <IssueStatusControl planning={details?.issuePlanning ?? null} state={state} busy={busy} onSelect={selectIssueStatus} />}
+        {isPull && state !== 'open' && <WorkStatus item={{ kind: subject.kind, state }} />}
       </div>
 
       {pull && <div className="flex flex-wrap items-center gap-x-3 gap-y-1 font-mono text-[11.5px] text-subtle-foreground">
@@ -571,50 +699,60 @@ export function Inspector({ subject, info, data, compact = false, expanded, onTo
         </button>)}
       </div>
       <span className="flex-1" />
-      {pull && <ChecksMenu checks={pull.checks} onOpenLink={onOpenLink} />}
+      {pull ? <ChecksMenu checks={pull.checks} onOpenLink={onOpenLink} />
+        : syncedPull?.checks && <PullCheckSignal state={syncedPull.checks} />}
     </div>
 
     <div id="preview-panel" role="tabpanel" aria-labelledby={`preview-tab-${tab}`} onScroll={event => onScroll(event.currentTarget)} className={cn('flex min-h-0 flex-1 flex-col gap-4 overflow-y-auto overscroll-contain py-4 pb-16', pad)}>
       {error && <div className="flex flex-wrap items-center gap-2 rounded-lg border border-destructive/30 bg-destructive/8 px-3 py-2 text-xs text-destructive">
         <span className="min-w-0 flex-1">{error}</span>
-        <Button size="sm" onClick={reload} disabled={loading}>Try again</Button>
+        <Button size="sm" onClick={() => reload()} disabled={loading}>Try again</Button>
       </div>}
-      {loading && !details && !error && <p className="text-xs text-muted-foreground">Loading from GitHub…</p>}
-
       {tab === 'summary' && <>
-        {details && <div className="flex flex-col gap-0.5">
-          {pull ? <Field icon={UserPlus} label="Reviewers">
-            {pull.reviewers.map(reviewer => <ReviewerAvatar key={reviewer.login} login={reviewer.login} state={reviewer.state} />)}
-            <Picker<Person> label="Request a review" icon={UserPlus} load={loadPeople} name={person => person.login} lockOn disabled={busy}
+        {(details || synced) && <div className="flex flex-col gap-0.5">
+          {isPull ? (pull || reviewers.length > 0) && <Field icon={UserPlus} label="Reviewers">
+            {reviewers.map(reviewer => <ReviewerAvatar key={reviewer.login} login={reviewer.login} state={reviewer.state} />)}
+            {pull && <Picker<Person> label="Request a review" icon={UserPlus} load={loadReviewers} name={person => person.login} lockOn disabled={busy}
+              emptyMessage="No eligible reviewers found"
               render={person => <><UserAvatar name={person.login} size={18} />{person.login}</>}
               isOn={person => pull.reviewers.some(reviewer => reviewer.login === person.login)}
-              onToggle={(person, on) => { if (on) void act(id => api.requestReviewer(id, person.id), `Review requested from ${person.login}.`) }} />
+              onToggle={(person, on) => { if (on) void change(id => api.requestReviewer(id, person.id), `Review requested from ${person.login}.`) }} />}
           </Field> : <Field icon={UserPlus} label="Assignees">
-            {details.assignees.length ? details.assignees.map(person => <span key={person.id} className="flex items-center gap-1.5 text-xs"><UserAvatar name={person.login} size={20} />{person.login}</span>)
+            {assignees.length ? assignees.map(login => <span key={login} className="flex items-center gap-1.5 text-xs"><UserAvatar name={login} size={20} />{login}</span>)
               : <span className="text-xs text-muted-foreground">None</span>}
-            <Picker<Person> label="Assign people" icon={UserPlus} load={loadPeople} name={person => person.login} disabled={busy}
+            {details && <Picker<Person> label="Assign people" icon={UserPlus} load={loadPeople} name={person => person.login} disabled={busy}
               render={person => <><UserAvatar name={person.login} size={18} />{person.login}</>}
-              isOn={person => details.assignees.some(assignee => assignee.id === person.id)}
-              onToggle={(person, on) => void act(id => api.setAssignee(id, person.id, on), on ? `Assigned ${person.login}.` : `Unassigned ${person.login}.`)} />
+              isOn={person => assignees.includes(person.login)}
+              onToggle={(person, on) => void change(id => api.setAssignee(id, person.id, on), on ? `Assigned ${person.login}.` : `Unassigned ${person.login}.`)} />}
           </Field>}
           <Field icon={Tag} label="Labels">
-            {details.labels.length ? details.labels.map(label => <LabelChip key={label.id} label={label} />) : <span className="text-xs text-muted-foreground">None</span>}
-            <Picker<Label> label="Edit labels" icon={Tag} load={loadLabels} name={label => label.name} disabled={busy}
+            {summary ? summary.labels.map(label => <LabelChip key={label.id} label={label} />) : <WorkLabels labels={synced?.labels ?? []} />}
+            {!(summary?.labels.length ?? synced?.labels.length) && <span className="text-xs text-muted-foreground">None</span>}
+            {details && <Picker<Label> label="Edit labels" icon={Tag} load={loadLabels} name={label => label.name} disabled={busy}
               render={label => <><span className="size-2.5 shrink-0 rounded-full" style={{ backgroundColor: `#${label.color}` }} aria-hidden="true" /><span className="truncate">{label.name}</span></>}
-              isOn={label => details.labels.some(entry => entry.id === label.id)}
-              onToggle={(label, on) => void act(id => api.setLabel(id, label.id, on), on ? `Added ${label.name}.` : `Removed ${label.name}.`)} />
+              isOn={label => summary ? summary.labels.some(entry => entry.id === label.id) : synced?.labels.includes(label.name) ?? false}
+              onToggle={(label, on) => void change(id => api.setLabel(id, label.id, on), on ? `Added ${label.name}.` : `Removed ${label.name}.`)} />}
           </Field>
         </div>}
-        <section className="flex flex-col gap-2">
-          <button type="button" aria-expanded={descriptionOpen} onClick={() => setDescriptionOpen(open => !open)}
-            className="flex items-center gap-1 self-start text-xs font-medium text-subtle-foreground hover:text-foreground">
-            Description <ChevronDown size={14} className={cn('transition-transform', !descriptionOpen && '-rotate-90')} aria-hidden="true" />
-          </button>
-          {descriptionOpen && (body ? <Markdown text={body} repo={repo} onOpenLink={onOpenLink} /> : <p className="text-xs text-muted-foreground">No description.</p>)}
-        </section>
+        {(details || subject.body !== undefined) && <SummarySection title="Description" open={descriptionOpen} onToggle={() => setDescriptionOpen(open => !open)}>
+          {body ? <Markdown text={body} repo={repo} onOpenLink={onOpenLink} /> : <p className="text-xs text-muted-foreground">No description.</p>}
+        </SummarySection>}
+        {pull && details && <>
+          <SummarySection title="Checks" open={checksOpen} onToggle={() => setChecksOpen(open => !open)}>
+            <ChecksList checks={pull.checks} onOpenLink={onOpenLink} />
+          </SummarySection>
+          <SummarySection title={`Comments (${pull.discussion.events.length}${pull.discussion.hasOlder ? '+' : ''})`}
+            open={commentsOpen} onToggle={() => setCommentsOpen(open => !open)}>
+            <Comments events={pull.discussion.events} repo={repo} onOpenLink={onOpenLink} />
+            {pull.discussion.hasOlder && <Button variant="link" size="inline" className="mt-2 text-xs" onClick={() => onOpenLink(details.url)}>
+              View older comments on GitHub
+            </Button>}
+          </SummarySection>
+        </>}
       </>}
       {tab === 'timeline' && details && <Timeline events={details.timeline} repo={repo} onOpenLink={onOpenLink} />}
       {tab === 'code' && details?.pull && <Files details={details} onOpenLink={onOpenLink} />}
+      {loading && !details && !error && <p role="status" className="text-xs text-muted-foreground">Loading from GitHub…</p>}
     </div>
 
     {composing ? <form aria-label="New comment" className={cn('flex flex-col gap-2 border-t bg-background py-3', pad)}
@@ -634,10 +772,20 @@ export function Inspector({ subject, info, data, compact = false, expanded, onTo
       className="absolute right-4 bottom-4 size-10 rounded-full border bg-background shadow-md hover:bg-accent"><MessageSquare size={17} /></IconButton>}
 
     <AnimatePresence>
+      {dialog && typeof dialog === 'object' && <FormDialog key="duplicate" title="Mark issue as duplicate" submitLabel="Mark as duplicate" busy={busy} error={dialogError}
+        onClose={() => setDialog(null)} onSave={fields => {
+          const original = String(fields.get('original') ?? '').trim()
+          if (original) void submit(id => api.setIssueStatus(id, dialog.status.id, repo, original), 'Issue marked as duplicate.')
+          else setDialogError('Enter the issue this duplicates.')
+        }}>
+        <FormField label="Original issue">
+          <Input name="original" placeholder="#123 or GitHub issue URL" data-initial-focus />
+        </FormField>
+      </FormDialog>}
       {dialog === 'merge' && details && pull && <FormDialog key="merge" title="Merge pull request" submitLabel="Merge" busyLabel="Merging…" busy={busy} error={dialogError}
         onClose={() => setDialog(null)} onSave={fields => void submit(id => api.mergePull(id, fields.get('method') as MergeMethod), 'Pull request merged.')}>
         <p className="text-[13px] wrap-anywhere">
-          Merge <b className="font-semibold">#{details.number} {details.title}</b> into <code className="font-mono text-xs">{pull.base}</code> on GitHub, as your GitHub CLI account?
+          Merge <b className="font-semibold">#{details.number} {title}</b> into <code className="font-mono text-xs">{pull.base}</code> on GitHub, as your GitHub CLI account?
         </p>
         <FormField label="Merge method">
           <NativeSelect name="method">{pull.mergeMethods.map(method => <option key={method} value={method}>{mergeMethodNames[method]}</option>)}</NativeSelect>

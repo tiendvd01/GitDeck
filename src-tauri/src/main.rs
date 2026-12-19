@@ -16,6 +16,7 @@ mod tray;
 use std::{
     future::Future,
     path::{Path, PathBuf},
+    sync::Arc,
 };
 
 use anyhow::{bail, Context, Result};
@@ -29,7 +30,7 @@ use sqlx::SqlitePool;
 use tauri::{AppHandle, Manager, State};
 use tauri_plugin_dialog::DialogExt;
 use tauri_plugin_opener::OpenerExt;
-use tokio::sync::Mutex;
+use tokio::sync::{Mutex, Notify};
 
 struct AppState {
     db: SqlitePool,
@@ -38,6 +39,8 @@ struct AppState {
     t3: T3Integration,
     sync: Mutex<()>,
     launch: Mutex<()>,
+    github_account: Mutex<()>,
+    github_sign_in: Mutex<Option<Arc<Notify>>>,
 }
 
 type CommandResult<T> = Result<T, String>;
@@ -109,7 +112,7 @@ async fn connect_repository(
     let repo = match token.as_deref() {
         Some(token) => state.github.repository(&slug, Some(token)).await?,
         None => {
-            let cli = gh_cli::token().await;
+            let cli = gh_cli::token_for_app(&state.db).await?;
             let candidates = token_candidates(cli.value(), previous.as_deref());
             with_fallback(&candidates, |token| state.github.repository(&slug, token)).await?
         }
@@ -237,7 +240,7 @@ async fn add_repository_folder(
 
 #[tauri::command]
 async fn github_cli_status(state: State<'_, AppState>) -> CommandResult<GitHubCliStatus> {
-    Ok(match gh_cli::token().await {
+    Ok(match gh_cli::token_for_app(&state.db).await.map_err(command_error)? {
         gh_cli::CliToken::Missing => GitHubCliStatus {
             installed: false,
             login: None,
@@ -265,7 +268,7 @@ async fn github_cli_status(state: State<'_, AppState>) -> CommandResult<GitHubCl
 
 #[tauri::command]
 async fn github_cli_repositories(state: State<'_, AppState>) -> CommandResult<Vec<String>> {
-    match gh_cli::token().await.value() {
+    match gh_cli::token_for_app(&state.db).await.map_err(command_error)?.value() {
         Some(token) => state
             .github
             .user_repositories(token)
@@ -273,6 +276,102 @@ async fn github_cli_repositories(state: State<'_, AppState>) -> CommandResult<Ve
             .map_err(command_error),
         None => Ok(Vec::new()),
     }
+}
+
+#[tauri::command]
+async fn github_cli_accounts() -> CommandResult<Vec<String>> {
+    gh_cli::accounts().await.map_err(command_error)
+}
+
+#[tauri::command]
+async fn github_cli_sign_in(
+    state: State<'_, AppState>,
+    on_code: tauri::ipc::Channel<String>,
+) -> CommandResult<bool> {
+    let cancel = Arc::new(Notify::new());
+    {
+        let mut sign_in = state.github_sign_in.lock().await;
+        if sign_in.is_some() {
+            return Err("A GitHub sign-in is already in progress.".into());
+        }
+        *sign_in = Some(cancel.clone());
+    }
+    let result = tokio::select! {
+        result = gh_cli::login(|code| Ok(on_code.send(code.to_owned())?)) => result.map(|()| true),
+        _ = cancel.notified() => Ok(false),
+    };
+    *state.github_sign_in.lock().await = None;
+    result.map_err(command_error)
+}
+
+#[tauri::command]
+async fn cancel_github_cli_sign_in(state: State<'_, AppState>) -> CommandResult<()> {
+    if let Some(cancel) = state.github_sign_in.lock().await.as_ref() {
+        cancel.notify_one();
+    }
+    Ok(())
+}
+
+#[tauri::command]
+async fn remove_github_cli_account(state: State<'_, AppState>, login: String) -> CommandResult<()> {
+    async {
+        let sign_in = state.github_sign_in.lock().await;
+        if sign_in.is_some() {
+            bail!("Finish or cancel the GitHub sign-in before removing an account.");
+        }
+        let _account = state.github_account.lock().await;
+        let selected = gh_cli::selected_account(&state.db).await?;
+        let previous = if selected.is_none() { Some(gh_cli::token(None).await) } else { None };
+        gh_cli::logout(&login).await?;
+
+        let selection_removed = selected.is_some_and(|account| account.eq_ignore_ascii_case(&login));
+        let active_changed = match previous {
+            Some(token) => token.value() != gh_cli::token(None).await.value(),
+            None => selection_removed,
+        };
+        if active_changed {
+            let mut transaction = state.db.begin().await?;
+            if selection_removed {
+                sqlx::query("DELETE FROM github_cli_account")
+                    .execute(&mut *transaction)
+                    .await?;
+            }
+            sqlx::query("UPDATE notification_settings SET last_modified = NULL, polled_at = NULL")
+                .execute(&mut *transaction)
+                .await?;
+            transaction.commit().await?;
+        }
+        Ok(())
+    }
+    .await
+    .map_err(command_error)
+}
+
+#[tauri::command]
+async fn select_github_cli_account(state: State<'_, AppState>, login: String) -> CommandResult<GitHubCliStatus> {
+    async {
+        let _guard = state.github_account.lock().await;
+        let gh_cli::CliToken::Token(token) = gh_cli::token(Some(&login)).await else {
+            bail!("Sign in to GitHub CLI as @{login} and try again.");
+        };
+        let verified = state.github.login(&token).await?;
+        if !verified.eq_ignore_ascii_case(&login) {
+            bail!("GitHub CLI returned a token for @{verified}, expected @{login}.");
+        }
+
+        let mut transaction = state.db.begin().await?;
+        sqlx::query("INSERT INTO github_cli_account (id, login) VALUES (1, ?) ON CONFLICT(id) DO UPDATE SET login = excluded.login")
+            .bind(&verified)
+            .execute(&mut *transaction)
+            .await?;
+        sqlx::query("UPDATE notification_settings SET last_modified = NULL, polled_at = NULL")
+            .execute(&mut *transaction)
+            .await?;
+        transaction.commit().await?;
+        Ok(GitHubCliStatus { installed: true, login: Some(verified), error: None })
+    }
+    .await
+    .map_err(command_error)
 }
 
 #[tauri::command]
@@ -343,7 +442,7 @@ async fn sync(state: &AppState, repo_id: Option<i64>, background: bool) -> Resul
     async {
         let _guard = state.sync.lock().await;
         let repos = db::repositories(&state.db).await?;
-        let cli = gh_cli::token().await;
+        let cli = gh_cli::token_for_app(&state.db).await?;
         for repo in repos
             .into_iter()
             .filter(|repo| repo_id.is_none_or(|id| repo.id == id))
@@ -458,20 +557,20 @@ async fn git_status_stamps(state: State<'_, AppState>) -> CommandResult<Vec<GitS
 }
 
 /// Projects and the preview use the GitHub CLI login: a token saved for one repository cannot list an owner's projects.
-async fn cli_token() -> Result<String> {
-    match gh_cli::token().await {
+async fn cli_token(state: &AppState) -> Result<String> {
+    match gh_cli::token_for_app(&state.db).await? {
         gh_cli::CliToken::Token(token) => Ok(token),
         _ => bail!("Sign in to the GitHub CLI with `gh auth login` first."),
     }
 }
 
 async fn authed(state: &AppState) -> Result<details::Authed<'_>> {
-    Ok(details::Authed { github: &state.github, token: cli_token().await? })
+    Ok(details::Authed { github: &state.github, token: cli_token(state).await? })
 }
 
 #[tauri::command]
-async fn item_details(state: State<'_, AppState>, url: String) -> CommandResult<details::ItemDetails> {
-    async { details::item(&authed(&state).await?, &url).await }.await.map_err(command_error)
+async fn item_details(state: State<'_, AppState>, url: String, synced_updated_at: Option<String>) -> CommandResult<details::ItemDetails> {
+    async { details::item(&authed(&state).await?, &url, synced_updated_at.as_deref()).await }.await.map_err(command_error)
 }
 
 /// The patches of a pull request's changed files, for the diff view of the Code tab.
@@ -479,7 +578,7 @@ async fn item_details(state: State<'_, AppState>, url: String) -> CommandResult<
 async fn pull_files(state: State<'_, AppState>, url: String) -> CommandResult<Vec<github::PullFile>> {
     async {
         let (slug, number) = details::parse_item_url(&url)?;
-        state.github.pull_files(&slug, number, &cli_token().await?).await
+        state.github.pull_files(&slug, number, &cli_token(&state).await?).await
     }
     .await
     .map_err(command_error)
@@ -535,11 +634,19 @@ async fn set_open(state: State<'_, AppState>, id: String, kind: String, open: bo
     async { details::set_open(&authed(&state).await?, &id, &kind, open).await }.await.map_err(command_error)
 }
 
+#[tauri::command]
+async fn set_issue_status(
+    state: State<'_, AppState>, id: String, status_id: String, repo: String, duplicate: Option<String>,
+) -> CommandResult<details::IssueStatusUpdate> {
+    async { details::set_issue_status(&authed(&state).await?, &id, &status_id, &repo, duplicate.as_deref()).await }
+        .await.map_err(command_error)
+}
+
 /// Open projects of your account and of the owners of the repositories in GitDeck.
 #[tauri::command]
 async fn github_projects(state: State<'_, AppState>, search: String) -> CommandResult<Vec<projects::ProjectRef>> {
     async {
-        let token = cli_token().await?;
+        let token = cli_token(&state).await?;
         let mut owners = vec![state.github.login(&token).await?.to_ascii_lowercase()];
         for repo in db::repositories(&state.db).await? {
             let owner = repo.slug.split('/').next().unwrap_or_default().to_owned();
@@ -640,6 +747,7 @@ async fn launch_action(
     action_id: String,
     expected_revision: Option<String>,
     request_id: Option<String>,
+    new_thread: Option<bool>,
 ) -> CommandResult<IntegrationRun> {
     async {
         let _guard = state.launch.lock().await;
@@ -657,17 +765,22 @@ async fn launch_action(
             if expected_revision.as_deref() != Some(revision) {
                 bail!("This item changed since you opened it. Review the updated revision and try again.");
             }
-            if let Some(run) = db::find_run(&state.db, item_id, &integration_id, &action_id, revision).await? {
+            let revision = if new_thread.unwrap_or(false) {
+                format!("{revision}/{}", uuid::Uuid::new_v4())
+            } else {
+                revision.to_owned()
+            };
+            if let Some(run) = db::find_run(&state.db, item_id, &integration_id, &action_id, &revision).await? {
                 return Ok(run);
             }
-            match db::request_for_action(&state.db, item_id, &integration_id, &action_id, revision).await? {
+            match db::request_for_action(&state.db, item_id, &integration_id, &action_id, &revision).await? {
                 Some(request) => request,
                 None => {
                     if let Some(reason) = &action.disabled_reason {
                         bail!("{reason}");
                     }
                     let prepared = integration.prepare(&context).await?;
-                    db::reserve_request(&state.db, item_id, &action, revision, prepared).await?
+                    db::reserve_request(&state.db, item_id, &action, &revision, prepared).await?
                 }
             }
         };
@@ -685,7 +798,12 @@ fn install_t3_workflow(state: State<'_, AppState>) -> CommandResult<()> {
 }
 
 #[tauri::command]
-async fn open_run(app: AppHandle, state: State<'_, AppState>, run_id: i64) -> CommandResult<()> {
+async fn open_run(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    run_id: i64,
+    wait_for_thread: Option<bool>,
+) -> CommandResult<()> {
     async {
         let run = db::run(&state.db, run_id).await?;
         let integration = state
@@ -693,7 +811,7 @@ async fn open_run(app: AppHandle, state: State<'_, AppState>, run_id: i64) -> Co
             .iter()
             .find(|item| item.id() == run.integration_id)
             .context("This integration is unavailable")?;
-        integration.open(&app, &state.db, &run).await
+        integration.open(&app, &state.db, &run, wait_for_thread.unwrap_or(false)).await
     }
     .await
     .map_err(command_error)
@@ -737,6 +855,14 @@ fn open_link(app: AppHandle, url: String) -> CommandResult<()> {
     app.opener()
         .open_url(url, None::<&str>)
         .map_err(|error| error.to_string())
+}
+
+#[tauri::command]
+fn open_t3_item(app: AppHandle, url: String) -> CommandResult<()> {
+    let link = integrations::new_thread_link(&url).map_err(command_error)?;
+    app.opener()
+        .open_url(link, None::<&str>)
+        .map_err(|error| format!("Could not open T3 Code. Make sure the desktop app is installed. {error}"))
 }
 
 /// The macOS menu bar: the default menu plus GitDeck's commands. An item's id is the id of
@@ -806,6 +932,8 @@ fn main() {
                 t3,
                 sync: Mutex::new(()),
                 launch: Mutex::new(()),
+                github_account: Mutex::new(()),
+                github_sign_in: Mutex::new(None),
             });
             notifications::start(app.handle());
             Ok(())
@@ -817,6 +945,11 @@ fn main() {
             add_repository_folder,
             github_cli_status,
             github_cli_repositories,
+            github_cli_accounts,
+            github_cli_sign_in,
+            cancel_github_cli_sign_in,
+            remove_github_cli_account,
+            select_github_cli_account,
             git_status,
             git_file_diff,
             git_status_stamps,
@@ -837,6 +970,7 @@ fn main() {
             merge_pull,
             review_pull,
             set_open,
+            set_issue_status,
             pin_item,
             archive_item,
             snooze_item,
@@ -846,6 +980,7 @@ fn main() {
             install_t3_workflow,
             open_run,
             open_link,
+            open_t3_item,
             integration_settings,
             save_t3_link,
             read_run,

@@ -1,9 +1,9 @@
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
-import type { ItemDetails, PullDetails } from '@/api'
+import type { ItemDetails, PlanningStatus, PullDetails } from '@/api'
 import type { Command } from '@/features/workspace/command-palette'
-import { emptyDashboard, fakeIssue, fakeLabels, fakePeople, fakePull, subjectOf } from '@/test/fixtures'
+import { fakeIssue, fakeLabels, fakePeople, fakePull, subjectOf } from '@/test/fixtures'
 import { checksSummary, Inspector } from './inspector'
 
 // Every GitHub call is a fake: no test reaches the network or a real issue or pull request.
@@ -20,6 +20,7 @@ const api = vi.hoisted(() => ({
   mergePull: vi.fn(),
   reviewPull: vi.fn(),
   setOpen: vi.fn(),
+  setIssueStatus: vi.fn(),
 }))
 vi.mock('@/api', () => ({ desktop: true, api }))
 
@@ -33,7 +34,7 @@ beforeEach(() => {
 
 function show(details: ItemDetails = fakePull) {
   const props = { onOpenLink: vi.fn(), onNotice: vi.fn(), onClose: vi.fn(), onToggleExpand: vi.fn(), onChanged: vi.fn(), onCommands: vi.fn() }
-  render(<Inspector subject={subjectOf(details)} data={emptyDashboard} pending={false} snoozeOpen={false} onSnoozeOpenChange={() => {}}
+  render(<Inspector subject={subjectOf(details)} pending={false} snoozeOpen={false} onSnoozeOpenChange={() => {}}
     onTriage={() => {}} onLaunch={() => {}} {...props} />)
   return { user: userEvent.setup(), ...props }
 }
@@ -46,6 +47,8 @@ describe('pull request preview', () => {
     await loaded()
     expect(screen.getByRole('heading', { name: 'Add the widget picker' })).toBeInTheDocument()
     expect(screen.getByLabelText('Merging feature/picker into main')).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'Check out' })).not.toBeInTheDocument()
+    expect(screen.queryByText(/gh pr checkout/)).not.toBeInTheDocument()
     expect(screen.getByRole('button', { name: /3 files/ })).toHaveTextContent('+120-8')
     expect(screen.getByRole('button', { name: /2 of 4 passing/ })).toBeInTheDocument()
     expect(screen.getByRole('img', { name: 'cy: approved' })).toBeInTheDocument()
@@ -70,29 +73,73 @@ describe('pull request preview', () => {
     expect(screen.getByRole('tab', { name: 'Timeline' })).toHaveAttribute('aria-selected', 'true')
   })
 
-  it('collapses the description', async () => {
+  it('shows Description, Checks and Comments in order and collapses each independently', async () => {
     const { user } = show()
     await loaded()
-    expect(screen.getByText('A picker for widgets.')).toBeInTheDocument()
-    await user.click(screen.getByRole('button', { name: /Description/ }))
+    const description = screen.getByRole('button', { name: 'Description' })
+    const checks = screen.getByRole('button', { name: 'Checks' })
+    const comments = screen.getByRole('button', { name: 'Comments (2)' })
+    const sections = within(screen.getByRole('tabpanel')).getAllByRole('heading', { level: 2 })
+    expect(sections.filter(heading => heading.querySelector('button')).map(heading => heading.textContent))
+      .toEqual(['Description', 'Checks', 'Comments (2)'])
+
+    for (const [toggle, content] of [[description, 'A picker for widgets.'], [checks, 'Skipped'], [comments, 'Nice work']] as const) {
+      expect(toggle).toHaveAttribute('aria-expanded', 'true')
+      await user.click(toggle)
+      expect(toggle).toHaveAttribute('aria-expanded', 'false')
+      expect(screen.queryByText(content)).not.toBeInTheDocument()
+    }
+
+    await user.click(screen.getByRole('tab', { name: 'Timeline' }))
+    await user.click(screen.getByRole('tab', { name: 'Summary' }))
+    await user.click(screen.getByRole('button', { name: 'Comments (2)' }))
+    expect(screen.getByText('Nice work').tagName).toBe('STRONG')
+    expect(screen.queryByText('Skipped')).not.toBeInTheDocument()
     expect(screen.queryByText('A picker for widgets.')).not.toBeInTheDocument()
+    const [review, comment] = within(screen.getByRole('list', { name: 'Comments and reviews' })).getAllByRole('listitem')
+    expect(review).toHaveTextContent(/cy.*approved/)
+    expect(comment).toHaveTextContent(/bob.*Nice work/)
   })
 
   it('lists checks with links', async () => {
     const { user, onOpenLink } = show()
     await loaded()
-    await user.click(screen.getByRole('button', { name: /2 of 4 passing/ }))
-    await user.click(screen.getByRole('button', { name: /^lint/ }))
+    const checks = within(screen.getByRole('list', { name: 'Checks' }))
+    expect(checks.getAllByRole('listitem').map(item => item.textContent)).toEqual(['testPassed', 'lintFailed', 'deploySkipped', 'e2ePending'])
+    await user.click(checks.getByRole('button', { name: /lint Failed/ }))
     expect(onOpenLink).toHaveBeenCalledWith('https://github.com/acme/widgets/runs/2')
+
+    await user.click(screen.getByRole('button', { name: /2 of 4 passing/ }))
+    await user.click(within(screen.getByRole('dialog', { name: 'Checks' })).getByRole('button', { name: /test Passed/ }))
+    expect(onOpenLink).toHaveBeenCalledWith('https://github.com/acme/widgets/runs/1')
   })
 
-  it('marks a draft ready for review, then reloads', async () => {
-    const { user, onNotice } = show()
+  it('shows empty states when a pull request has no checks or discussion', async () => {
+    showLoaded(pullIn('open', { checks: [], discussion: { events: [], hasOlder: false } }))
+    await loaded()
+    expect(screen.getByText('No checks reported.')).toBeVisible()
+    expect(screen.getByRole('button', { name: 'Comments (0)' })).toBeVisible()
+    expect(screen.getByText('No comments yet.')).toBeVisible()
+  })
+
+  it('links to GitHub when older comments remain', async () => {
+    const { user, onOpenLink } = showLoaded(pullIn('open', { discussion: { ...fakePull.pull!.discussion, hasOlder: true } }))
+    await loaded()
+    expect(screen.getByRole('button', { name: 'Comments (2+)' })).toBeVisible()
+    await user.click(screen.getByRole('button', { name: 'View older comments on GitHub' }))
+    expect(onOpenLink).toHaveBeenCalledWith(fakePull.url)
+  })
+
+  it('shows Merge and syncs the repository even when the first reload still returns a draft', async () => {
+    const { user, onNotice, onChanged } = show()
     await loaded()
     await user.click(screen.getByRole('button', { name: /Ready for review/ }))
     expect(api.markReady).toHaveBeenCalledWith('PR_fake42')
     await waitFor(() => expect(api.itemDetails).toHaveBeenCalledTimes(2))
+    expect(await screen.findByRole('button', { name: 'Merge' })).toBeEnabled()
+    expect(screen.queryByRole('button', { name: /Ready for review/ })).toBeNull()
     expect(onNotice).toHaveBeenCalledWith('Marked ready for review.')
+    expect(onChanged).toHaveBeenCalledOnce()
   })
 
   it('adds and removes labels', async () => {
@@ -134,6 +181,24 @@ describe('pull request preview', () => {
     expect(screen.getByRole('tab', { name: 'Timeline' })).toHaveAttribute('aria-selected', 'true')
   })
 
+  it('excludes the Herdsman PR author from reviewer searches regardless of login casing', async () => {
+    const herdsmanPull = {
+      ...fakePull,
+      repo: 'tiendvd01/Herdsman',
+      url: 'https://github.com/tiendvd01/Herdsman/pull/6',
+      number: 6,
+      summary: { ...fakePull.summary, author: 'tiendvd01' },
+    }
+    api.itemDetails.mockResolvedValue(herdsmanPull)
+    api.repoPeople.mockResolvedValue([{ id: 'U_tiendvd01', login: 'TienDVD01' }])
+    const { user } = show(herdsmanPull)
+    await loaded()
+    await user.click(screen.getByRole('button', { name: 'Request a review' }))
+    expect(await screen.findByText('No eligible reviewers found')).toBeVisible()
+    expect(screen.queryByRole('menuitemcheckbox', { name: 'TienDVD01' })).toBeNull()
+    expect(api.requestReviewer).not.toHaveBeenCalled()
+  })
+
   it('shows a load error with a retry', async () => {
     api.itemDetails.mockRejectedValueOnce(new Error('Could not resolve to a Repository'))
     const { user } = show()
@@ -148,14 +213,68 @@ describe('issue preview', () => {
     const { user } = show(fakeIssue)
     await loaded()
     expect(screen.queryByRole('tab', { name: 'Code' })).not.toBeInTheDocument()
-    expect(screen.queryByRole('button', { name: /Check out/ })).not.toBeInTheDocument()
     expect(screen.queryByRole('button', { name: /Ready for review/ })).not.toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'Checks' })).not.toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: /^Comments \(/ })).not.toBeInTheDocument()
 
     await user.click(screen.getByRole('button', { name: 'Assign people' }))
     await user.click(await screen.findByRole('menuitemcheckbox', { name: 'ann' }))
     expect(api.setAssignee).toHaveBeenCalledWith('I_fake7', 'U_ann', false)
     await user.click(screen.getByRole('menuitemcheckbox', { name: 'dee' }))
     expect(api.setAssignee).toHaveBeenCalledWith('I_fake7', 'U_dee', true)
+  })
+})
+
+describe('Herdsman issue status', () => {
+  const backlog: PlanningStatus = { id: 'IS_backlog', name: 'Backlog', category: { key: 'backlog', state: 'OPEN' } }
+  const done: PlanningStatus = { id: 'IS_done', name: 'Done', category: { key: 'completed', state: 'CLOSED' } }
+  const duplicate: PlanningStatus = { id: 'IS_duplicate', name: 'Duplicate', category: { key: 'duplicate', state: 'CLOSED' } }
+  const issuePlanning = { status: backlog, options: [backlog, done, duplicate], canSetStatus: true }
+  const issue = { ...fakeIssue, number: 2, repo: 'tiendvd01/Herdsman', url: 'https://github.com/tiendvd01/herdsman/issues/2', issuePlanning }
+
+  it('shows the current status and applies a closing status even if the reload is stale', async () => {
+    api.setIssueStatus.mockResolvedValueOnce({ state: 'closed', status: done, updatedAt: '2026-01-03T00:00:00Z' })
+    const { user, onChanged } = showLoaded(issue)
+    await user.click(await screen.findByRole('button', { name: 'Issue status: Backlog' }))
+    expect(screen.getByRole('button', { name: 'Backlog' })).toHaveAttribute('aria-current', 'true')
+    await user.click(screen.getByRole('button', { name: 'Done' }))
+
+    expect(api.setIssueStatus).toHaveBeenCalledWith(issue.id, done.id, issue.repo)
+    expect(await screen.findByRole('button', { name: 'Issue status: Done' })).toBeEnabled()
+    expect(screen.getByRole('img', { name: 'Issue, closed' })).toBeInTheDocument()
+    expect(api.itemDetails).toHaveBeenCalledTimes(2)
+    expect(onChanged).toHaveBeenCalledOnce()
+  })
+
+  it('shows the status read-only when the viewer cannot set it', async () => {
+    showLoaded({ ...issue, issuePlanning: { ...issuePlanning, canSetStatus: false } })
+    await loaded()
+    expect(screen.getByText('Backlog')).toBeVisible()
+    expect(screen.queryByRole('button', { name: /Issue status/ })).not.toBeInTheDocument()
+  })
+
+  it('requires an original issue for Duplicate and keeps GitHub errors in the dialog', async () => {
+    api.setIssueStatus.mockRejectedValueOnce(new Error('GitHub could not find the original issue.'))
+      .mockResolvedValueOnce({ state: 'closed', status: duplicate, updatedAt: '2026-01-03T00:00:00Z' })
+    const { user, onChanged } = showLoaded(issue)
+    await user.click(await screen.findByRole('button', { name: 'Issue status: Backlog' }))
+    await user.click(screen.getByRole('button', { name: 'Duplicate' }))
+    const form = within(await screen.findByRole('dialog', { name: 'Mark issue as duplicate' }))
+    await user.click(form.getByRole('button', { name: 'Mark as duplicate' }))
+    expect(form.getByRole('alert')).toHaveTextContent('Enter the issue this duplicates.')
+    expect(api.setIssueStatus).not.toHaveBeenCalled()
+
+    const input = form.getByRole('textbox', { name: 'Original issue' })
+    await user.type(input, '#99')
+    await user.click(form.getByRole('button', { name: 'Mark as duplicate' }))
+    expect(await form.findByText('GitHub could not find the original issue.')).toBeVisible()
+    expect(onChanged).not.toHaveBeenCalled()
+
+    await user.clear(input)
+    await user.type(input, '#7')
+    await user.click(form.getByRole('button', { name: 'Mark as duplicate' }))
+    expect(api.setIssueStatus).toHaveBeenLastCalledWith(issue.id, duplicate.id, issue.repo, '#7')
+    expect(await screen.findByRole('button', { name: 'Issue status: Duplicate' })).toBeInTheDocument()
   })
 })
 
@@ -196,6 +315,8 @@ describe('merge', () => {
     expect(onNotice).toHaveBeenCalledWith('Pull request merged.')
     expect(onChanged).toHaveBeenCalledTimes(1)
     expect(api.itemDetails).toHaveBeenCalledTimes(2)
+    expect(screen.queryByRole('button', { name: 'Merge' })).toBeNull()
+    expect(screen.getByText('Merged')).toBeVisible()
   })
 
   it('keeps the dialog open with the error when GitHub refuses', async () => {
@@ -234,6 +355,13 @@ describe('merge', () => {
 })
 
 describe('review', () => {
+  it.each([false, true])('shows Approved in place of Review when viewerDidAuthor is %s', async (viewerDidAuthor) => {
+    showLoaded(pullIn('open', { approved: true, viewerDidAuthor }))
+    await loaded()
+    expect(screen.getByText('Approved')).toBeVisible()
+    expect(screen.queryByRole('button', { name: 'Review' })).not.toBeInTheDocument()
+  })
+
   it('is absent on your own pull request', async () => {
     const { onCommands } = showLoaded(pullIn('open', { viewerDidAuthor: true }))
     await loaded()
@@ -241,13 +369,16 @@ describe('review', () => {
     expect(onCommands).not.toHaveBeenCalledWith(expect.arrayContaining([expect.objectContaining({ id: 'approve-pull' })]))
   })
 
-  it('approves someone else\'s pull request', async () => {
+  it('shows Approved after approving someone else\'s pull request and reloading', async () => {
     const { user, onNotice } = showLoaded(pullIn('open'))
     await loaded()
+    api.itemDetails.mockResolvedValueOnce(pullIn('open', { approved: true }))
     await user.click(screen.getByRole('button', { name: 'Review' }))
     await user.click(screen.getByRole('button', { name: 'Approve' }))
     expect(api.reviewPull).toHaveBeenCalledWith('PR_fake42', 'APPROVE')
-    await waitFor(() => expect(onNotice).toHaveBeenCalledWith('Pull request approved.'))
+    expect(await screen.findByText('Approved')).toBeVisible()
+    expect(screen.queryByRole('button', { name: 'Review' })).not.toBeInTheDocument()
+    expect(onNotice).toHaveBeenCalledWith('Pull request approved.')
   })
 
   it('requests changes only with a body', async () => {
@@ -360,7 +491,7 @@ function scrollTo(top: number, { content = 2000, view = 500, rows = 120 } = {}) 
   const panel = screen.getByRole('tabpanel')
   Object.defineProperty(panel, 'scrollHeight', { configurable: true, value: content })
   Object.defineProperty(panel, 'clientHeight', { configurable: true, value: view })
-  Object.defineProperty(screen.getByRole('heading', { name: fakePull.title }).parentElement!, 'offsetHeight', { configurable: true, value: rows })
+  Object.defineProperty(screen.getByRole('heading', { name: fakePull.summary.title }).parentElement!, 'offsetHeight', { configurable: true, value: rows })
   panel.scrollTop = top
   fireEvent.scroll(panel)
 }
@@ -388,7 +519,7 @@ describe('header while scrolling', () => {
   })
 
   it('stays full while the snooze menu is open', async () => {
-    render(<Inspector subject={subjectOf(fakePull)} data={emptyDashboard} pending={false} snoozeOpen onSnoozeOpenChange={() => {}}
+    render(<Inspector subject={subjectOf(fakePull)} pending={false} snoozeOpen onSnoozeOpenChange={() => {}}
       onTriage={() => {}} onLaunch={() => {}} onOpenLink={() => {}} onNotice={() => {}} />)
     await loaded()
     scrollTo(200)

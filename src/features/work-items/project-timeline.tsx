@@ -1,6 +1,6 @@
 import { useEffect, useRef } from 'react'
 import { ChartGantt, CircleDashed } from 'lucide-react'
-import type { ProjectBoard, ProjectCard, ProjectColor } from '@/api'
+import type { ProjectBoard, ProjectCard, ProjectColor, ProjectOption } from '@/api'
 import { EmptyState } from '@/components/shared/empty-state'
 import { cn } from '@/lib/utils'
 import { WorkKindIcon } from './work-item-meta'
@@ -81,7 +81,7 @@ export function timelineGroups(cards: ProjectCard[], fields: TimelineFields, sel
 }
 
 const DAY = 24
-const ROW = 32
+const ROW = 42
 // Rows off screen skip style and layout, so resizing a pane costs the visible rows, not every item.
 const rowStyle = { height: ROW, contentVisibility: 'auto' } as const
 /** Width of the item column: the variable is set by its resizer in ProjectBoardView. */
@@ -91,34 +91,64 @@ const dateText = (day: number, year = false) =>
   new Date(day * DAY_MS).toLocaleDateString(undefined, { month: 'short', day: 'numeric', year: year ? 'numeric' : undefined, timeZone: 'UTC' })
 const spanText = (place: Placement) => place.from === place.to ? dateText(place.from, true) : `${dateText(place.from)} – ${dateText(place.to, true)}`
 
-function RowLabel({ card, selected, onPreview }: { card: ProjectCard; selected: boolean; onPreview: (card: ProjectCard) => void }) {
-  const draft = card.kind === 'draft_issue'
+function RowLabel({ card, status, selected, onPreview }: {
+  card: ProjectCard
+  status: ProjectOption | undefined
+  selected: boolean
+  onPreview: (card: ProjectCard) => void
+}) {
+  const { kind, state } = card
+  const draft = kind === 'draft_issue'
+  const statusName = status?.name ?? 'No status'
+  const statusColor = optionColors[status?.color ?? 'GRAY'] ?? optionColors.GRAY
+  const assignees = card.assignees.map(login => `@${login}`).join(', ') || 'Unassigned'
   return <button type="button" disabled={draft || !card.url} aria-current={selected || undefined} onClick={() => onPreview(card)}
-    title={draft ? 'Draft issue: only in the project' : card.title}
+    title={`${card.title}\n${draft ? 'Draft issue: only in the project\n' : ''}Status: ${statusName}\nAssignees: ${assignees}`}
     style={{ width: LABEL }}
-    className="group sticky left-0 z-10 flex h-full shrink-0 items-center gap-1.5 border-r bg-background px-3 text-left outline-none hover:bg-accent focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring disabled:hover:bg-background aria-[current=true]:bg-selection">
-    {draft ? <CircleDashed size={14} className="shrink-0 text-muted-foreground" role="img" aria-label="Draft issue" />
-      : <WorkKindIcon item={{ kind: card.kind as 'issue' | 'pull_request', state: card.state }} size={14} />}
-    <span className="shrink-0 font-mono text-[11px] text-muted-foreground group-aria-[current=true]:text-foreground">{draft ? 'Draft' : `#${card.number}`}</span>
-    <span className="min-w-0 flex-1 truncate text-[12.5px]">{card.title}</span>
+    className="group sticky left-0 z-10 flex h-full shrink-0 flex-col justify-center gap-px border-r bg-background px-3 text-left outline-none hover:bg-accent focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring disabled:hover:bg-background aria-[current=true]:bg-selection">
+    <span className="flex min-w-0 items-center gap-1.5 leading-4">
+      {draft ? <CircleDashed size={14} className="shrink-0 text-muted-foreground" role="img" aria-label="Draft issue" />
+        : <WorkKindIcon item={{ kind, state }} size={14} />}
+      <span className="shrink-0 font-mono text-[11px] text-muted-foreground group-aria-[current=true]:text-foreground">{draft ? 'Draft' : `#${card.number}`}</span>
+      <span className="min-w-0 truncate text-[12.5px]">{card.title}</span>
+    </span>
+    <span className="flex min-w-0 items-center gap-1.5 text-[11px] leading-[14px] text-muted-foreground">
+      <span className="size-1.5 shrink-0 rounded-full" style={{ backgroundColor: statusColor }} aria-hidden="true" />
+      <span className="max-w-[55%] shrink-0 truncate">{statusName}</span>
+      <span className="min-w-0 truncate border-l border-border-subtle pl-1.5">{assignees}</span>
+    </span>
   </button>
 }
 
 function Mark({ row, color, origin, selected, onPreview }: { row: TimelineRow; color: string; origin: number; selected: boolean; onPreview: (card: ProjectCard) => void }) {
   const { card, place } = row
   const draft = card.kind === 'draft_issue'
+  const marker = place.kind === 'marker'
   const left = (place.from - origin) * DAY
-  const label = `${card.title}, ${place.kind === 'iteration' ? 'from its iteration, ' : ''}${spanText(place)}`
+  const width = (place.to - place.from + 1) * DAY - 2
+  const number = card.number === null ? null : `#${card.number}`
+  const label = `${number ? `${number} ` : ''}${card.title}, ${place.kind === 'iteration' ? 'from its iteration, ' : ''}${spanText(place)}`
+  const horizontalInset = 14 // Both borders and the horizontal padding.
+  const showTitle = !marker && (number === null || width >= horizontalInset + (number.length + 4) * 7)
   const common = {
     type: 'button' as const, disabled: draft || !card.url, 'aria-label': label, title: label, tabIndex: -1,
     'aria-current': selected || undefined, onClick: () => onPreview(card),
   }
-  if (place.kind === 'marker') return <button {...common} style={{ left: left + DAY / 2 - 7, backgroundColor: color }}
-    className="absolute top-[9px] size-3.5 rotate-45 rounded-[3px] outline-none hover:brightness-110 disabled:cursor-default aria-[current=true]:ring-2 aria-[current=true]:ring-primary aria-[current=true]:ring-offset-1 aria-[current=true]:ring-offset-background" />
-  return <button {...common} style={{ left: left + 1, width: (place.to - place.from + 1) * DAY - 2, borderColor: color, backgroundColor: `color-mix(in srgb, ${color} ${place.kind === 'iteration' ? 8 : 20}%, transparent)` }}
-    className={cn('absolute top-[5px] flex h-[22px] items-center overflow-hidden rounded-[5px] border px-1.5 text-left text-[11.5px] outline-none hover:brightness-110 disabled:cursor-default aria-[current=true]:ring-2 aria-[current=true]:ring-primary',
+  if (marker && !number) return <button {...common} style={{ left: left + DAY / 2 - 7, backgroundColor: color }}
+    className="absolute top-1/2 size-3.5 -translate-y-1/2 rotate-45 rounded-[3px] outline-none hover:brightness-110 disabled:cursor-default aria-[current=true]:ring-2 aria-[current=true]:ring-primary aria-[current=true]:ring-offset-1 aria-[current=true]:ring-offset-background" />
+
+  return <button {...common} style={{
+    left: marker ? left + DAY / 2 : left + 1,
+    width: marker ? undefined : width,
+    minWidth: number ? `calc(${number.length}ch + ${horizontalInset}px)` : undefined,
+    borderColor: color,
+    backgroundColor: `color-mix(in srgb, ${color} ${place.kind === 'iteration' ? 8 : 20}%, transparent)`,
+  }}
+    className={cn('absolute top-1/2 flex h-[22px] -translate-y-1/2 items-center gap-1 overflow-hidden rounded-[5px] border px-1.5 text-left font-mono text-[11px] outline-none hover:brightness-110 disabled:cursor-default aria-[current=true]:ring-2 aria-[current=true]:ring-primary',
+      marker && '-translate-x-1/2 rounded-full', !showTitle && 'justify-center',
       place.kind === 'iteration' && 'border-dashed text-muted-foreground')}>
-    <span className="truncate">{card.title}</span>
+    {number && <span className="shrink-0 whitespace-nowrap font-medium text-foreground">{number}</span>}
+    {showTitle && <span className="min-w-0 truncate font-sans text-[11.5px]">{card.title}</span>}
   </button>
 }
 
@@ -170,6 +200,7 @@ export function ProjectTimeline({ board, cards, fields, selectedUrl, onPreview, 
 
   const today = todayOf(now)
   const { groups, unscheduled } = timelineGroups(cards, fields, board.fields.selects)
+  const statuses = new Map(board.columns.map(status => [status.id, status]))
   const placed = groups.flatMap(group => group.rows.map(row => row.place))
   let origin = Math.min(today, ...placed.map(place => place.from)) - 7
   origin -= (origin + 3) % 7 // start on a Monday
@@ -194,7 +225,7 @@ export function ProjectTimeline({ board, cards, fields, selectedUrl, onPreview, 
         return <section key={group.id || group.name} aria-label={group.name}>
           <GroupHeader name={group.name} color={color} count={group.rows.length} />
           {group.rows.map(row => <div key={row.card.id} className="flex border-b border-border-subtle" style={rowStyle}>
-            <RowLabel card={row.card} selected={selected(row.card)} onPreview={onPreview} />
+            <RowLabel card={row.card} status={statuses.get(row.card.column ?? '')} selected={selected(row.card)} onPreview={onPreview} />
             <div className="relative shrink-0" style={{ width }}>
               <Mark row={row} color={color} origin={origin} selected={selected(row.card)} onPreview={onPreview} />
             </div>
@@ -204,7 +235,7 @@ export function ProjectTimeline({ board, cards, fields, selectedUrl, onPreview, 
       {unscheduled.length > 0 && <section aria-label="Not scheduled">
         <GroupHeader name="Not scheduled" color={optionColors.GRAY} count={unscheduled.length} />
         {unscheduled.map(card => <div key={card.id} className="flex border-b border-border-subtle" style={rowStyle}>
-          <RowLabel card={card} selected={selected(card)} onPreview={onPreview} />
+          <RowLabel card={card} status={statuses.get(card.column ?? '')} selected={selected(card)} onPreview={onPreview} />
         </div>)}
       </section>}
     </div>

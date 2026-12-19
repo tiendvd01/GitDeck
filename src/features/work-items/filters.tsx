@@ -1,32 +1,36 @@
-import type { ComponentProps } from 'react'
-import { BookmarkPlus, SlidersHorizontal } from 'lucide-react'
+import { BookmarkPlus } from 'lucide-react'
 import { FormDialog, type FormDialogState } from '@/components/shared/form-dialog'
 import { FormField } from '@/components/shared/form-field'
-import { Badge } from '@/components/ui/badge'
-import { Button, IconButton } from '@/components/ui/button'
+import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { NativeSelect } from '@/components/ui/native-select'
-import { MenuItem, Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover'
 import { ToggleGroup, ToggleGroupItem } from '@/components/ui/toggle-group'
 import { defaultFilters, type StatusScope, type WorkFilters } from './triage'
 
 const statusLabels: Record<StatusScope, string> = { open: 'Open', closed: 'Closed', all: 'All' }
 
-function FilterField({ label, placeholder, children, ...props }: ComponentProps<typeof NativeSelect> & { label: string; placeholder: string }) {
-  return <FormField label={label}>
-    <NativeSelect {...props}>
+function FilterField({ label, placeholder, value, options, onChange }: {
+  label: string
+  placeholder: string
+  value: string
+  options: string[]
+  onChange: (value: string) => void
+}) {
+  return <label className="flex min-w-0 items-center gap-2 text-xs font-medium text-muted-foreground">
+    <span>{label}</span>
+    <NativeSelect className="w-24 max-w-full truncate font-normal" value={value} onChange={event => onChange(event.target.value)}>
       <option value="">{placeholder}</option>
-      {children}
+      {value && !options.includes(value) && <option value={value}>{value}</option>}
+      {options.map(option => <option key={option} value={option}>{option}</option>)}
     </NativeSelect>
-  </FormField>
+  </label>
 }
 
 export function activeFilterCount(filters: WorkFilters) {
   return Number(filters.status !== defaultFilters.status) + Number(!!filters.label) + Number(!!filters.assignee)
 }
 
-/** Status, label and assignee filters behind the toolbar's filter button. */
-export function FilterMenu({ filters, onChange, labels, assignees, statusApplies, onSaveView }: {
+export function FilterBar({ filters, onChange, labels, assignees, statusApplies, onSaveView }: {
   filters: WorkFilters
   onChange: (filters: WorkFilters) => void
   labels: string[]
@@ -35,34 +39,21 @@ export function FilterMenu({ filters, onChange, labels, assignees, statusApplies
   /** Saves what the list shows as a named view; without it there is nothing to save. */
   onSaveView?: () => void
 }) {
-  const count = activeFilterCount(filters)
-  return <Popover>
-    <PopoverTrigger asChild>
-      <IconButton label="Filter options" title={count ? `${count} filters on` : 'Filter options'} className={count ? 'relative text-primary hover:text-primary' : 'relative'}>
-        <SlidersHorizontal size={15} />
-        {count > 0 && <Badge variant="count" className="absolute -top-0.5 -right-0.5 h-3.5 min-w-3.5 px-1 text-[9px]">{count}</Badge>}
-      </IconButton>
-    </PopoverTrigger>
-    <PopoverContent align="end" aria-label="Filter options" className="grid gap-3">
-      <FormField label="Status">
-        <ToggleGroup type="single" aria-label="Status" value={filters.status} disabled={!statusApplies}
-          onValueChange={value => { if (value) onChange({ ...filters, status: value as StatusScope }) }}>
-          {(Object.keys(statusLabels) as StatusScope[]).map(value => <ToggleGroupItem key={value} value={value}>{statusLabels[value]}</ToggleGroupItem>)}
-        </ToggleGroup>
-      </FormField>
-      {!statusApplies && <p className="-mt-1.5 text-[11px] text-muted-foreground">Snoozed and Archived show every status.</p>}
-      <FilterField label="Label" placeholder="All labels" value={filters.label} onChange={event => onChange({ ...filters, label: event.target.value })}>
-        {labels.map(label => <option key={label} value={label}>{label}</option>)}
-      </FilterField>
-      <FilterField label="Assignee" placeholder="Anyone" value={filters.assignee} onChange={event => onChange({ ...filters, assignee: event.target.value })}>
-        {assignees.map(name => <option key={name} value={name}>{name}</option>)}
-      </FilterField>
-      {count > 0 && <Button variant="link" size="inline" className="justify-self-start text-xs" onClick={() => onChange(defaultFilters)}>Reset filters</Button>}
-      <div className="-mx-1.5 -mb-1.5 border-t border-border-subtle pt-1.5">
-        <MenuItem disabled={!onSaveView} onClick={onSaveView}><BookmarkPlus />Save as view…</MenuItem>
-      </div>
-    </PopoverContent>
-  </Popover>
+  return <div role="group" aria-label="Filters" data-slot="work-filter-bar"
+    className="flex shrink-0 flex-wrap items-center gap-x-2.5 gap-y-2 border-b bg-muted px-4 py-2">
+    {statusApplies ? <ToggleGroup type="single" aria-label="Status" value={filters.status}
+      onValueChange={value => { if (value) onChange({ ...filters, status: value as StatusScope }) }}>
+      {(Object.keys(statusLabels) as StatusScope[]).map(value => <ToggleGroupItem key={value} value={value}>{statusLabels[value]}</ToggleGroupItem>)}
+    </ToggleGroup> : <span className="text-xs text-muted-foreground">All statuses</span>}
+    <FilterField label="Label" placeholder="All labels" value={filters.label} options={labels} onChange={label => onChange({ ...filters, label })} />
+    <FilterField label="Assignee" placeholder="Anyone" value={filters.assignee} options={assignees} onChange={assignee => onChange({ ...filters, assignee })} />
+    <div className="ml-auto flex items-center gap-1">
+      {activeFilterCount(filters) > 0 && <Button variant="ghost" aria-label="Reset filter options" onClick={() => onChange(defaultFilters)}>Reset</Button>}
+      <Button variant="ghost" disabled={!onSaveView} onClick={onSaveView}>
+        <BookmarkPlus size={14} aria-hidden="true" /> Save as view…
+      </Button>
+    </div>
+  </div>
 }
 
 /** Asks for the name of a saved view: a new one, or the one named `rename`. */

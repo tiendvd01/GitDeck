@@ -1,6 +1,6 @@
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import type { Dashboard, ItemTriage, Repository, WorkItem } from '@/api'
+import type { Dashboard, ItemDetails, ItemTriage, Repository, WorkItem } from '@/api'
 import { fakeBoard, fakeIssue, fakePull } from '@/test/fixtures'
 import { App } from './App'
 
@@ -10,6 +10,7 @@ const api = vi.hoisted(() => ({
   removeRepository: vi.fn(),
   sync: vi.fn(),
   githubCli: vi.fn(),
+  githubCliAccounts: vi.fn(),
   githubCliRepositories: vi.fn(),
   t3LinkPrefix: vi.fn(),
   gitStatus: vi.fn(),
@@ -20,7 +21,7 @@ const api = vi.hoisted(() => ({
   archive: vi.fn(),
   snooze: vi.fn(),
   markSeen: vi.fn(),
-  actions: vi.fn(),
+  openT3Item: vi.fn(),
   itemDetails: vi.fn(),
   pullFiles: vi.fn(async () => []),
   repoLabels: vi.fn(),
@@ -92,16 +93,16 @@ beforeEach(() => {
   api.dashboard.mockResolvedValue(fakeDashboard)
   api.sync.mockResolvedValue(fakeDashboard)
   api.githubCli.mockResolvedValue({ installed: true, login: 'ann', error: null })
+  api.githubCliAccounts.mockResolvedValue(['ann'])
   api.githubCliRepositories.mockResolvedValue([])
   api.t3LinkPrefix.mockResolvedValue(null)
   api.gitStatusStamps.mockResolvedValue([])
-  api.actions.mockResolvedValue([])
   api.repoLabels.mockResolvedValue([])
   api.repoPeople.mockResolvedValue([])
   api.projects.mockResolvedValue([])
   api.projectBoard.mockResolvedValue(fakeBoard)
   api.itemDetails.mockImplementation(async (url: string) => url === fakePull.url ? fakePull
-    : url === fakeIssue.url ? fakeIssue : { ...fakeIssue, number: 8, title: 'Picker loses focus', url })
+    : url === fakeIssue.url ? fakeIssue : { ...fakeIssue, number: 8, summary: { ...fakeIssue.summary, title: 'Picker loses focus' }, url })
   api.markSeen.mockImplementation(async (itemId: number, value: boolean) => value ? seen(itemId) : { ...seen(itemId), seenAt: null })
   api.archive.mockImplementation(async (itemId: number) => ({ ...seen(itemId), archivedAt: '2026-01-03T00:00:00Z' }))
   api.onMenu.mockImplementation((handler: (id: string) => void) => { chooseMenu = handler; return () => {} })
@@ -110,6 +111,22 @@ beforeEach(() => {
 afterEach(() => vi.useRealTimers())
 
 describe('App with fake data', () => {
+  it.each([
+    ['Widgets flicker', fakeIssue.url],
+    ['Add the widget picker', fakePull.url],
+  ] as const)('opens a new T3 composer for %s', async (title, url) => {
+    api.openT3Item.mockResolvedValue(undefined)
+    await renderApp()
+    const preview = await openItem(title)
+    const button = within(preview).getByRole('button', { name: 'Open in T3' })
+    expect(button).toBeEnabled()
+    fireEvent.click(button)
+    await waitFor(() => expect(api.openT3Item).toHaveBeenNthCalledWith(1, url))
+    await waitFor(() => expect(button).toBeEnabled())
+    fireEvent.click(button)
+    await waitFor(() => expect(api.openT3Item).toHaveBeenNthCalledWith(2, url))
+  })
+
   it('lists the fake items with the panel closed', async () => {
     await renderApp()
     expect(screen.getByText('Add the widget picker')).toBeInTheDocument()
@@ -117,6 +134,50 @@ describe('App with fake data', () => {
     expect(panel()).toBeNull()
     expect(screen.queryByText('No item selected')).toBeNull()
   })
+})
+
+it('runs the toolbar sync after a background sync already in progress', async () => {
+  const herdsmanDashboard = {
+    ...fakeDashboard,
+    repositories: [{ ...repo, slug: 'tiendvd01/herdsman' }],
+    items: [],
+  }
+  api.dashboard.mockResolvedValue(herdsmanDashboard)
+  api.sync.mockResolvedValue(herdsmanDashboard)
+  let finishBackground!: (dashboard: Dashboard) => void
+  api.sync.mockImplementationOnce(() => new Promise<Dashboard>(resolve => { finishBackground = resolve }))
+  render(<App />)
+  await waitFor(() => expect(api.sync).toHaveBeenCalledWith(null, true))
+
+  const button = screen.getByRole('button', { name: 'Sync now' })
+  expect(button).toBeEnabled()
+  fireEvent.click(button)
+  expect(button).toBeDisabled()
+  expect(api.sync).toHaveBeenCalledTimes(1)
+
+  await act(async () => finishBackground(herdsmanDashboard))
+  await waitFor(() => expect(api.sync).toHaveBeenNthCalledWith(2, null, false))
+  expect(await screen.findByText('Repositories synced.')).toBeVisible()
+})
+
+it('shares the loaded GitHub accounts between the sidebar and Settings until refreshed', async () => {
+  await renderApp()
+  const trigger = screen.getByRole('button', { name: 'Switch GitHub account, current account @ann' })
+  await waitFor(() => expect(trigger).toBeEnabled())
+  fireEvent.click(trigger)
+  expect(screen.getByRole('button', { name: '@ann' })).toBeVisible()
+  fireEvent.click(trigger)
+  fireEvent.click(trigger)
+  fireEvent.click(screen.getByRole('button', { name: 'Account settings' }))
+  expect(screen.getByRole('heading', { name: 'Account settings' })).toBeVisible()
+  expect(screen.getByRole('heading', { name: '1 GitHub account' })).toBeVisible()
+  expect(api.githubCliAccounts).toHaveBeenCalledOnce()
+
+  api.githubCliAccounts.mockResolvedValue(['ann', 'work'])
+  fireEvent.click(screen.getByRole('button', { name: 'Refresh' }))
+  expect(screen.getByRole('heading', { name: '1 GitHub account' })).toBeVisible()
+  expect(await screen.findByRole('heading', { name: '2 GitHub accounts' })).toBeVisible()
+  expect(api.githubCliAccounts).toHaveBeenCalledTimes(2)
 })
 
 describe('Repository removal', () => {
@@ -142,7 +203,10 @@ describe('Repository removal', () => {
     api.removeRepository.mockRejectedValueOnce('Could not remove the saved token.')
       .mockResolvedValueOnce({ ...fakeDashboard, repositories: [], items: [], triage: [] })
     await renderApp()
-    fireEvent.click(within(sidebar()!).getByRole('button', { name: 'Settings' }))
+    expect(within(sidebar()!).queryByRole('button', { name: 'Settings' })).not.toBeInTheDocument()
+    fireEvent.click(within(sidebar()!).getByRole('button', { name: /Switch GitHub account/ }))
+    fireEvent.click(within(screen.getByRole('dialog', { name: 'GitHub accounts' })).getByRole('button', { name: 'Settings' }))
+    expect(screen.getByRole('heading', { name: 'Appearance' })).toBeVisible()
     fireEvent.click(within(screen.getByRole('navigation', { name: 'Settings sections' })).getByRole('button', { name: 'Repositories' }))
     fireEvent.click(screen.getByRole('button', { name: 'Remove repository…' }))
     const dialog = await screen.findByRole('dialog', { name: 'Remove repository?' })
@@ -161,6 +225,39 @@ describe('Opening and closing the detail panel', () => {
     const open = await openItem('Add the widget picker')
     expect(row('Add the widget picker')).toHaveAttribute('aria-current', 'true')
     expect(await within(open).findByRole('heading', { name: 'Add the widget picker' })).toBeInTheDocument()
+  })
+
+  it('keeps the synced issue summary as details load and updates it after a new sync', async () => {
+    const synced = { ...fakeItems[0], body: 'Synced issue description.', labels: ['triage'], assignees: ['alice'] }
+    const data = { ...fakeDashboard, items: [synced, ...fakeItems.slice(1)] }
+    api.dashboard.mockResolvedValue(data)
+    api.sync.mockResolvedValue(data)
+    let finishDetails!: (details: ItemDetails) => void
+    api.itemDetails.mockImplementationOnce(() => new Promise<ItemDetails>(resolve => { finishDetails = resolve }))
+    await renderApp()
+    const preview = within(await openItem(synced.title))
+
+    expect(api.itemDetails).toHaveBeenCalledWith(synced.url, synced.updatedAt)
+    expect(preview.getByText('Synced issue description.')).toBeVisible()
+    expect(preview.getByText('triage')).toBeVisible()
+    expect(preview.getByText('alice')).toBeVisible()
+    expect(preview.queryByRole('button', { name: 'Edit labels' })).toBeNull()
+
+    await act(async () => finishDetails({ ...fakeIssue, summary: null, updatedAt: synced.updatedAt }))
+    expect(preview.getByText('Synced issue description.')).toBeVisible()
+    expect(preview.getByText('triage')).toBeVisible()
+    expect(preview.getByText('alice')).toBeVisible()
+    expect(preview.getByRole('button', { name: '2 comments' })).toBeEnabled()
+
+    const updated = { ...synced, updatedAt: '2026-01-04T00:00:00Z', body: 'Updated issue description.', labels: [], assignees: [] }
+    api.sync.mockResolvedValue({ ...data, items: [updated, ...fakeItems.slice(1)] })
+    api.itemDetails.mockResolvedValueOnce({ ...fakeIssue, summary: null, updatedAt: updated.updatedAt, comments: 3 })
+    mod('r')
+    expect(await preview.findByText('Updated issue description.')).toBeVisible()
+    expect(preview.queryByText('triage')).toBeNull()
+    expect(preview.queryByText('alice')).toBeNull()
+    expect(api.itemDetails).toHaveBeenLastCalledWith(updated.url, updated.updatedAt)
+    expect(await preview.findByRole('button', { name: '3 comments' })).toBeEnabled()
   })
 
   it('moves the selection with j without opening the panel or marking the item read', async () => {
@@ -239,13 +336,13 @@ describe('Opening and closing the detail panel', () => {
 })
 
 describe('Detail panel layout', () => {
-  it('sits beside the list in a wide window with its own resize edge, and leaves the DOM when closed', async () => {
+  it('overlays the list in a wide window and slides out when closed', async () => {
     await renderApp()
     expect(screen.queryByRole('separator', { name: 'Resize list' })).toBeNull()
     const open = await openItem('Widgets flicker')
+    expect(open).toHaveClass('absolute', 'right-0')
     const edge = within(open).getByRole('separator', { name: 'Resize detail panel' })
     expect(edge).toHaveAttribute('aria-valuenow', '440')
-    expect(document.querySelector('.bg-scrim\\/15')).toBeNull()
     press('Escape')
     // The panel slides out before it leaves the DOM.
     expect(panel()).toBeInTheDocument()
@@ -278,13 +375,22 @@ describe('Detail panel layout', () => {
     expect(within(sidebar).getByRole('button', { name: 'Board' })).toHaveAttribute('aria-current', 'page')
   })
 
-  it('opens over the list with a backdrop in a narrow window', async () => {
-    await renderApp({ wide: false })
+  it.each([{ wide: true }, { wide: false }])('dismisses the detail overlay on a backdrop click with wide=$wide', async options => {
+    await renderApp(options)
     const open = await openItem('Widgets flicker')
-    expect(within(open).getByRole('separator', { name: 'Resize detail panel' })).toBeInTheDocument()
+    fireEvent.click(within(open).getByRole('heading', { name: 'Widgets flicker' }))
+    expect(panel()).toBe(open)
     const backdrop = document.querySelector('.bg-scrim\\/15')!
     expect(backdrop).toBeInTheDocument()
     fireEvent.click(backdrop)
+    await waitFor(() => expect(panel()).toBeNull())
+    expect(row('Widgets flicker')).toHaveAttribute('aria-current', 'true')
+  })
+
+  it('dismisses the detail overlay when clicking the workspace search box', async () => {
+    await renderApp()
+    await openItem('Widgets flicker')
+    fireEvent.click(screen.getByRole('searchbox'))
     await waitFor(() => expect(panel()).toBeNull())
   })
 
@@ -517,12 +623,45 @@ describe('macOS menu bar', () => {
   })
 })
 
+it('shows working filters as soon as the Pull requests view opens', async () => {
+  const closedPull = { ...item(4, 'pull_request', 43, 'Remove the legacy picker', 'https://github.com/acme/widgets/pull/43'), state: 'closed', labels: ['cleanup'], assignees: ['ann'] }
+  const dashboard = { ...fakeDashboard, items: [...fakeItems, closedPull] }
+  api.dashboard.mockResolvedValue(dashboard)
+  api.sync.mockResolvedValue(dashboard)
+  await renderApp()
+  fireEvent.click(within(sidebar()!).getByRole('button', { name: /^Pull requests/ }))
+
+  const filters = within(screen.getByRole('group', { name: 'Filters' }))
+  const status = within(filters.getByRole('radiogroup', { name: 'Status' }))
+  const label = filters.getByRole('combobox', { name: 'Label' })
+  const assignee = filters.getByRole('combobox', { name: 'Assignee' })
+  expect(status.getByRole('radio', { name: 'Open', checked: true })).toBeVisible()
+  expect(label).toBeVisible()
+  expect(assignee).toBeVisible()
+  expect(row('Add the widget picker')).toBeVisible()
+
+  fireEvent.click(status.getByRole('radio', { name: 'All' }))
+  expect(row('Remove the legacy picker')).toBeVisible()
+  fireEvent.change(label, { target: { value: 'cleanup' } })
+  expect(row('Remove the legacy picker')).toBeVisible()
+  expect(within(list()).queryByText('Add the widget picker')).toBeNull()
+  fireEvent.change(label, { target: { value: '' } })
+  fireEvent.change(assignee, { target: { value: 'ann' } })
+  expect(row('Remove the legacy picker')).toBeVisible()
+  expect(within(list()).queryByText('Add the widget picker')).toBeNull()
+
+  fireEvent.click(filters.getByRole('button', { name: 'Reset filter options' }))
+  expect(label).toHaveValue('')
+  expect(assignee).toHaveValue('')
+  expect(row('Add the widget picker')).toBeVisible()
+  expect(within(list()).queryByText('Remove the legacy picker')).toBeNull()
+})
+
 describe('Saved views', () => {
   const listed = (title: string) => within(list()).queryByText(title)
   const savedRow = (name: string) => within(sidebar()!).queryByRole('button', { name: new RegExp(`^${name}`) })
   const filter = (text: string) => fireEvent.change(screen.getByRole('searchbox'), { target: { value: text } })
   async function saveAs(name: string) {
-    fireEvent.click(screen.getByRole('button', { name: 'Filter options' }))
     fireEvent.click(await screen.findByRole('button', { name: 'Save as view…' }))
     fireEvent.change(await screen.findByLabelText('Name'), { target: { value: name } })
     fireEvent.click(screen.getByRole('button', { name: 'Save view' }))
@@ -531,9 +670,7 @@ describe('Saved views', () => {
   it('saves the filters as a view in the sidebar, and selecting it applies them', async () => {
     await renderApp()
     expect(within(sidebar()!).queryByText('Saved')).toBeNull()
-    fireEvent.click(screen.getByRole('button', { name: 'Filter options' }))
-    expect(await screen.findByRole('button', { name: 'Save as view…' })).toBeDisabled()
-    fireEvent.keyDown(document.activeElement!, { key: 'Escape' })
+    expect(screen.getByRole('button', { name: 'Save as view…' })).toBeDisabled()
 
     filter('picker')
     await waitFor(() => expect(listed('Widgets flicker')).toBeNull())
@@ -596,16 +733,50 @@ describe('Saved views', () => {
 })
 
 describe('Pull request status', () => {
-  it('shows the CI result and review decision on the row, and g r lists the review requests', async () => {
+  it('shows synced PR metadata before the detail request returns and replaces it with live data', async () => {
+    const synced: WorkItem = {
+      ...fakeItems[1], reviewDecision: 'APPROVED', checks: 'success',
+      requestedReviewers: ['alice'], labels: ['synced label'], body: 'Synced description.',
+    }
+    const data = { ...fakeDashboard, items: [fakeItems[0], synced, fakeItems[2]] }
+    api.dashboard.mockResolvedValue(data)
+    api.sync.mockResolvedValue(data)
+    let finishDetails!: (details: ItemDetails) => void
+    api.itemDetails.mockImplementationOnce(() => new Promise<ItemDetails>(resolve => { finishDetails = resolve }))
+    await renderApp()
+    const preview = within(await openItem(synced.title))
+
+    expect(api.itemDetails).toHaveBeenCalledWith(synced.url, synced.updatedAt)
+    expect(preview.getByText('Approved')).toBeVisible()
+    expect(preview.getByText('Checks passed')).toBeVisible()
+    expect(preview.getByText('Synced description.')).toBeVisible()
+    expect(preview.getByText('synced label')).toBeVisible()
+    expect(preview.getByRole('img', { name: 'alice: review requested' })).toBeVisible()
+    expect(preview.queryByRole('button', { name: 'Merge' })).toBeNull()
+
+    await act(async () => finishDetails({ ...fakePull, updatedAt: '2026-01-04T00:00:00Z', state: 'open', pull: { ...fakePull.pull!, isDraft: false } }))
+    expect(preview.getByRole('button', { name: 'Review' })).toBeEnabled()
+    expect(preview.getByRole('button', { name: '2 of 4 passing' })).toBeVisible()
+    expect(preview.getByText('A picker for widgets.')).toBeVisible()
+    expect(preview.queryByText('Approved')).toBeNull()
+    expect(preview.queryByText('Checks passed')).toBeNull()
+    expect(preview.queryByText('synced label')).toBeNull()
+    expect(preview.queryByRole('img', { name: 'alice: review requested' })).toBeNull()
+    await waitFor(() => expect(api.sync).toHaveBeenCalledWith(synced.repositoryId, false))
+  })
+
+  it('groups PR metadata together, and g r lists the review requests', async () => {
     const asked: WorkItem = { ...fakeItems[1], author: 'bob', requestedReviewers: ['ann'], reviewDecision: 'REVIEW_REQUIRED', checks: 'failure' }
     const data = { ...fakeDashboard, items: [fakeItems[0], asked, fakeItems[2]] }
     api.dashboard.mockResolvedValue(data)
     api.sync.mockResolvedValue(data)
     await renderApp()
     const pull = within(row('Add the widget picker'))
-    expect(pull.getByRole('img', { name: 'Checks failed' })).toBeInTheDocument()
-    expect(pull.getByRole('img', { name: 'Review required' })).toBeInTheDocument()
-    expect(within(row('Widgets flicker')).queryByRole('img', { name: /Checks|Review|Approved/ })).toBeNull()
+    const metadata = within(pull.getByText('acme/widgets #42').parentElement!)
+    expect(metadata.getByRole('time')).toHaveAttribute('datetime', asked.updatedAt)
+    expect(metadata.getByTitle('Checks failed')).toHaveTextContent('Checks failed')
+    expect(metadata.getByTitle('Review required')).toHaveTextContent('Review required')
+    expect(within(row('Widgets flicker')).queryByText(/Checks|Review|Approved/)).toBeNull()
     press('g')
     press('r')
     await waitFor(() => expect(within(list()).queryByText('Widgets flicker')).toBeNull())

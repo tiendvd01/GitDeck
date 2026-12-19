@@ -2,7 +2,7 @@
 
 ## Purpose
 
-Panel chi tiết hiện một issue hoặc pull request ở bên phải workspace. Nó chỉ mở khi một item được mở, trượt vào và trượt ra, và giữ một độ rộng do người dùng chọn, dùng chung cho List, Board và cửa sổ hẹp.
+Panel chi tiết hiện một issue hoặc pull request trong lớp phủ ở bên phải workspace. Nó chỉ mở khi một item được mở, trượt vào và trượt ra, và giữ một độ rộng do người dùng chọn, dùng chung cho List, Board và cửa sổ hẹp.
 
 ## Requirements
 
@@ -132,7 +132,7 @@ Người dùng SHALL đổi được độ rộng panel bằng cách kéo mép t
 #### Scenario: Kéo mép
 
 - **WHEN** người dùng kéo mép trái của panel sang trái
-- **THEN** panel rộng ra và list hoặc board bên cạnh hẹp lại
+- **THEN** panel rộng ra và che thêm một phần nội dung phía sau, list hoặc board vẫn giữ độ rộng
 
 #### Scenario: Resize bằng bàn phím
 
@@ -146,17 +146,17 @@ Người dùng SHALL đổi được độ rộng panel bằng cách kéo mép t
 
 ### Requirement: Giới hạn độ rộng panel
 
-Độ rộng panel SHALL nằm trong khoảng 360 đến 720 point, mặc định 440 point. Ở bố cục rộng, panel SHALL chừa ít nhất 320 point cho list hoặc board bên cạnh. Ở bố cục hẹp, panel SHALL không rộng hơn workspace.
+Độ rộng được lưu của panel SHALL nằm trong khoảng 360 đến 1200 point, mặc định 440 point. Ở bố cục rộng, panel SHALL để lộ ít nhất 320 point nội dung. Ở bố cục hẹp, panel SHALL không rộng hơn workspace.
 
 #### Scenario: Kéo quá giới hạn
 
-- **WHEN** người dùng kéo mép quá 720 point hoặc dưới 360 point
-- **THEN** panel dừng ở 720 point hoặc 360 point
+- **WHEN** người dùng kéo mép quá 1200 point hoặc dưới 360 point
+- **THEN** độ rộng lưu dừng ở 1200 point hoặc 360 point
 
 #### Scenario: Cửa sổ nhỏ
 
 - **WHEN** bố cục rộng còn ít chỗ hơn độ rộng panel cộng 320 point
-- **THEN** panel hẹp lại để list hoặc board còn giữ 320 point
+- **THEN** panel hẹp lại để còn thấy ít nhất 320 point nội dung phía sau
 
 ### Requirement: Một độ rộng panel được ghi nhớ
 
@@ -174,12 +174,12 @@ Panel SHALL dùng cùng một độ rộng ở List, Board và overlay ở cửa
 
 ### Requirement: Vị trí panel theo độ rộng cửa sổ
 
-Khi cửa sổ rộng từ 1000 point trở lên, panel đang mở SHALL nằm bên cạnh list hoặc board và làm nó hẹp lại. Khi cửa sổ hẹp hơn, panel đang mở SHALL phủ lên list hoặc board, kèm một lớp nền mờ trên phần nội dung phía sau; click vào lớp nền SHALL đóng panel.
+Panel đang mở SHALL phủ lên list hoặc board và giữ nguyên độ rộng của nội dung phía sau. Panel SHALL hiện lớp nền mờ trên phần list hoặc board phía sau ở mọi độ rộng cửa sổ. Click vào workspace bên ngoài panel SHALL đóng panel.
 
 #### Scenario: Cửa sổ rộng
 
 - **WHEN** cửa sổ rộng từ 1000 point trở lên và panel mở ra
-- **THEN** panel hiện bên cạnh list hoặc board, và list hoặc board hẹp lại
+- **THEN** panel phủ lên list hoặc board, kèm lớp nền mờ trên phần nội dung còn lộ
 
 #### Scenario: Cửa sổ hẹp
 
@@ -188,8 +188,8 @@ Khi cửa sổ rộng từ 1000 point trở lên, panel đang mở SHALL nằm b
 
 #### Scenario: Click lớp nền
 
-- **WHEN** panel đang mở đè lên list ở cửa sổ hẹp và người dùng click lớp nền
-- **THEN** panel đóng lại
+- **WHEN** panel đang mở và người dùng click lớp nền
+- **THEN** panel đóng lại và item hiện tại vẫn được chọn
 
 ### Requirement: Item hiện trong panel được tính là đã đọc
 

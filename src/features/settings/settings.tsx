@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { getVersion } from '@tauri-apps/api/app'
-import { ArrowLeft, Bell, Check, ChevronDown, CircleUser, FolderGit2, Keyboard, Minus, Monitor, Moon, Palette, Plus, RefreshCw, Search, Sun, Terminal, TriangleAlert, type LucideIcon } from 'lucide-react'
+import { ArrowLeft, Bell, Check, ChevronDown, CircleUser, FolderGit2, Keyboard, Minus, Monitor, Moon, Palette, Plus, Search, Sun, Terminal, TriangleAlert, type LucideIcon } from 'lucide-react'
 import { api, type GitHubCliStatus, type NotificationSettings } from '@/api'
 import { Notice } from '@/components/shared/notice'
 import { SearchInput } from '@/components/shared/search-input'
@@ -9,6 +9,7 @@ import { controlStyles } from '@/components/ui/input'
 import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover'
 import { ToggleGroup, ToggleGroupItem } from '@/components/ui/toggle-group'
 import { AddRepositoryButtons, Repositories } from '@/features/repositories/repositories'
+import { GitHubAccountMenu, type GitHubAccountList } from '@/features/workspace/github-account-menu'
 import { CODE_SIZE, ZOOM_STEPS, defaultFontLabel, fontChoices, fontFamilies, nextCodeSize, nextZoom, setDisplay, useDisplay, type FontKind } from '@/lib/display'
 import { errorText } from '@/lib/format'
 import { keys, overlayTitleBar } from '@/lib/platform'
@@ -19,9 +20,9 @@ export const pages = {
   appearance: { group: 'App', title: 'Appearance', icon: Palette, description: 'Themes, fonts and zoom, saved on this device.', terms: 'theme dark light system color custom palette json font typeface monospace code size zoom scale' },
   shortcuts: { group: 'App', title: 'Shortcuts', icon: Keyboard, description: 'Keys that work in the main window.', terms: 'keyboard keys shortcut j k archive snooze pin' },
   notifications: { group: 'App', title: 'Notifications', icon: Bell, description: 'Know when someone mentions you, assigns you, asks for your review or comments, also while the window is closed.', terms: 'notification alert mention assign review request comment badge dock tray menu bar background close quit' },
-  github: { group: 'Sources', title: 'GitHub', icon: CircleUser, description: 'GitDeck uses the account signed in to the GitHub CLI before a token saved for a repository.', terms: 'account login gh cli token sign in' },
+  accounts: { group: 'Sources', title: 'Account settings', icon: CircleUser, description: 'Manage the accounts GitDeck uses to connect to your repositories.', terms: 'github account login gh cli token sign in switch' },
   repositories: { group: 'Sources', title: 'Repositories', icon: FolderGit2, description: 'Repositories GitDeck syncs, their connection and their local checkout.', terms: 'repository folder checkout sync token connect git status' },
-  t3: { group: 'Integrations', title: 'T3 Code', icon: Terminal, description: 'Start supervised T3 sessions for issues and pull requests.', terms: 't3 workflow session thread link integration' },
+  t3: { group: 'Integrations', title: 'T3 Code', icon: Terminal, description: 'Open new T3 threads for issues and pull requests.', terms: 't3 workflow session thread link integration' },
 } satisfies Record<string, { group: string; title: string; icon: LucideIcon; description: string; terms: string }>
 
 export type SettingsPage = keyof typeof pages
@@ -78,14 +79,6 @@ const shortcutGroups: { title: string; rows: [string, string[]][] }[] = [
     ['Zoom in / zoom out / actual size', [keys('⌘', '='), 'or', keys('⌘', '-'), 'or', keys('⌘', '0')]],
   ] },
 ]
-
-export function GitHubCliSummary({ status }: { status: GitHubCliStatus | null }) {
-  if (!status) return <span className="text-xs text-muted-foreground">Checking…</span>
-  if (status.login) return <span className="flex items-center gap-1.5 text-xs"><span className="size-1.5 rounded-full bg-success" aria-hidden="true" /> Signed in as <strong>{status.login}</strong></span>
-  if (!status.installed) return <span className="text-xs text-muted-foreground">Not installed</span>
-  if (status.error) return <span className="text-xs text-destructive">Token rejected</span>
-  return <span className="text-xs text-muted-foreground">Not signed in</span>
-}
 
 const previewColors = ['primary', 'destructive', 'success', 'warning', 'violet'] as const
 
@@ -277,17 +270,19 @@ function NotificationsSettings({ desktop }: { desktop: boolean }) {
 
 export type RepositoriesSettings = Parameters<typeof Repositories>[0]
 
-export function Settings({ page, onPage, onBack, appearance, cli, checkingCli, onCheckCli, desktop, repositories, t3 }: {
+export function Settings({ page, onPage, onBack, appearance, cli, accountList, checkingCli, onCheckCli, onSwitchAccount, desktop, repositories, t3 }: {
   page: SettingsPage
   onPage: (page: SettingsPage) => void
   onBack: () => void
   appearance: ThemeState
   cli: GitHubCliStatus | null
   checkingCli: boolean
-  onCheckCli: () => void
+  accountList: GitHubAccountList
+  onCheckCli: (removed?: string) => void
+  onSwitchAccount: (login: string) => void
   desktop: boolean
   repositories: RepositoriesSettings
-  t3: { installing: boolean; onInstall: () => void; onConfigure: () => void; hasLink: boolean }
+  t3: { onConfigure: () => void; hasLink: boolean }
 }) {
   const [query, setQuery] = useState('')
   const [version, setVersion] = useState('')
@@ -338,7 +333,7 @@ export function Settings({ page, onPage, onBack, appearance, cli, checkingCli, o
                 <Icon size={16} strokeWidth={1.8} aria-hidden="true" className={selected ? 'text-primary' : 'text-subtle-foreground'} />
                 <span className="min-w-0 flex-1 truncate">{title}</span>
                 {key === 'repositories' && repoErrors && <TriangleAlert size={14} className="text-warning" role="img" aria-label="A repository failed to sync" />}
-                {key === 'github' && cli && !cli.login && <TriangleAlert size={14} className="text-warning" role="img" aria-label="Not signed in" />}
+                {key === 'accounts' && cli && !cli.login && <TriangleAlert size={14} className="text-warning" role="img" aria-label="GitHub account unavailable" />}
               </button>
             })}
           </div>
@@ -368,21 +363,13 @@ export function Settings({ page, onPage, onBack, appearance, cli, checkingCli, o
 
         {page === 'notifications' && <NotificationsSettings desktop={desktop} />}
 
-        {page === 'github' && <>
-          <Group title="GitHub CLI">
-            <Row label="Account" description="Used first to read issues and pull requests, and to fill Assigned to me and Created by me.">
-              {desktop ? <GitHubCliSummary status={cli} /> : <span className="text-xs text-muted-foreground">Available in the desktop app</span>}
-              {desktop && <Button size="sm" disabled={checkingCli} onClick={onCheckCli}>
-                <RefreshCw size={12} className={checkingCli ? 'animate-spin' : undefined} /> Check again
-              </Button>}
-            </Row>
-            {desktop && cli && !cli.login && <div className="mb-2 flex items-start gap-2 rounded-lg bg-muted p-3 text-xs leading-relaxed text-subtle-foreground">
+        {page === 'accounts' && <>
+          <Group title="GitHub">
+            {desktop ? <GitHubAccountMenu mode="settings" login={cli?.login ?? null} accountList={accountList} busy={checkingCli} onSwitch={onSwitchAccount} onAccountsChanged={onCheckCli} />
+              : <Row label="GitHub accounts" description="Available in the desktop app." />}
+            {desktop && cli && !cli.installed && <div className="mt-3 flex items-start gap-2 rounded-lg bg-muted p-3 text-xs leading-relaxed text-subtle-foreground">
               <Terminal size={14} className="mt-0.5 shrink-0" aria-hidden="true" />
-              <span>
-                {cli.installed ? 'Run ' : 'Install the GitHub CLI, then run '}
-                <code className="rounded-sm bg-background px-1 py-0.5 font-mono text-foreground">gh auth login</code>
-                {' '}and select Check again. Set GITDECK_GH if gh is installed outside the usual locations.
-              </span>
+              <span>Install GitHub CLI, then select Refresh. Set GITDECK_GH if gh is installed outside the usual locations.</span>
             </div>}
             {cli?.error && <Notice notice={{ message: cli.error, error: true }} />}
           </Group>
@@ -397,10 +384,7 @@ export function Settings({ page, onPage, onBack, appearance, cli, checkingCli, o
         {page === 'repositories' && <Repositories {...repositories} />}
 
         {page === 't3' && <Group title="Sessions">
-          <Row label="Supervised workflow" description="New sessions ask for approval before running commands or editing files. In T3 Code, turn on Settings › Labs › Workflows.">
-            <Button size="sm" disabled={!desktop || t3.installing} onClick={t3.onInstall}>{t3.installing ? 'Installing…' : 'Install workflow'}</Button>
-          </Row>
-          <Row label="Thread links" description={t3.hasLink ? 'Open in T3 uses the environment of the saved thread link.' : 'Paste a thread link from T3 Code so older sessions can open in T3.'}>
+          <Row label="Thread links" description={t3.hasLink ? 'Older sessions use the environment of the saved thread link.' : 'Paste a thread link from T3 Code so older sessions can open in T3.'}>
             <span className="text-xs text-muted-foreground">{t3.hasLink ? 'Configured' : 'Not set'}</span>
             <Button size="sm" disabled={!desktop} onClick={t3.onConfigure}>Configure link…</Button>
           </Row>

@@ -25,19 +25,15 @@ function WorkRow({ info, selected, onSelect }: {
     <span className="w-2 shrink-0 pt-[5px]">{unread && <span className="block size-[7px] rounded-full bg-primary" role="img" aria-label="Unread" />}</span>
     <span className="shrink-0 pt-px"><WorkKindIcon item={item} /></span>
     <span className="flex min-w-0 flex-1 flex-col gap-[5px]">
-      <span className="flex items-center gap-1.5">
-        <span className={cn('min-w-0 flex-1 truncate text-[13px] leading-[17px]', unread ? 'font-semibold' : 'font-normal')}>{item.title}</span>
-        {pinned && <Pin size={12} className={cn('shrink-0', meta)} role="img" aria-label="Pinned" />}
-        <time className={cn('shrink-0 text-[11px]', meta)} dateTime={item.updatedAt} title={new Date(item.updatedAt).toLocaleString()}>{shortTime(item.updatedAt)}</time>
-      </span>
+      <span className={cn('truncate text-[13px] leading-[17px]', unread ? 'font-semibold' : 'font-normal')}>{item.title}</span>
       <span className="flex min-w-0 items-center gap-1.5">
         {item.author && <UserAvatar name={item.author} size={16} />}
         <span className="flex max-w-[45%] shrink-0"><ReasonChip reason={reasonFor(info, untilTime)} /></span>
         <span className={cn('min-w-0 truncate font-mono text-[11px]', meta)}>{repo?.slug} #{item.number}</span>
-        <span className="ml-auto flex shrink-0 items-center gap-1.5">
-          <PullSignals item={item} />
-          {item.state !== 'open' && <WorkStatus item={item} />}
-        </span>
+        <time className={cn('shrink-0 text-[11px] whitespace-nowrap tabular-nums', meta)} dateTime={item.updatedAt} title={new Date(item.updatedAt).toLocaleString()}>{shortTime(item.updatedAt)}</time>
+        {pinned && <Pin size={12} className={cn('shrink-0', meta)} role="img" aria-label="Pinned" />}
+        <PullSignals item={item} />
+        {item.state !== 'open' && <WorkStatus item={item} />}
       </span>
     </span>
   </button>
@@ -87,7 +83,7 @@ export function WorkList({ groups, selected, onSelect, collapsed, onToggleGroup,
   }, [selected])
 
   const hasItems = groups.some(group => group.items.length)
-  return <section aria-label="Work items" className={cn('relative flex min-h-0 flex-col bg-background', className)}>
+  return <section aria-label="Work items" className={cn('@container/work-list relative flex min-h-0 flex-col bg-background', className)}>
     <div ref={scroller} className="min-h-0 flex-1 overflow-y-auto overscroll-contain">
       {loading ? <SkeletonRows /> : !hasItems ? <div className="flex h-full flex-col">{empty}</div>
         : groups.map(group => <div key={group.id} role="group" aria-label={group.title}>

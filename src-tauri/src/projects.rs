@@ -40,6 +40,7 @@ pub struct Card {
     repo: Option<String>,
     url: Option<String>,
     assignees: Vec<String>,
+    labels: Vec<String>,
     /// Values of the item's date, iteration and single-select fields, by field name. Iterations come whole; a single
     /// select gives its option id.
     dates: BTreeMap<String, String>,
@@ -216,6 +217,7 @@ enum Content {
         url: String,
         repository: Repo,
         assignees: Nodes<Login>,
+        labels: Option<Nodes<Named>>,
     },
     PullRequest {
         number: i64,
@@ -226,6 +228,7 @@ enum Content {
         url: String,
         repository: Repo,
         assignees: Nodes<Login>,
+        labels: Option<Nodes<Named>>,
     },
     DraftIssue {
         title: String,
@@ -296,15 +299,15 @@ fn card(node: ItemNode, column_field: &str) -> Option<Card> {
     }
     let column = options.get(column_field).cloned();
     let logins = |assignees: Nodes<Login>| assignees.into_vec().into_iter().map(|user| user.login).collect();
-    let (kind, number, title, state, repo, url, assignees) = match node.content? {
-        Content::Issue { number, title, state, url, repository, assignees } => {
-            ("issue", Some(number), title, state.to_ascii_lowercase(), Some(repository), Some(url), assignees)
+    let (kind, number, title, state, repo, url, assignees, labels) = match node.content? {
+        Content::Issue { number, title, state, url, repository, assignees, labels } => {
+            ("issue", Some(number), title, state.to_ascii_lowercase(), Some(repository), Some(url), assignees, labels)
         }
-        Content::PullRequest { number, title, state, is_draft, url, repository, assignees } => {
+        Content::PullRequest { number, title, state, is_draft, url, repository, assignees, labels } => {
             let state = if state == "OPEN" && is_draft { "draft".into() } else { state.to_ascii_lowercase() };
-            ("pull_request", Some(number), title, state, Some(repository), Some(url), assignees)
+            ("pull_request", Some(number), title, state, Some(repository), Some(url), assignees, labels)
         }
-        Content::DraftIssue { title, assignees } => ("draft_issue", None, title, "open".into(), None, None, assignees),
+        Content::DraftIssue { title, assignees } => ("draft_issue", None, title, "open".into(), None, None, assignees, None),
     };
     Some(Card {
         id: node.id,
@@ -316,6 +319,7 @@ fn card(node: ItemNode, column_field: &str) -> Option<Card> {
         repo: repo.map(|repo| repo.name_with_owner.to_ascii_lowercase()),
         url,
         assignees: logins(assignees),
+        labels: labels.map(Nodes::into_vec).unwrap_or_default().into_iter().map(|label| label.name).collect(),
         dates,
         iterations,
         options,
@@ -386,8 +390,8 @@ pub async fn board(gql: &dyn GraphQl, owner: &str, number: i64, filter: &str) ->
             ... on ProjectV2ItemFieldSingleSelectValue {{ optionId {NAMED} }}
           }} }}
           content {{ __typename
-            ... on Issue {{ number title state url repository {{ nameWithOwner }} assignees(first: 10) {{ nodes {{ login }} }} }}
-            ... on PullRequest {{ number title state isDraft url repository {{ nameWithOwner }} assignees(first: 10) {{ nodes {{ login }} }} }}
+            ... on Issue {{ number title state url repository {{ nameWithOwner }} assignees(first: 10) {{ nodes {{ login }} }} labels(first: 30) {{ nodes {{ name }} }} }}
+            ... on PullRequest {{ number title state isDraft url repository {{ nameWithOwner }} assignees(first: 10) {{ nodes {{ login }} }} labels(first: 30) {{ nodes {{ name }} }} }}
             ... on DraftIssue {{ title assignees(first: 10) {{ nodes {{ login }} }} }}
           }}
         }} }}
@@ -434,7 +438,7 @@ mod tests {
         let nodes: Vec<Option<ItemNode>> = serde_json::from_value(json!([
             { "id": "1", "fieldValues": { "nodes": [{ "__typename": "ProjectV2ItemFieldSingleSelectValue", "optionId": "a", "field": named("Status") }] },
               "content": { "__typename": "PullRequest", "number": 7, "title": "Draft PR",
-              "state": "OPEN", "isDraft": true, "url": "https://github.com/O/R/pull/7", "repository": { "nameWithOwner": "O/R" },
+              "state": "OPEN", "isDraft": true, "url": "https://github.com/O/R/pull/7", "repository": { "nameWithOwner": "O/R" }, "labels": { "nodes": [named("needs review")] },
               "assignees": { "nodes": [{ "login": "ann" }] } } },
             { "id": "2", "fieldValues": { "nodes": [] }, "content": { "__typename": "Issue", "number": 8, "title": "Bug", "state": "CLOSED",
               "url": "https://github.com/O/R/issues/8", "repository": { "nameWithOwner": "O/R" }, "assignees": { "nodes": [] } } },
@@ -445,6 +449,7 @@ mod tests {
         let cards: Vec<Card> = nodes.into_iter().flatten().filter_map(|node| card(node, "Status")).collect();
         assert_eq!(cards.len(), 3, "an item the token cannot see is dropped");
         assert_eq!((cards[0].state.as_str(), cards[0].column.as_deref(), cards[0].repo.as_deref()), ("draft", Some("a"), Some("o/r")));
+        assert_eq!(cards[0].labels, ["needs review"]);
         assert_eq!((cards[1].state.as_str(), cards[1].column.as_deref()), ("closed", None));
         assert_eq!((cards[2].kind, cards[2].url.as_deref()), ("draft_issue", None));
     }
