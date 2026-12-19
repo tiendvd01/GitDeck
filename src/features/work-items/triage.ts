@@ -1,5 +1,5 @@
 import { CircleDot, GitPullRequest, Inbox, Moon, PenLine, UserCheck, Archive, type LucideIcon } from 'lucide-react'
-import type { ItemTriage, Repository, WorkItem } from '@/api'
+import type { ItemTriage, NotifiedEvent, NotifiedThread, Repository, WorkItem } from '@/api'
 
 /** Inbox views in the sidebar. Snoozed and Archived list what the others hide. */
 export const inboxViews = {
@@ -32,9 +32,11 @@ export type ItemInfo = {
   snoozeEnded: boolean
   assigned: boolean
   mine: boolean
+  /** The notification event that makes the item need you: set while it is unread and the event came after it was last read. */
+  event?: NotifiedEvent
 }
 
-export function describe(item: WorkItem, repo: Repository | undefined, triage: ItemTriage | undefined, login: string | null, now: string): ItemInfo {
+export function describe(item: WorkItem, repo: Repository | undefined, triage: ItemTriage | undefined, login: string | null, now: string, notified?: NotifiedThread): ItemInfo {
   const me = login?.toLowerCase()
   return {
     item,
@@ -47,6 +49,8 @@ export function describe(item: WorkItem, repo: Repository | undefined, triage: I
     snoozeEnded: !!triage?.snoozedUntil && triage.snoozedUntil <= now,
     assigned: !!me && item.assignees.some(name => name.toLowerCase() === me),
     mine: !!me && item.author?.toLowerCase() === me,
+    // Not for an event read earlier: a later change that raised none must not bring it back.
+    event: notified && (!triage?.seenAt || (item.updatedAt > triage.seenAt && notified.updatedAt > triage.seenAt)) ? notified.event : undefined,
   }
 }
 
@@ -86,7 +90,7 @@ const byPinThenRecent = (a: ItemInfo, b: ItemInfo) =>
 
 /**
  * Groups for the list, top to bottom; an item joins the first group it fits.
- * Needs you: a snooze that ended, or unread work assigned to you or opened by you.
+ * Needs you: a snooze that ended, an unread notification event, or unread work assigned to you or opened by you.
  * New activity: other unread items. Yours: the rest of your work. Everything else last.
  * Within a group, pinned items come first, then the most recently updated.
  */
@@ -104,19 +108,27 @@ export function groupItems(items: ItemInfo[], view: InboxView): ItemGroup[] {
   ]
   for (const info of items) {
     const yours = info.assigned || info.mine
-    const index = info.snoozeEnded || (info.unread && yours) ? 0 : info.unread ? 1 : yours ? 2 : 3
+    const index = info.snoozeEnded || info.event || (info.unread && yours) ? 0 : info.unread ? 1 : yours ? 2 : 3
     groups[index].items.push(info)
   }
   for (const group of groups) group.items.sort(byPinThenRecent)
   return groups.filter(group => group.items.length)
 }
 
-export type Reason = { kind: 'snooze-ended' | 'snoozed' | 'assigned' | 'yours' | 'author'; label: string }
+export type Reason = { kind: 'snooze-ended' | 'snoozed' | 'mention' | 'review-requested' | 'comment' | 'assigned' | 'yours' | 'author'; label: string }
+
+const eventReasons: Record<NotifiedEvent, Reason> = {
+  mention: { kind: 'mention', label: 'Mentioned' },
+  assign: { kind: 'assigned', label: 'Assigned' },
+  review_requested: { kind: 'review-requested', label: 'Review requested' },
+  comment: { kind: 'comment', label: 'New comment' },
+}
 
 /** Why the item is in the inbox; every row shows exactly one reason. */
 export function reasonFor(info: ItemInfo, snoozeLabel: (until: string) => string): Reason {
   if (info.snoozed && info.triage?.snoozedUntil) return { kind: 'snoozed', label: `Snoozed · ${snoozeLabel(info.triage.snoozedUntil)}` }
   if (info.snoozeEnded) return { kind: 'snooze-ended', label: 'Snooze ended' }
+  if (info.event) return eventReasons[info.event]
   if (info.assigned) return { kind: 'assigned', label: 'Assigned' }
   if (info.mine) return { kind: 'yours', label: info.item.kind === 'pull_request' ? 'Your PR' : 'Your issue' }
   return { kind: 'author', label: info.item.author ? `by ${info.item.author}` : 'No author' }

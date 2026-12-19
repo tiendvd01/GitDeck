@@ -29,7 +29,7 @@ type Modal = { type: 't3' }
 
 type Layout = { mode: Mode; view: InboxView; sidebar: boolean; collapsed: string[] }
 
-const empty: Dashboard = { repositories: [], items: [], runs: [], pendingRuns: [], triage: [] }
+const empty: Dashboard = { repositories: [], items: [], runs: [], pendingRuns: [], triage: [], notifications: [] }
 const layoutKey = 'gitdeck.layout'
 const defaultLayout: Layout = { mode: 'list', view: 'all', sidebar: true, collapsed: [] }
 /** Below this width the detail panel leaves the row and opens over the list. */
@@ -126,8 +126,9 @@ export function App() {
   const repositories = useMemo(() => new Map(data.repositories.map(repo => [repo.id, repo])), [data.repositories])
   const infos = useMemo(() => {
     const triage = new Map(data.triage.map(entry => [entry.itemId, entry]))
-    return data.items.map(item => describe(item, repositories.get(item.repositoryId), triage.get(item.id), login, now))
-  }, [data.items, data.triage, repositories, login, now])
+    const notified = new Map(data.notifications.map(thread => [thread.url, thread]))
+    return data.items.map(item => describe(item, repositories.get(item.repositoryId), triage.get(item.id), login, now, notified.get(item.url)))
+  }, [data.items, data.triage, data.notifications, repositories, login, now])
   const infoById = useMemo(() => new Map(infos.map(info => [info.item.id, info])), [infos])
   const current = selected === null ? undefined : infoById.get(selected)
   const preview: { subject: PreviewSubject; info?: ItemInfo } | null = current ? { subject: { ...current.item, repo: current.repo?.slug ?? '' }, info: current }
@@ -450,6 +451,23 @@ export function App() {
     command.run()
   }
   useEffect(() => api.onMenu(id => { if (!document.querySelector(openDialog)) runCommand.current(id, 'menu') }), [])
+
+  // The Dock, taskbar and tray icon count the unread open items in the inbox that a notification is about, as the sidebar counts unread ones.
+  const badge = useMemo(() => infos.filter(info => info.event && inView(info, 'all') && isOpen(info.item)).length, [infos])
+  useEffect(() => { if (desktop) void api.setBadge(badge).catch(() => {}) }, [badge])
+  // A notification poll raised events and synced their repositories.
+  useEffect(() => api.onNotified(() => void refresh().catch(() => {})), [refresh])
+  /** The URL of the item a clicked notification or tray menu item asks for, until the item is loaded. */
+  const [wanted, setWanted] = useState<string | null>(null)
+  useEffect(() => api.onOpenItem(setWanted), [])
+  useEffect(() => {
+    if (!wanted) return
+    const id = itemIdsByUrl.get(wanted)
+    if (id !== undefined) { setWanted(null); setSettingsPage(null); select(id, true); return }
+    // Its repository may still be syncing. Give up after a while, so the panel does not open out of the blue later.
+    const timer = window.setTimeout(() => setWanted(null), 30_000)
+    return () => window.clearTimeout(timer)
+  }, [wanted, itemIdsByUrl])
 
   const handleKey = useRef<(event: KeyboardEvent) => void>(() => {})
   handleKey.current = event => {

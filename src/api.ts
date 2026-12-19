@@ -196,6 +196,36 @@ export type Dashboard = {
   runs: IntegrationRun[]
   pendingRuns: IntegrationRequest[]
   triage: ItemTriage[]
+  /** Threads with a notification event, most recently raised first. */
+  notifications: NotifiedThread[]
+}
+export type NotifiedEvent = 'mention' | 'assign' | 'review_requested' | 'comment'
+/** A GitHub notification thread of a connected repository that raised an event. */
+export type NotifiedThread = {
+  /** The item's page on GitHub, as WorkItem.url. */
+  url: string
+  repo: string
+  number: number
+  title: string
+  event: NotifiedEvent
+  /** When GitHub last updated the thread for that event; compares as text with ItemTriage.seenAt. */
+  updatedAt: string
+}
+export type NotificationSettings = {
+  enabled: boolean
+  mention: boolean
+  assign: boolean
+  reviewRequested: boolean
+  comment: boolean
+  /** Closing the window hides it and the tray icon stays. */
+  keepRunning: boolean
+}
+
+/** Listens to an event from the backend. Returns the function that stops listening. */
+function on<T>(event: string, handler: (payload: T) => void) {
+  if (!desktop) return () => {}
+  const stop = listen<T>(event, incoming => handler(incoming.payload))
+  return () => { void stop.then(off => off()) }
 }
 
 export const api = {
@@ -244,6 +274,14 @@ export const api = {
     const stop = listen<string>('menu', event => handler(event.payload))
     return () => { void stop.then(off => off()) }
   },
+  notificationSettings: () => invoke<NotificationSettings>('notification_settings'),
+  saveNotificationSettings: (settings: NotificationSettings) => invoke<void>('save_notification_settings', { settings }),
+  /** The number on the Dock or taskbar icon and next to the tray icon; 0 clears it. */
+  setBadge: (count: number) => invoke<void>('set_badge', { count }),
+  /** Calls `handler` after a notification poll raised events and synced their repositories. */
+  onNotified: (handler: () => void) => on<null>('notified', handler),
+  /** Calls `handler` with the GitHub URL of the item that a clicked notification or tray menu item is about. */
+  onOpenItem: (handler: (url: string) => void) => on<string>('open-item', handler),
   openLink: (url: string) => {
     if (desktop) return invoke<void>('open_link', { url })
     if (/^https?:\/\//i.test(url)) window.open(url, '_blank', 'noopener,noreferrer')

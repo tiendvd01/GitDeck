@@ -25,6 +25,11 @@ const api = vi.hoisted(() => ({
   repoPeople: vi.fn(),
   openLink: vi.fn(),
   onMenu: vi.fn(),
+  setBadge: vi.fn(async () => {}),
+  notificationSettings: vi.fn(),
+  saveNotificationSettings: vi.fn(),
+  onNotified: vi.fn((_handler: () => void) => () => {}),
+  onOpenItem: vi.fn((_handler: (url: string) => void) => () => {}),
 }))
 vi.mock('@/api', () => ({ desktop: true, api }))
 
@@ -43,7 +48,7 @@ const fakeItems = [
 ]
 const seen = (itemId: number): ItemTriage => ({ itemId, pinnedAt: null, archivedAt: null, snoozedUntil: null, seenAt: '2026-01-03T00:00:00Z' })
 /** Item 1 is unread; the other two were opened before. */
-const fakeDashboard: Dashboard = { repositories: [repo], items: fakeItems, runs: [], pendingRuns: [], triage: [seen(2), seen(3)] }
+const fakeDashboard: Dashboard = { repositories: [repo], items: fakeItems, runs: [], pendingRuns: [], triage: [seen(2), seen(3)], notifications: [] }
 
 // matchMedia for jsdom: only the wide-window query matches, and only while `wide` is set.
 let wide = true
@@ -432,5 +437,51 @@ describe('macOS menu bar', () => {
     act(() => chooseMenu('quit'))
     // The open dialog hides the rest of the window from role queries.
     expect(document.querySelector('nav[aria-label=Sidebar]')).toBeInTheDocument()
+  })
+})
+
+describe('Notifications', () => {
+  it('names the event on the row, counts it on the app icon and opens the item a notification asks for', async () => {
+    const mention = { url: fakeIssue.url, repo: 'acme/widgets', number: 7, title: 'Widgets flicker', event: 'mention' as const, updatedAt: '2026-01-03T00:00:00Z' }
+    const notified = { ...fakeDashboard, notifications: [mention] }
+    api.dashboard.mockResolvedValue(notified)
+    api.sync.mockResolvedValue(notified)
+    await renderApp()
+    expect(await within(list()).findByText('Mentioned')).toBeInTheDocument()
+    await waitFor(() => expect(api.setBadge).toHaveBeenLastCalledWith(1))
+    expect(panel()).toBeNull()
+
+    // A click on an OS notification or a tray menu item sends the item's URL.
+    const openUrl = api.onOpenItem.mock.calls[0][0]
+    act(() => openUrl(fakePull.url))
+    await waitFor(() => expect(row('Add the widget picker')).toHaveAttribute('aria-current', 'true'))
+    expect(await within(panel()!).findByRole('heading', { name: 'Add the widget picker' })).toBeInTheDocument()
+
+    // A poll that raised events asks for a reload.
+    api.dashboard.mockResolvedValue(fakeDashboard)
+    act(() => api.onNotified.mock.calls[0][0]())
+    await waitFor(() => expect(api.setBadge).toHaveBeenLastCalledWith(0))
+  })
+
+  it('saves a switch in Settings and puts it back when saving fails', async () => {
+    const saved = { enabled: true, mention: true, assign: true, reviewRequested: true, comment: true, keepRunning: true }
+    api.notificationSettings.mockResolvedValue(saved)
+    api.saveNotificationSettings.mockResolvedValueOnce(undefined).mockRejectedValueOnce('Could not save the notification settings. Try again.')
+    await renderApp()
+    mod('k')
+    fireEvent.change(palette()!, { target: { value: 'settings notifications' } })
+    fireEvent.keyDown(palette()!, { key: 'Enter' })
+    const mentions = await screen.findByRole('switch', { name: 'Mentions' })
+    await waitFor(() => expect(mentions).toBeChecked())
+    fireEvent.click(mentions)
+    expect(api.saveNotificationSettings).toHaveBeenLastCalledWith({ ...saved, mention: false })
+    expect(mentions).not.toBeChecked()
+
+    const all = screen.getByRole('switch', { name: 'Notify me' })
+    fireEvent.click(all)
+    expect(mentions).toBeDisabled()
+    expect(await screen.findByRole('alert')).toHaveTextContent('Could not save the notification settings')
+    expect(all).toBeChecked()
+    expect(mentions).toBeEnabled()
   })
 })

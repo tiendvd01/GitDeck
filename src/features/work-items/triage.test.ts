@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import type { ItemTriage, Repository, WorkItem } from '@/api'
+import type { ItemTriage, NotifiedEvent, NotifiedThread, Repository, WorkItem } from '@/api'
 import { activeFilterCount } from './filters'
 import {
   defaultFilters, describe as describeItem, groupItems, inboxViews, inView, matchesFilters, reasonFor, snoozePresets, usesStatus,
@@ -182,5 +182,37 @@ describe('snoozePresets', () => {
   })
   it('moves next week a full week ahead on a Monday', () => {
     expect(snoozePresets(new Date(2026, 2, 9, 10)).find(preset => preset.id === 'week')?.until).toBe(local(16, 9))
+  })
+})
+
+describe('notification events', () => {
+  // The item was updated at 10:00; the thread raised its event at that time.
+  const notified = (event: NotifiedEvent, updatedAt = '2026-03-10T10:00:00Z'): NotifiedThread =>
+    ({ url: item().url, repo: 'acme/widgets', number: 7, title: 'Widgets flicker', event, updatedAt })
+  const withEvent = (event: NotifiedEvent, triagePatch?: Partial<ItemTriage>, itemPatch: Partial<WorkItem> = {}) =>
+    describeItem(item(itemPatch), repo, triagePatch && triage(triagePatch), 'Ann', NOW, notified(event))
+  const reason = (entry: ItemInfo) => reasonFor(entry, until => `until ${until}`)
+
+  it('names the event on an unread item and moves it to Needs you', () => {
+    expect(withEvent('mention').event).toBe('mention')
+    expect(withEvent('comment', { seenAt: '2026-03-10T09:00:00Z' }).event).toBe('comment')
+    expect(reason(withEvent('mention'))).toEqual({ kind: 'mention', label: 'Mentioned' })
+    expect(reason(withEvent('assign'))).toEqual({ kind: 'assigned', label: 'Assigned' })
+    expect(reason(withEvent('review_requested'))).toEqual({ kind: 'review-requested', label: 'Review requested' })
+    expect(reason(withEvent('comment'))).toEqual({ kind: 'comment', label: 'New comment' })
+    // Someone else's issue: unread alone is New activity, the event makes it need you.
+    expect(groupItems([info()], 'all').map(group => group.id)).toEqual(['new'])
+    expect(groupItems([withEvent('mention')], 'all').map(group => group.id)).toEqual(['needs-you'])
+  })
+  it('drops the event once the item is read, also when it changes later for another reason', () => {
+    const read = withEvent('mention', { seenAt: '2026-03-10T10:00:00Z' })
+    expect(read.event).toBeUndefined()
+    expect(reason(read)).toEqual({ kind: 'author', label: 'by bob' })
+    const changedLater = withEvent('mention', { seenAt: '2026-03-10T10:00:00Z' }, { updatedAt: '2026-03-10T11:00:00Z' })
+    expect(changedLater).toMatchObject({ unread: true, event: undefined })
+  })
+  it('keeps the snooze reasons first', () => {
+    expect(reason(withEvent('mention', { snoozedUntil: '2026-03-10T11:00:00Z' })).kind).toBe('snooze-ended')
+    expect(reason(withEvent('mention', { snoozedUntil: '2026-03-10T13:00:00Z' })).kind).toBe('snoozed')
   })
 })

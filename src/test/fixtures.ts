@@ -2,7 +2,7 @@
 import type { Dashboard, ItemDetails, Label, Person, ProjectBoard } from '@/api'
 import type { PreviewSubject } from '@/features/work-items/inspector'
 
-export const emptyDashboard: Dashboard = { repositories: [], items: [], runs: [], pendingRuns: [], triage: [] }
+export const emptyDashboard: Dashboard = { repositories: [], items: [], runs: [], pendingRuns: [], triage: [], notifications: [] }
 
 export const fakePull: ItemDetails = {
   id: 'PR_fake42',

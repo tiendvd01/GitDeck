@@ -109,8 +109,40 @@ struct User {
 }
 
 #[derive(Deserialize)]
-struct RepoName {
-    full_name: String,
+pub struct RepoName {
+    pub full_name: String,
+}
+
+/// One thread of `GET /notifications`.
+#[derive(Deserialize)]
+pub struct NotificationThread {
+    pub id: String,
+    /// Why the account gets the thread: `mention`, `assign`, `review_requested`, `author`, ...
+    /// It belongs to the thread and does not change with each comment.
+    pub reason: String,
+    pub updated_at: DateTime<Utc>,
+    pub subject: NotificationSubject,
+    pub repository: RepoName,
+}
+
+#[derive(Deserialize)]
+pub struct NotificationSubject {
+    pub title: String,
+    /// The API URL of the item; it ends in `/issues/N` or `/pulls/N`.
+    pub url: Option<String>,
+    pub latest_comment_url: Option<String>,
+    /// `Issue`, `PullRequest`, or another kind GitDeck does not show.
+    #[serde(rename = "type")]
+    pub kind: String,
+}
+
+pub struct NotificationPage {
+    /// Absent when nothing changed since the time sent with the request.
+    pub threads: Option<Vec<NotificationThread>>,
+    /// To send with the next request.
+    pub last_modified: Option<String>,
+    /// Seconds GitHub asks to wait before the next request.
+    pub poll_interval: u64,
 }
 
 #[derive(Deserialize)]
@@ -322,6 +354,26 @@ impl GitHub {
         token: Option<&str>,
         etag: Option<&str>,
     ) -> Result<(Option<T>, bool, Option<String>)> {
+        let (body, headers) = self
+            .fetch(path, query, token, etag.map(|etag| ("If-None-Match", etag)))
+            .await?;
+        let read = |name: &str| headers.get(name).and_then(|value| value.to_str().ok());
+        let next = body.is_some()
+            && read("link")
+                .is_some_and(|value| value.split(',').any(|link| link.contains("rel=\"next\"")));
+        Ok((body, next, read("etag").map(str::to_owned)))
+    }
+
+    /// The GET behind `get`: sends `condition` as a request header
+    /// (`If-None-Match` or `If-Modified-Since`) and returns the body, absent
+    /// on 304, with the response headers.
+    async fn fetch<T: DeserializeOwned>(
+        &self,
+        path: &str,
+        query: &[(&str, &str)],
+        token: Option<&str>,
+        condition: Option<(&str, &str)>,
+    ) -> Result<(Option<T>, HeaderMap)> {
         let mut request = self
             .client
             .get(format!("{}/{path}", self.api_base))
@@ -331,23 +383,15 @@ impl GitHub {
         if let Some(token) = token {
             request = request.bearer_auth(token.trim());
         }
-        if let Some(etag) = etag {
-            request = request.header("If-None-Match", etag);
+        if let Some((name, value)) = condition {
+            request = request.header(name, value);
         }
         let response = self.send(request, true).await?;
         let status = response.status();
-        let headers = response.headers();
-        self.record_quota(token, headers);
-        let next = headers
-            .get("link")
-            .and_then(|value| value.to_str().ok())
-            .is_some_and(|value| value.split(',').any(|link| link.contains("rel=\"next\"")));
-        let response_etag = headers
-            .get("etag")
-            .and_then(|value| value.to_str().ok())
-            .map(str::to_owned);
+        let headers = response.headers().clone();
+        self.record_quota(token, &headers);
         if status == StatusCode::NOT_MODIFIED {
-            return Ok((None, false, response_etag));
+            return Ok((None, headers));
         }
         if !status.is_success() {
             if status == StatusCode::UNAUTHORIZED {
@@ -384,16 +428,11 @@ impl GitHub {
             }
             bail!("GitHub returned HTTP {status}. Check repository access and token permissions.");
         }
-        Ok((
-            Some(
-                response
-                    .json()
-                    .await
-                    .context("Could not read GitHub's response")?,
-            ),
-            next,
-            response_etag,
-        ))
+        let body = response
+            .json()
+            .await
+            .context("Could not read GitHub's response")?;
+        Ok((Some(body), headers))
     }
 
     pub async fn repository(&self, slug: &str, token: Option<&str>) -> Result<RemoteRepo> {
@@ -474,6 +513,29 @@ impl GitHub {
             .into_iter()
             .map(|repo| repo.full_name.to_ascii_lowercase())
             .collect())
+    }
+
+    /// Unread notification threads the token's account takes part in. With
+    /// `since`, the `Last-Modified` of the previous reply, GitHub answers 304
+    /// when nothing changed, which costs no quota.
+    pub async fn notifications(&self, token: &str, since: Option<&str>) -> Result<NotificationPage> {
+        // shortcut: only the 50 most recently updated threads are read; page through them if older unread threads must be recorded too.
+        let (threads, headers) = self
+            .fetch(
+                "notifications",
+                &[("participating", "true"), ("per_page", "50")],
+                Some(token),
+                since.map(|since| ("If-Modified-Since", since)),
+            )
+            .await?;
+        let read = |name: &str| headers.get(name).and_then(|value| value.to_str().ok());
+        Ok(NotificationPage {
+            threads,
+            last_modified: read("last-modified").map(str::to_owned),
+            poll_interval: read("x-poll-interval")
+                .and_then(|value| value.parse().ok())
+                .unwrap_or(60),
+        })
     }
 }
 
@@ -783,6 +845,36 @@ mod tests {
         assert!(github.quota_reserve_until(None).is_none());
         github.repository("owner/repo", Some("search")).await?;
         assert!(github.quota_reserve_until(Some("search")).is_none());
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn notifications_send_the_last_modified_time_and_304_means_nothing_new() -> Result<()> {
+        let threads = r#"[{"id": "1", "reason": "mention", "updated_at": "2026-01-02T04:00:00Z",
+            "subject": {"title": "Widgets flicker", "url": "https://api.github.com/repos/Owner/Repo/issues/12",
+              "latest_comment_url": "https://api.github.com/repos/Owner/Repo/issues/comments/5", "type": "Issue"},
+            "repository": {"full_name": "Owner/Repo"}}]"#;
+        let stamp = "Fri, 02 Jan 2026 04:00:00 GMT";
+        let (base, received) = serve(vec![
+            reply("200 OK", &[("last-modified", stamp), ("x-poll-interval", "120")], threads),
+            reply("304 Not Modified", &[], ""),
+        ])
+        .await;
+        let github = GitHub::at(&base)?;
+        let changed = github.notifications("token", None).await?;
+        let page = changed.threads.unwrap();
+        assert_eq!((page[0].id.as_str(), page[0].subject.kind.as_str()), ("1", "Issue"));
+        assert_eq!(page[0].repository.full_name, "Owner/Repo");
+        assert_eq!(changed.last_modified.as_deref(), Some(stamp));
+        assert_eq!(changed.poll_interval, 120);
+        let same = github.notifications("token", Some(stamp)).await?;
+        assert!(same.threads.is_none());
+        assert_eq!(same.poll_interval, 60);
+        let received = received.lock().unwrap();
+        assert_eq!(received[0].path, "/notifications?participating=true&per_page=50");
+        assert_eq!(received[0].headers["authorization"], "Bearer token");
+        assert!(!received[0].headers.contains_key("if-modified-since"));
+        assert_eq!(received[1].headers["if-modified-since"], stamp);
         Ok(())
     }
 

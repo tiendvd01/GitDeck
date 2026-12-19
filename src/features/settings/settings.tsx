@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { getVersion } from '@tauri-apps/api/app'
-import { ArrowLeft, Check, ChevronDown, CircleUser, FolderGit2, Keyboard, Minus, Monitor, Moon, Palette, Plus, RefreshCw, Search, Sun, Terminal, TriangleAlert, type LucideIcon } from 'lucide-react'
-import type { GitHubCliStatus } from '@/api'
+import { ArrowLeft, Bell, Check, ChevronDown, CircleUser, FolderGit2, Keyboard, Minus, Monitor, Moon, Palette, Plus, RefreshCw, Search, Sun, Terminal, TriangleAlert, type LucideIcon } from 'lucide-react'
+import { api, type GitHubCliStatus, type NotificationSettings } from '@/api'
 import { Notice } from '@/components/shared/notice'
 import { SearchInput } from '@/components/shared/search-input'
 import { Button, IconButton } from '@/components/ui/button'
@@ -10,6 +10,7 @@ import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover
 import { ToggleGroup, ToggleGroupItem } from '@/components/ui/toggle-group'
 import { AddRepositoryButtons, Repositories } from '@/features/repositories/repositories'
 import { CODE_SIZE, ZOOM_STEPS, defaultFontLabel, fontChoices, fontFamilies, nextCodeSize, nextZoom, setDisplay, useDisplay, type FontKind } from '@/lib/display'
+import { errorText } from '@/lib/format'
 import { keys, overlayTitleBar } from '@/lib/platform'
 import { pickTheme, resolveColors, themeModes, type Appearance, type ThemeMode, type ThemeState } from '@/lib/theme'
 import { cn } from '@/lib/utils'
@@ -17,6 +18,7 @@ import { cn } from '@/lib/utils'
 export const pages = {
   appearance: { group: 'App', title: 'Appearance', icon: Palette, description: 'Themes, fonts and zoom, saved on this device.', terms: 'theme dark light system color custom palette json font typeface monospace code size zoom scale' },
   shortcuts: { group: 'App', title: 'Shortcuts', icon: Keyboard, description: 'Keys that work in the main window.', terms: 'keyboard keys shortcut j k archive snooze pin' },
+  notifications: { group: 'App', title: 'Notifications', icon: Bell, description: 'Know when someone mentions you, assigns you, asks for your review or comments, also while the window is closed.', terms: 'notification alert mention assign review request comment badge dock tray menu bar background close quit' },
   github: { group: 'Sources', title: 'GitHub', icon: CircleUser, description: 'GitDeck uses the account signed in to the GitHub CLI before a token saved for a repository.', terms: 'account login gh cli token sign in' },
   repositories: { group: 'Sources', title: 'Repositories', icon: FolderGit2, description: 'Repositories GitDeck syncs, their connection and their local checkout.', terms: 'repository folder checkout sync token connect git status' },
   t3: { group: 'Integrations', title: 'T3 Code', icon: Terminal, description: 'Start supervised T3 sessions for issues and pull requests.', terms: 't3 workflow session thread link integration' },
@@ -222,6 +224,51 @@ function AppearanceSettings({ state }: { state: ThemeState }) {
   </>
 }
 
+/** An on/off switch, 24px high so it is easy to hit. */
+function Switch({ label, checked, disabled, onChange }: { label: string; checked: boolean; disabled?: boolean; onChange: (checked: boolean) => void }) {
+  return <button type="button" role="switch" aria-checked={checked} aria-label={label} disabled={disabled} onClick={() => onChange(!checked)}
+    className="flex h-6 w-10 shrink-0 items-center rounded-full bg-input p-0.5 outline-none transition-colors focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-1 focus-visible:ring-offset-background disabled:opacity-50 aria-checked:bg-primary">
+    <span aria-hidden="true" className={cn('size-5 rounded-full bg-background shadow-sm transition-transform', checked && 'translate-x-4')} />
+  </button>
+}
+
+const notificationEvents: [keyof NotificationSettings, string, string][] = [
+  ['mention', 'Mentions', 'Someone mentions you or one of your teams.'],
+  ['assign', 'Assignments', 'An issue or pull request is assigned to you.'],
+  ['reviewRequested', 'Review requests', 'Someone asks you to review a pull request.'],
+  ['comment', 'New comments', 'A new comment on an issue or pull request you take part in.'],
+]
+
+function NotificationsSettings({ desktop }: { desktop: boolean }) {
+  const [settings, setSettings] = useState<NotificationSettings | null>(null)
+  const [error, setError] = useState('')
+  useEffect(() => {
+    if (desktop) void api.notificationSettings().then(setSettings, () => setError('Could not load the notification settings. Reopen Settings to try again.'))
+  }, [desktop])
+  const change = (key: keyof NotificationSettings, value: boolean) => {
+    if (!settings) return
+    const next = { ...settings, [key]: value }
+    setSettings(next)
+    setError('')
+    // A switch that could not be saved goes back to the saved value.
+    api.saveNotificationSettings(next).catch(cause => { setSettings(settings); setError(errorText(cause)) })
+  }
+  const toggle = (key: keyof NotificationSettings, label: string, off = false) =>
+    <Switch label={label} checked={!!settings?.[key]} disabled={!settings || off} onChange={value => change(key, value)} />
+
+  return <>
+    {error && <div className="mt-4"><Notice notice={{ message: error, error: true }} /></div>}
+    <Group title="GitHub notifications">
+      <Row label="Notify me" description={desktop
+        ? 'GitDeck asks GitHub about once a minute, as the GitHub CLI account, also while its window is hidden. It notifies you about issues and pull requests of your repositories, shows the reason in the inbox and counts them on the app icon.'
+        : 'Available in the desktop app.'}>
+        {toggle('enabled', 'Notify me')}
+      </Row>
+      {notificationEvents.map(([key, label, description]) => <Row key={key} label={label} description={description}>{toggle(key, label, !settings?.enabled)}</Row>)}
+    </Group>
+  </>
+}
+
 export type RepositoriesSettings = Parameters<typeof Repositories>[0]
 
 export function Settings({ page, onPage, onBack, appearance, cli, checkingCli, onCheckCli, desktop, repositories, t3 }: {
@@ -312,6 +359,8 @@ export function Settings({ page, onPage, onBack, appearance, cli, checkingCli, o
         {page === 'shortcuts' && shortcutGroups.map(group => <Group key={group.title} title={group.title}>
           {group.rows.map(([label, value]) => <Row key={label} label={label}><Keys value={value} /></Row>)}
         </Group>)}
+
+        {page === 'notifications' && <NotificationsSettings desktop={desktop} />}
 
         {page === 'github' && <>
           <Group title="GitHub CLI">

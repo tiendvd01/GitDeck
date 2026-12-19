@@ -87,6 +87,23 @@ pub struct Dashboard {
     pub runs: Vec<IntegrationRun>,
     pub pending_runs: Vec<IntegrationRequest>,
     pub triage: Vec<ItemTriage>,
+    /// Threads with a raised notification event, most recently raised first.
+    pub notifications: Vec<NotifiedThread>,
+}
+
+/// A notification thread of a connected repository whose last poll raised an event.
+#[derive(Clone, Debug, FromRow, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct NotifiedThread {
+    /// The item's page on GitHub, as `WorkItem::url`.
+    pub url: String,
+    pub repo: String,
+    pub number: i64,
+    pub title: String,
+    /// `mention`, `assign`, `review_requested` or `comment`.
+    pub event: String,
+    /// When GitHub last updated the thread; compares as text with `ItemTriage::seen_at`.
+    pub updated_at: String,
 }
 
 #[derive(Serialize)]

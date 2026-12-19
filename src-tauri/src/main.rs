@@ -8,6 +8,7 @@ mod git_status;
 mod github;
 mod integrations;
 mod model;
+mod notifications;
 mod projects;
 mod themes;
 
@@ -288,7 +289,14 @@ async fn sync_repositories(
     repo_id: Option<i64>,
     background: Option<bool>,
 ) -> CommandResult<Dashboard> {
-    let background = background.unwrap_or(false);
+    sync(&state, repo_id, background.unwrap_or(false))
+        .await
+        .map_err(command_error)
+}
+
+/// Syncs every repository, or the one with `repo_id`. The notification poll
+/// calls it too, for the repositories its events point at.
+async fn sync(state: &AppState, repo_id: Option<i64>, background: bool) -> Result<Dashboard> {
     async {
         let _guard = state.sync.lock().await;
         let repos = db::repositories(&state.db).await?;
@@ -324,7 +332,6 @@ async fn sync_repositories(
         db::dashboard(&state.db).await
     }
     .await
-    .map_err(command_error)
 }
 
 /// Shows a sync failure on its repository. Holding back for the quota is not
@@ -716,6 +723,7 @@ fn main() {
     builder
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_opener::init())
+        .plugin(tauri_plugin_notification::init())
         .setup(|app| {
             let directory = app.path().app_data_dir()?;
             std::fs::create_dir_all(&directory)?;
@@ -729,6 +737,7 @@ fn main() {
                 sync: Mutex::new(()),
                 launch: Mutex::new(()),
             });
+            notifications::start(app.handle());
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
@@ -767,6 +776,9 @@ fn main() {
             read_run,
             themes::theme_files,
             themes::font_families,
+            notifications::notification_settings,
+            notifications::save_notification_settings,
+            notifications::set_badge,
         ])
         .run(tauri::generate_context!())
         .expect("Could not start GitDeck");

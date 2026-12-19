@@ -1,5 +1,5 @@
 import type { CSSProperties } from 'react'
-import { CircleCheck, CircleDot, GitMerge, GitPullRequest, GitPullRequestClosed, GitPullRequestDraft, Moon, PenLine, User, UserCheck, AlarmClock } from 'lucide-react'
+import { AtSign, MessageSquare, CircleCheck, CircleDot, Eye, GitMerge, GitPullRequest, GitPullRequestClosed, GitPullRequestDraft, Moon, PenLine, User, UserCheck, AlarmClock } from 'lucide-react'
 import type { WorkItem } from '@/api'
 import { Avatar, AvatarFallback, AvatarImage } from '@/components/ui/avatar'
 import { Badge, type BadgeVariant } from '@/components/ui/badge'
@@ -34,12 +34,12 @@ export function WorkStatus({ item }: { item: Pick<WorkItem, 'kind' | 'state'> })
   return <Badge variant={stateTone(item).badge}><Icon strokeWidth={2} aria-hidden="true" />{stateLabels[item.state]}</Badge>
 }
 
-const reasonIcons = { 'snooze-ended': AlarmClock, snoozed: Moon, assigned: UserCheck, yours: PenLine, author: User }
+const reasonIcons = { 'snooze-ended': AlarmClock, snoozed: Moon, mention: AtSign, 'review-requested': Eye, comment: MessageSquare, assigned: UserCheck, yours: PenLine, author: User }
 
-/** Why an item is in the inbox. Snooze ended and your own work use the accent. */
+/** Why an item is in the inbox. Snooze ended, notification events and your own work use the accent. */
 export function ReasonChip({ reason }: { reason: Reason }) {
   const Icon = reasonIcons[reason.kind]
-  const variant: BadgeVariant = reason.kind === 'snooze-ended' ? 'warning' : reason.kind === 'assigned' || reason.kind === 'yours' ? 'accent' : 'chip'
+  const variant: BadgeVariant = reason.kind === 'snooze-ended' ? 'warning' : reason.kind === 'snoozed' || reason.kind === 'author' ? 'chip' : 'accent'
   return <Badge variant={variant} className="min-w-0"><Icon strokeWidth={2} aria-hidden="true" /><span className="truncate">{reason.label}</span></Badge>
 }
 

@@ -56,6 +56,7 @@ pub async fn dashboard(db: &SqlitePool) -> Result<Dashboard> {
         triage: sqlx::query_as("SELECT * FROM item_triage")
             .fetch_all(&mut *snapshot)
             .await?,
+        notifications: crate::notifications::notified(&mut *snapshot, None).await?,
     };
     snapshot.commit().await?;
     Ok(data)
