@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { highlight, languageOf } from './highlight'
+import { highlight, languageOf, tokenLines } from './highlight'
 
 describe('languageOf', () => {
   it('reads the language from the extension or the file name', () => {
@@ -14,19 +14,25 @@ describe('languageOf', () => {
 describe('highlight', () => {
   const code = 'const answer = "yes"\nconst other = 2\n'
 
-  it('colors the keyword on every line, at offsets into the text', async () => {
-    const ranges = await highlight(code, 'a.ts', false)
+  it('colors the keyword on every line with the theme variable, at offsets into the text', async () => {
+    const ranges = await highlight(code, 'a.ts')
     const keywords = ranges.filter(range => code.slice(range.from, range.to) === 'const')
     expect(keywords.map(range => range.from)).toEqual([0, code.indexOf('const other')])
-    expect(keywords[0].color).toMatch(/^#[0-9a-f]{6}$/i)
-  })
-
-  it('uses other colors for the dark theme', async () => {
-    const [light, dark] = await Promise.all([highlight(code, 'a.ts', false), highlight(code, 'a.ts', true)])
-    expect(dark[0].color).not.toBe(light[0].color)
+    expect(keywords[0].color).toBe('var(--token-keyword)')
+    expect(ranges.find(range => code.slice(range.from, range.to).includes('yes'))?.color).toMatch(/^var\(--token-string/)
   })
 
   it('leaves an unknown language uncolored', async () => {
-    expect(await highlight(code, 'notes.xyz', false)).toEqual([])
+    expect(await highlight(code, 'notes.xyz')).toEqual([])
+  })
+})
+
+describe('tokenLines', () => {
+  it('returns the tokens of each line, plain text without a color', async () => {
+    const lines = await tokenLines('x = 1\n# note', 'a.py')
+    expect(lines).toHaveLength(2)
+    expect(lines.map(line => line.map(token => token.text).join(''))).toEqual(['x = 1', '# note'])
+    expect(lines[0][0].color).toBeUndefined()
+    expect(lines[1].some(token => token.color === 'var(--token-comment)')).toBe(true)
   })
 })

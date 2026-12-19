@@ -53,6 +53,21 @@ describe('parseThemeFile', () => {
   })
 })
 
+describe('code colors', () => {
+  it('derive from the status colors of a built-in theme', () => {
+    const colors = resolveColors(builtinThemes.find(set => set.id === 'one-dark-pro')!)
+    expect(colors['token-keyword']).toBe(colors.violet)
+    expect(colors['token-string']).toBe(colors.success)
+    expect(colors['token-comment']).toBe(colors['muted-foreground'])
+  })
+
+  it('can be set by a custom theme file', () => {
+    const { set, problems } = parseThemeFile('code.json', JSON.stringify({ background: '#202020', foreground: '#e0e0e0', colors: { 'token-keyword': '#ff00ff' } }))
+    expect(problems.filter(problem => problem.message.includes('unknown'))).toEqual([])
+    expect(resolveColors(set!)['token-keyword']).toBe('#ff00ff')
+  })
+})
+
 describe('contrastProblems', () => {
   it.each(builtinThemes.map(set => [set.name, set] as const))('finds none in the built-in theme %s', (_name, set) => {
     expect(contrastProblems(resolveColors(set))).toEqual([])

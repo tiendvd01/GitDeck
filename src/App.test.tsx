@@ -21,6 +21,7 @@ const api = vi.hoisted(() => ({
   markSeen: vi.fn(),
   actions: vi.fn(),
   itemDetails: vi.fn(),
+  pullFiles: vi.fn(async () => []),
   repoLabels: vi.fn(),
   repoPeople: vi.fn(),
   setOpen: vi.fn(),

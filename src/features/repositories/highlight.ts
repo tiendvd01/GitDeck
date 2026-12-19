@@ -1,9 +1,14 @@
-import { bundledLanguages, createHighlighter, type BundledLanguage } from 'shiki'
+import { bundledLanguages, createCssVariablesTheme, createHighlighter, type BundledLanguage } from 'shiki'
 import { createJavaScriptRegexEngine } from 'shiki/engine/javascript'
 
 export type ColorRange = { from: number; to: number; color: string }
+/** A piece of one line of code; `color` is a CSS color such as var(--token-keyword), absent for plain text. */
+export type CodeToken = { text: string; color?: string }
 
-const themes = { light: 'github-light', dark: 'github-dark' } as const
+// Colors are the app theme's own variables (var(--token-keyword), plain text var(--foreground)),
+// so code follows the theme, custom ones included, and changes with it without coloring again.
+const theme = createCssVariablesTheme({ name: 'gitdeck', variablePrefix: '--' })
+const plain = 'var(--foreground)'
 let highlighter: ReturnType<typeof createHighlighter> | undefined
 
 /** Shiki's language for a file, from its extension or its whole name (Dockerfile, Makefile). */
@@ -12,20 +17,28 @@ export function languageOf(path: string) {
   return [name.slice(name.lastIndexOf('.') + 1), name].find(id => Object.hasOwn(bundledLanguages, id)) as BundledLanguage | undefined
 }
 
-/**
- * The colored spans of `text`, as offsets into it. `text` must use \n line ends, so the offsets
- * match a CodeMirror document. Empty for an unknown language; text in the theme's plain color is left out.
- */
-export async function highlight(text: string, path: string, dark: boolean): Promise<ColorRange[]> {
+/** The tokens of each line of `text` (\n line ends), or none for an unknown language. */
+export async function tokenLines(text: string, path: string): Promise<CodeToken[][]> {
   const lang = languageOf(path)
   if (!lang) return []
   // The JavaScript regex engine: the app's CSP does not allow the default engine's WebAssembly.
-  highlighter ??= createHighlighter({ themes: Object.values(themes), langs: [], engine: createJavaScriptRegexEngine({ forgiving: true }) })
+  highlighter ??= createHighlighter({ themes: [theme], langs: [], engine: createJavaScriptRegexEngine({ forgiving: true }) })
   const shiki = await highlighter
   await shiki.loadLanguage(lang)
-  const theme = themes[dark ? 'dark' : 'light']
-  const plain = shiki.getTheme(theme).fg.toLowerCase()
-  return shiki.codeToTokensBase(text, { lang, theme }).flat().flatMap(token =>
-    token.color && token.color.toLowerCase() !== plain && token.content.trim()
-      ? [{ from: token.offset, to: token.offset + token.content.length, color: token.color }] : [])
+  return shiki.codeToTokensBase(text, { lang, theme }).map(line => line.map(token =>
+    token.color && token.color !== plain && token.content.trim() ? { text: token.content, color: token.color } : { text: token.content }))
+}
+
+/** The colored spans of `text` (\n line ends) as offsets into it, for CodeMirror. Empty for an unknown language. */
+export async function highlight(text: string, path: string): Promise<ColorRange[]> {
+  const ranges: ColorRange[] = []
+  let offset = 0
+  for (const line of await tokenLines(text, path)) {
+    for (const token of line) {
+      if (token.color) ranges.push({ from: offset, to: offset + token.text.length, color: token.color })
+      offset += token.text.length
+    }
+    offset += 1 // the \n
+  }
+  return ranges
 }

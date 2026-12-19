@@ -6,12 +6,11 @@ import { errorText } from '@/lib/format'
 // CodeMirror and Shiki load when the first diff opens.
 const ChangeDiff = lazy(() => import('./change-diff'))
 
-/** Both versions of a file. `message` stands in for them; `lines` numbers the rows when they are only parts of the file. */
+/** Both versions of a file. `message` stands in for them. */
 export type DiffContent = {
   original: string
   modified: string
   message?: string
-  lines?: { original: (number | null)[]; modified: (number | null)[] }
 }
 
 // CodeMirror counts every line end as one character; one form keeps Shiki's offsets in step with it.
@@ -36,6 +35,6 @@ export function ChangeDialog({ title, read, onClose }: { title: string; read: ()
       : !diff ? reading
       : diff.message ? <p className="text-xs">{diff.message}</p>
       : diff.original === diff.modified ? <p className="text-xs">No differences.</p>
-      : <Suspense fallback={reading}><ChangeDiff path={title} original={diff.original} modified={diff.modified} lines={diff.lines} /></Suspense>}
+      : <Suspense fallback={reading}><ChangeDiff path={title} original={diff.original} modified={diff.modified} /></Suspense>}
   </AppDialog>
 }

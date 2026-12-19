@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState, type Dispatch, type ReactNode, type SetStateAction } from 'react'
 import {
-  Archive, ArchiveRestore, Check, ChevronDown, CircleCheck, CircleDot, CircleX, Clock, Copy, Ellipsis, ExternalLink, FileDiff, GitBranch,
+  Archive, ArchiveRestore, Check, ChevronDown, ChevronRight, CircleCheck, CircleDot, CircleX, Clock, Copy, Ellipsis, ExternalLink, FileDiff, GitBranch,
   GitCommitHorizontal, GitMerge, GitPullRequest, Layers, Mail, MailOpen, Maximize2, MessageSquare, Minimize2, Moon,
   PanelRightClose, Pin, PinOff, Tag, Terminal, UserPlus, X, type LucideIcon,
 } from 'lucide-react'
@@ -10,6 +10,7 @@ import remarkGfm from 'remark-gfm'
 import { api, type ActionOption, type Check as CheckRun, type Dashboard, type ItemDetails, type ItemEvent, type Label, type MergeMethod, type Person, type WorkItem } from '@/api'
 import { FormDialog } from '@/components/shared/form-dialog'
 import { FormField } from '@/components/shared/form-field'
+import { Notice } from '@/components/shared/notice'
 import { SearchInput } from '@/components/shared/search-input'
 import { Button, IconButton } from '@/components/ui/button'
 import { NativeSelect } from '@/components/ui/native-select'
@@ -19,7 +20,7 @@ import type { Command } from '@/features/workspace/command-palette'
 import { errorText, relativeTime, untilTime } from '@/lib/format'
 import { cn } from '@/lib/utils'
 import { snoozePresets, type ItemInfo } from './triage'
-import { PullFileDialog } from './pull-diff'
+import { LARGE_PATCH_ROWS, PatchView, usePullPatches } from './pull-diff'
 import { linkReferences } from './references'
 import { UserAvatar, WorkKindIcon, WorkStatus } from './work-item-meta'
 
@@ -271,21 +272,29 @@ const changeLetters: Record<string, { letter: string; className: string }> = {
 
 function Files({ details, onOpenLink }: { details: ItemDetails; onOpenLink: (url: string) => void }) {
   const pull = details.pull!
-  const [opened, setOpened] = useState<string | null>(null)
+  const { files, error, retry } = usePullPatches(details)
+  // Only the files the user folded or unfolded; the rest are open unless their patch is large.
+  const [toggled, setToggled] = useState<Record<string, boolean>>({})
   return <div className="flex flex-col gap-1">
-    <AnimatePresence>
-      {opened && <PullFileDialog details={details} path={opened} onClose={() => setOpened(null)} />}
-    </AnimatePresence>
+    {error ? <Notice notice={{ message: error, error: true, action: { label: 'Try again', run: retry } }} />
+      : !files && <p className="text-xs text-muted-foreground">Reading changes…</p>}
     <ul aria-label="Changed files" className="flex flex-col">
-      {pull.files.map(file => {
+      {pull.files.map((file, index) => {
         const change = changeLetters[file.changeType] ?? { letter: 'M', className: 'text-warning' }
+        // A file past the first 100 is missing from the patches GitHub sends: no text diff for it.
+        const patch = files && (files.get(file.path) ?? null)
+        const open = toggled[file.path] ?? (patch?.split('\n').length ?? 0) <= LARGE_PATCH_ROWS
+        const id = `patch-${index}`
         return <li key={file.path}>
-          <button type="button" onClick={() => setOpened(file.path)} title={`${file.path} · ${file.changeType}`}
+          <button type="button" aria-expanded={open} aria-controls={open ? id : undefined} title={`${file.path} · ${file.changeType}`}
+            onClick={() => setToggled(current => ({ ...current, [file.path]: !open }))}
             className="flex h-7 w-full items-center gap-2 rounded-md px-1.5 text-left font-mono text-[length:var(--code-font-size,11.5px)] outline-none hover:bg-accent focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset">
+            <ChevronRight size={13} aria-hidden="true" className={cn('shrink-0 text-muted-foreground transition-transform', open && 'rotate-90')} />
             <span className={cn('w-3 shrink-0 text-center font-semibold', change.className)}>{change.letter}</span>
             <span className="min-w-0 flex-1 truncate">{file.path}</span>
             <span className="text-success tabular-nums">+{file.additions}</span><span className="text-destructive tabular-nums">-{file.deletions}</span>
           </button>
+          {open && files && <PatchView id={id} path={file.path} patch={patch} />}
         </li>
       })}
     </ul>

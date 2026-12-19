@@ -19,44 +19,34 @@ function colorMarks(ranges: ColorRange[]) {
   return EditorView.decorations.of(Decoration.set(ranges.map(range => mark(range.color).range(range.from, range.to))))
 }
 
-/** The gutter for a side whose rows are not lines 1, 2, 3… of the file: its own numbers, and ⋯ for a gap. */
-function numbered(lines?: (number | null)[]) {
-  if (!lines) return lineNumbers()
-  // CodeMirror sizes the gutter with a number past the last row: the last number is the widest.
-  return lineNumbers({ formatNumber: row => lines[row - 1] === null ? '⋯' : String(lines[row - 1] ?? lines.at(-1) ?? '') })
-}
-
-/** Read-only side-by-side diff. `original` and `modified` use \n line ends. `lines` numbers the rows of partial text. */
-export default function ChangeDiff({ path, original, modified, lines }: {
-  path: string
-  original: string
-  modified: string
-  lines?: { original: (number | null)[]; modified: (number | null)[] }
-}) {
+/** Read-only side-by-side diff. `original` and `modified` use \n line ends. */
+export default function ChangeDiff({ path, original, modified }: { path: string; original: string; modified: string }) {
   const host = useRef<HTMLDivElement>(null)
 
   useEffect(() => {
     const dark = document.documentElement.classList.contains('dark')
     const colors = new Compartment()
-    const extensions = [EditorState.readOnly.of(true), EditorView.editable.of(false), EditorView.theme(look, { dark }), colors.of([])]
+    const extensions = [EditorState.readOnly.of(true), EditorView.editable.of(false), lineNumbers(), EditorView.theme(look, { dark }), colors.of([])]
     const view = new MergeView({
       parent: host.current!,
-      a: { doc: original, extensions: [extensions, numbered(lines?.original)] },
-      b: { doc: modified, extensions: [extensions, numbered(lines?.modified)] },
+      a: { doc: original, extensions },
+      b: { doc: modified, extensions },
+      // Changed lines keep their background; the 2px underline under changed text is off.
+      highlightChanges: false,
       collapseUnchanged: { margin: 3, minSize: 4 },
     })
     let live = true
     // The text shows at once; colors arrive when Shiki has loaded the grammar.
     if (original.length + modified.length <= HIGHLIGHT_CHARS) {
       for (const [editor, text] of [[view.a, original], [view.b, modified]] as const) {
-        highlight(text, path, dark).then(
+        highlight(text, path).then(
           ranges => { if (live && ranges.length) editor.dispatch({ effects: colors.reconfigure(colorMarks(ranges)) }) },
           () => { /* A grammar that fails leaves the text uncolored. */ },
         )
       }
     }
     return () => { live = false; view.destroy() }
-  }, [path, original, modified, lines])
+  }, [path, original, modified])
 
   // Focusable so the keyboard scrolls the dialog.
   return <div ref={host} tabIndex={0} role="group" aria-label={`Changes in ${path}`}

@@ -9,6 +9,7 @@ import { checksSummary, Inspector } from './inspector'
 // Every GitHub call is a fake: no test reaches the network or a real issue or pull request.
 const api = vi.hoisted(() => ({
   itemDetails: vi.fn(),
+  pullFiles: vi.fn(async () => []),
   repoLabels: vi.fn(),
   repoPeople: vi.fn(),
   markReady: vi.fn(),

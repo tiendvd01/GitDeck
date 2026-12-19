@@ -63,6 +63,16 @@ const roles = {
   warning: pick('#9a6700', '#e3b341'), // running, expiring
   violet: pick('#8250df', '#bc8cff'), // merged, completed
   draft: pick('#5e666f', '#9ea7b3'), // draft, pending
+  // Code syntax, read by Shiki as var(--token-*); plain code text is foreground.
+  'token-keyword': same('violet'),
+  'token-string': same('success'),
+  'token-string-expression': same('token-string'),
+  'token-comment': same('muted-foreground'),
+  'token-constant': same('warning'),
+  'token-function': same('primary'),
+  'token-parameter': same('foreground'),
+  'token-punctuation': same('subtle-foreground'),
+  'token-link': same('primary'),
 } satisfies Record<string, Derive>
 
 export type ColorKey = keyof typeof roles

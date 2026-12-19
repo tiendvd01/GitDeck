@@ -54,6 +54,15 @@
   --color-violet: var(--violet);
   --color-draft: var(--draft);
   --color-scrim: var(--scrim);
+  --color-token-keyword: var(--token-keyword);
+  --color-token-string: var(--token-string);
+  --color-token-string-expression: var(--token-string-expression);
+  --color-token-comment: var(--token-comment);
+  --color-token-constant: var(--token-constant);
+  --color-token-function: var(--token-function);
+  --color-token-parameter: var(--token-parameter);
+  --color-token-punctuation: var(--token-punctuation);
+  --color-token-link: var(--token-link);
 }
 
 @layer base {
