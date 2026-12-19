@@ -18,6 +18,15 @@ describe('ChangeDiff', () => {
     expect(container.querySelector('.cm-mergeView')).toBeNull()
   })
 
+  it('numbers the rows of partial text with the file line numbers', () => {
+    const { container } = render(<ChangeDiff path="notes.xyz" original={'a\n\nz'} modified={'b\n\nz'}
+      lines={{ original: [10, null, 200], modified: [10, null, 201] }} />)
+    const [left, right] = [...container.querySelectorAll('.cm-lineNumbers')].map(gutter =>
+      [...gutter.querySelectorAll('.cm-gutterElement')].slice(1).map(element => element.textContent))
+    expect(left).toEqual(['10', '⋯', '200'])
+    expect(right).toEqual(['10', '⋯', '201'])
+  })
+
   it('folds long unchanged stretches', () => {
     const lines = Array.from({ length: 60 }, (_, index) => `line ${index}`)
     const { container } = render(<ChangeDiff path="notes.xyz" original={lines.join('\n')} modified={[...lines.slice(0, 59), 'changed'].join('\n')} />)

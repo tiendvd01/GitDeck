@@ -63,6 +63,8 @@ export type ItemEvent = {
   url: string | null
 }
 export type Check = { name: string; state: 'success' | 'failure' | 'pending' | 'skipped'; url: string | null }
+/** A changed file of a pull request; GitHub sends no patch for a binary file, a very large diff or a plain rename. */
+export type PullFilePatch = { path: string; patch: string | null }
 export type FileChange = { path: string; additions: number; deletions: number; changeType: string }
 export type PullDetails = {
   base: string
@@ -274,6 +276,7 @@ export const api = {
   t3LinkPrefix: () => invoke<string | null>('integration_settings'),
   saveT3Link: (exampleLink: string) => invoke<void>('save_t3_link', { exampleLink }),
   itemDetails: (url: string) => invoke<ItemDetails>('item_details', { url }),
+  pullFiles: (url: string) => invoke<PullFilePatch[]>('pull_files', { url }),
   repoLabels: (repo: string, search: string) => invoke<Label[]>('repo_labels', { repo, search }),
   repoPeople: (repo: string, search: string) => invoke<Person[]>('repo_people', { repo, search }),
   // Write actions: they change the issue or pull request on GitHub.

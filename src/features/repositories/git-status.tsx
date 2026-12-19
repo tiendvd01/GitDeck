@@ -1,7 +1,7 @@
 import { useState } from 'react'
 import { AnimatePresence } from 'motion/react'
 import { ArrowDown, ArrowUp, GitBranch, GitCommitHorizontal, RefreshCw } from 'lucide-react'
-import type { GitChange, GitStatus } from '@/api'
+import { api, type FileDiff, type GitChange, type GitStatus } from '@/api'
 import { Notice } from '@/components/shared/notice'
 import { Badge } from '@/components/ui/badge'
 import { IconButton } from '@/components/ui/button'
@@ -23,6 +23,10 @@ const kindLetters: Record<GitChange['kind'], string> = {
 const kindTones: Record<GitChange['kind'], string> = {
   modified: 'text-warning', added: 'text-success', deleted: 'text-destructive', renamed: 'text-primary',
   copied: 'text-primary', untracked: 'text-success', conflicted: 'text-destructive',
+}
+const unavailable: Record<NonNullable<FileDiff['unavailable']>, string> = {
+  binary: 'Binary file. GitDeck shows changes for text files only.',
+  'too-large': 'This file is larger than 1 MB. Open it in your editor to see the changes.',
 }
 const areaLabels: Record<GitChange['area'], string> = {
   staged: 'Staged', unstaged: 'Changed', untracked: 'Untracked', conflicted: 'Conflict',
@@ -93,7 +97,11 @@ export function GitStatusPanel({ status, checking, onRefresh }: { status?: GitSt
     {status?.error && <Notice notice={{ message: status.error, error: true }} />}
 
     <AnimatePresence>
-      {status && opened && <ChangeDialog repoId={status.repositoryId} change={opened} onClose={() => setOpened(null)} />}
+      {status && opened && <ChangeDialog title={opened.path} onClose={() => setOpened(null)}
+        read={async () => {
+          const diff = await api.gitFileDiff(status.repositoryId, opened)
+          return { ...diff, message: diff.unavailable ? unavailable[diff.unavailable] : undefined }
+        }} />}
     </AnimatePresence>
   </div>
 }

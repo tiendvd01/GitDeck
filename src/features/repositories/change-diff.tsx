@@ -19,18 +19,30 @@ function colorMarks(ranges: ColorRange[]) {
   return EditorView.decorations.of(Decoration.set(ranges.map(range => mark(range.color).range(range.from, range.to))))
 }
 
-/** Read-only side-by-side diff. `original` and `modified` use \n line ends. */
-export default function ChangeDiff({ path, original, modified }: { path: string; original: string; modified: string }) {
+/** The gutter for a side whose rows are not lines 1, 2, 3… of the file: its own numbers, and ⋯ for a gap. */
+function numbered(lines?: (number | null)[]) {
+  if (!lines) return lineNumbers()
+  // CodeMirror sizes the gutter with a number past the last row: the last number is the widest.
+  return lineNumbers({ formatNumber: row => lines[row - 1] === null ? '⋯' : String(lines[row - 1] ?? lines.at(-1) ?? '') })
+}
+
+/** Read-only side-by-side diff. `original` and `modified` use \n line ends. `lines` numbers the rows of partial text. */
+export default function ChangeDiff({ path, original, modified, lines }: {
+  path: string
+  original: string
+  modified: string
+  lines?: { original: (number | null)[]; modified: (number | null)[] }
+}) {
   const host = useRef<HTMLDivElement>(null)
 
   useEffect(() => {
     const dark = document.documentElement.classList.contains('dark')
     const colors = new Compartment()
-    const extensions = [EditorState.readOnly.of(true), EditorView.editable.of(false), lineNumbers(), EditorView.theme(look, { dark }), colors.of([])]
+    const extensions = [EditorState.readOnly.of(true), EditorView.editable.of(false), EditorView.theme(look, { dark }), colors.of([])]
     const view = new MergeView({
       parent: host.current!,
-      a: { doc: original, extensions },
-      b: { doc: modified, extensions },
+      a: { doc: original, extensions: [extensions, numbered(lines?.original)] },
+      b: { doc: modified, extensions: [extensions, numbered(lines?.modified)] },
       collapseUnchanged: { margin: 3, minSize: 4 },
     })
     let live = true
@@ -44,7 +56,7 @@ export default function ChangeDiff({ path, original, modified }: { path: string;
       }
     }
     return () => { live = false; view.destroy() }
-  }, [path, original, modified])
+  }, [path, original, modified, lines])
 
   // Focusable so the keyboard scrolls the dialog.
   return <div ref={host} tabIndex={0} role="group" aria-label={`Changes in ${path}`}

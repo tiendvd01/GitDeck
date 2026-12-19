@@ -4,7 +4,7 @@ use anyhow::{anyhow, bail, Context, Result};
 use async_trait::async_trait;
 use chrono::{DateTime, Utc};
 use reqwest::{header::HeaderMap, Client, RequestBuilder, Response, StatusCode, Url};
-use serde::{de::DeserializeOwned, Deserialize};
+use serde::{de::DeserializeOwned, Deserialize, Serialize};
 
 use crate::model::Repository;
 
@@ -299,6 +299,14 @@ const RETRY_DELAYS: [Duration; 2] = if cfg!(test) {
     [Duration::from_millis(250), Duration::from_secs(1)]
 };
 
+/// A changed file of a pull request. GitHub sends no patch for a binary file, a very large diff or a plain rename.
+#[derive(Debug, Deserialize, Serialize)]
+pub struct PullFile {
+    #[serde(rename(deserialize = "filename"))]
+    pub path: String,
+    pub patch: Option<String>,
+}
+
 pub struct GitHub {
     client: Client,
     api_base: String,
@@ -573,6 +581,14 @@ impl GitHub {
                 .unwrap_or(60),
         })
     }
+
+    /// The first 100 changed files of a pull request with their patches, as GitHub's Files changed shows them.
+    pub async fn pull_files(&self, slug: &str, number: i64, token: &str) -> Result<Vec<PullFile>> {
+        let (files, ..) = self
+            .get(&format!("repos/{slug}/pulls/{number}/files"), &[("per_page", "100")], Some(token), None)
+            .await?;
+        files.context("GitHub returned no data")
+    }
 }
 
 #[async_trait]
@@ -773,6 +789,21 @@ mod tests {
         let received = received.lock().unwrap();
         assert_eq!(received[0].method, "GET");
         assert_eq!(received[0].path, "/repos/owner/repo");
+        assert_eq!(received[0].headers["authorization"], "Bearer token");
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn reads_the_patches_of_a_pull_request() -> Result<()> {
+        let body = r#"[{"filename": "src/app.tsx", "status": "modified", "patch": "@@ -1 +1 @@\n-a\n+b"},
+            {"filename": "logo.png", "status": "added"}]"#;
+        let (base, received) = serve(vec![reply("200 OK", &[], body)]).await;
+        let files = GitHub::at(&base)?.pull_files("owner/repo", 42, "token").await?;
+        assert_eq!(files[0].path, "src/app.tsx");
+        assert_eq!(files[0].patch.as_deref(), Some("@@ -1 +1 @@\n-a\n+b"));
+        assert_eq!((files[1].path.as_str(), &files[1].patch), ("logo.png", &None));
+        let received = received.lock().unwrap();
+        assert_eq!(received[0].path, "/repos/owner/repo/pulls/42/files?per_page=100");
         assert_eq!(received[0].headers["authorization"], "Bearer token");
         Ok(())
     }

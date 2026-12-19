@@ -19,6 +19,7 @@ import type { Command } from '@/features/workspace/command-palette'
 import { errorText, relativeTime, untilTime } from '@/lib/format'
 import { cn } from '@/lib/utils'
 import { snoozePresets, type ItemInfo } from './triage'
+import { PullFileDialog } from './pull-diff'
 import { linkReferences } from './references'
 import { UserAvatar, WorkKindIcon, WorkStatus } from './work-item-meta'
 
@@ -270,13 +271,17 @@ const changeLetters: Record<string, { letter: string; className: string }> = {
 
 function Files({ details, onOpenLink }: { details: ItemDetails; onOpenLink: (url: string) => void }) {
   const pull = details.pull!
+  const [opened, setOpened] = useState<string | null>(null)
   return <div className="flex flex-col gap-1">
+    <AnimatePresence>
+      {opened && <PullFileDialog details={details} path={opened} onClose={() => setOpened(null)} />}
+    </AnimatePresence>
     <ul aria-label="Changed files" className="flex flex-col">
       {pull.files.map(file => {
         const change = changeLetters[file.changeType] ?? { letter: 'M', className: 'text-warning' }
         return <li key={file.path}>
-          <button type="button" onClick={() => onOpenLink(`${details.url}/files`)} title={`${file.path} · ${file.changeType}`}
-            className="flex h-7 w-full items-center gap-2 rounded-md px-1.5 text-left font-mono text-[length:var(--code-font-size,11.5px)] hover:bg-accent">
+          <button type="button" onClick={() => setOpened(file.path)} title={`${file.path} · ${file.changeType}`}
+            className="flex h-7 w-full items-center gap-2 rounded-md px-1.5 text-left font-mono text-[length:var(--code-font-size,11.5px)] outline-none hover:bg-accent focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset">
             <span className={cn('w-3 shrink-0 text-center font-semibold', change.className)}>{change.letter}</span>
             <span className="min-w-0 flex-1 truncate">{file.path}</span>
             <span className="text-success tabular-nums">+{file.additions}</span><span className="text-destructive tabular-nums">-{file.deletions}</span>
