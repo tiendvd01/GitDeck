@@ -20,6 +20,7 @@ import { SyncBanner, Welcome } from '@/features/workspace/states'
 import { errorText } from '@/lib/format'
 import { handleZoomKey } from '@/lib/display'
 import { isMac, isTyping, keys } from '@/lib/platform'
+import { syncDue } from '@/lib/sync-schedule'
 import { useTheme } from '@/lib/theme'
 
 type Modal = { type: 't3' }
@@ -100,6 +101,8 @@ export function App() {
   const syncLock = useRef(false)
   const launchLock = useRef(false)
   const syncStarted = useRef(false)
+  /** When the last sync of any kind ended; the background schedule counts from it. */
+  const lastSyncAt = useRef(0)
   /** Items the user marked unread while open; they stay unread until another item is opened. */
   const keepUnread = useRef(new Set<number>())
   const goPending = useRef(0)
@@ -176,12 +179,12 @@ export function App() {
     }
   }, [])
 
-  const sync = useCallback(async (repoId: number | null = null, quiet = false) => {
+  const sync = useCallback(async (repoId: number | null = null, quiet = false, background = false) => {
     if (syncLock.current || !desktop) return
     syncLock.current = true
     setSyncing(true)
     try {
-      const result = await api.sync(repoId)
+      const result = await api.sync(repoId, background)
       setData(result)
       const failures = result.repositories.filter(repo => (repoId === null || repo.id === repoId) && repo.syncError)
       if (!quiet) setNotice(failures.length
@@ -192,6 +195,7 @@ export function App() {
     } finally {
       setSyncing(false)
       syncLock.current = false
+      lastSyncAt.current = Date.now()
     }
   }, [])
 
@@ -204,9 +208,18 @@ export function App() {
 
   useEffect(() => {
     if (!desktop || !data.repositories.length) return
-    if (!syncStarted.current) { syncStarted.current = true; void sync(null, true) }
-    const timer = window.setInterval(() => { if (!document.hidden) void sync(null, true) }, 5 * 60_000)
-    return () => window.clearInterval(timer)
+    if (!syncStarted.current) { syncStarted.current = true; void sync(null, true, true) }
+    const check = () => {
+      if (syncDue({ lastSyncAt: lastSyncAt.current, now: Date.now(), focused: document.hasFocus(), hidden: document.hidden })) void sync(null, true, true)
+    }
+    const timer = window.setInterval(check, 30_000)
+    window.addEventListener('focus', check)
+    document.addEventListener('visibilitychange', check)
+    return () => {
+      window.clearInterval(timer)
+      window.removeEventListener('focus', check)
+      document.removeEventListener('visibilitychange', check)
+    }
   }, [data.repositories.length, sync])
 
   // Snoozes end on time without a sync.

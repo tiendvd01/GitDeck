@@ -191,7 +191,8 @@ export const api = {
   addRepositoryFolder: (path: string) => invoke<Repository>('add_repository_folder', { path }),
   gitStatus: (repoId: number) => invoke<GitStatus>('git_status', { repoId }),
   gitStatusStamps: () => invoke<{ repositoryId: number; stamp: string }[]>('git_status_stamps'),
-  sync: (repoId: number | null = null) => invoke<Dashboard>('sync_repositories', { repoId }),
+  /** `background` lets the backend skip repositories whose REST quota is nearly spent. */
+  sync: (repoId: number | null = null, background = false) => invoke<Dashboard>('sync_repositories', { repoId, background }),
   chooseCheckout: () => invoke<string | null>('choose_checkout'),
   setCheckout: (repoId: number, path: string | null) => invoke<void>('set_checkout', { repoId, path }),
   projects: (search: string) => invoke<ProjectRef[]>('github_projects', { search }),
