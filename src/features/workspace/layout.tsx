@@ -1,5 +1,5 @@
 import type { ReactNode, RefObject } from 'react'
-import { FolderGit2, FolderPlus, KanbanSquare, PanelLeft, RefreshCw, Settings, type LucideIcon } from 'lucide-react'
+import { ChartGantt, FolderGit2, FolderPlus, KanbanSquare, PanelLeft, RefreshCw, Settings, type LucideIcon } from 'lucide-react'
 import type { GitStatus, Repository } from '@/api'
 import { SearchInput } from '@/components/shared/search-input'
 import { Badge } from '@/components/ui/badge'
@@ -50,9 +50,9 @@ export function WorkspaceSidebar({ view, onView, board, onBoard, counts, reposit
   onAddFolder, login, syncing, updated, onSettings, width, onResize }: {
   view: InboxView
   onView: (view: InboxView) => void
-  /** The Board item: selected while the board is shown; title is the chosen GitHub project. */
-  board: { selected: boolean; title: string | null }
-  onBoard: () => void
+  /** The chosen GitHub project: selected while it is shown, as a board or a timeline. */
+  board: { selected: boolean; layout: 'board' | 'timeline'; title: string | null }
+  onBoard: (layout: 'board' | 'timeline') => void
   counts: Record<InboxView, ViewCount>
   repositories: Repository[]
   repoCounts: Map<number, number>
@@ -88,9 +88,14 @@ export function WorkspaceSidebar({ view, onView, board, onBoard, counts, reposit
         })}
       </div>
 
-      <div className="section-label px-2 pt-4 pb-1.5">Board</div>
-      <SidebarItem icon={KanbanSquare} label={board.title ?? 'GitHub project'} selected={board.selected} onClick={onBoard}
-        title={`${board.title ? `${board.title} · ` : ''}GitHub project board (${keys('⌘', '2')})`} />
+      <div className="section-label truncate px-2 pt-4 pb-1.5" title={board.title ?? undefined}>{board.title ?? 'GitHub project'}</div>
+      <div className="flex flex-col gap-px">
+        <SidebarItem icon={KanbanSquare} label="Board" selected={board.selected && board.layout === 'board'} onClick={() => onBoard('board')}
+          title={`GitHub project board (${keys('⌘', '2')})`} />
+        {/* Without a project there is nothing to place on a timeline yet. */}
+        {board.title && <SidebarItem icon={ChartGantt} label="Timeline" selected={board.selected && board.layout === 'timeline'} onClick={() => onBoard('timeline')}
+          title="GitHub project timeline" />}
+      </div>
 
       <div className="section-label flex items-center px-2 pt-4 pb-1">
         Repositories

@@ -211,6 +211,19 @@ describe('Detail panel layout', () => {
     expect(within(open).getByRole('separator', { name: 'Resize detail panel' })).toBeInTheDocument()
   })
 
+  it('shows the project as a board or a timeline from the sidebar', async () => {
+    localStorage.setItem('gitdeck.project', JSON.stringify({ owner: 'acme', number: 1, title: 'Widgets roadmap', filter: '' }))
+    await renderApp()
+    const sidebar = screen.getByRole('navigation', { name: 'Sidebar' })
+    fireEvent.click(within(sidebar).getByRole('button', { name: 'Timeline' }))
+    expect(await screen.findByRole('group', { name: 'Widgets roadmap timeline' })).toBeInTheDocument()
+    expect(within(sidebar).getByRole('button', { name: 'Timeline' })).toHaveAttribute('aria-current', 'page')
+    expect(JSON.parse(localStorage.getItem('gitdeck.project')!).layout).toBe('timeline')
+    fireEvent.click(within(sidebar).getByRole('button', { name: 'Board' }))
+    expect(await screen.findByRole('region', { name: 'In Progress' })).toBeInTheDocument()
+    expect(within(sidebar).getByRole('button', { name: 'Board' })).toHaveAttribute('aria-current', 'page')
+  })
+
   it('opens over the list with a backdrop in a narrow window', async () => {
     await renderApp({ wide: false })
     const open = await openItem('Widgets flicker')

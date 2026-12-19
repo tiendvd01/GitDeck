@@ -521,7 +521,11 @@ export function App() {
       t3={{ installing: installingWorkflow, onInstall: () => void installWorkflow(), onConfigure: () => openModal({ type: 't3' }), hasLink: !!t3LinkPrefix }} />
       : <>
         {layout.sidebar && <WorkspaceSidebar view={view} onView={next => setLayout({ view: next, mode: 'list' })} counts={counts}
-          board={{ selected: mode === 'board', title: project.selection?.title ?? null }} onBoard={() => setLayout({ mode: 'board' })}
+          board={{ selected: mode === 'board', layout: project.selection?.layout ?? 'board', title: project.selection?.title ?? null }}
+          onBoard={next => {
+            setLayout({ mode: 'board' })
+            if (project.selection && project.selection.layout !== next) project.choose({ ...project.selection, layout: next })
+          }}
           repositories={data.repositories} repoCounts={repoCounts} gitStatuses={git.statuses}
           selectedRepository={mode === 'list' ? repositoryId : null} onSelectRepository={id => { setRepositoryId(id); setLayout({ mode: 'list' }) }} onAddFolder={() => void addFolder()}
           login={login} syncing={isSyncing} updated={updated} onSettings={() => openSettings()}
