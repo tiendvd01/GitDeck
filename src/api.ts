@@ -75,7 +75,15 @@ export type PullDetails = {
   reviewers: { login: string; state: ReviewState | null }[]
   checks: Check[]
   files: FileChange[]
+  /** UNKNOWN while GitHub is still working it out. */
+  mergeable: 'MERGEABLE' | 'CONFLICTING' | 'UNKNOWN'
+  /** The methods the repository allows. */
+  mergeMethods: MergeMethod[]
+  /** The GitHub CLI account has write access to the repository. */
+  canMerge: boolean
+  viewerDidAuthor: boolean
 }
+export type MergeMethod = 'MERGE' | 'SQUASH' | 'REBASE'
 /** An issue or pull request as the preview shows it, read live from GitHub. */
 export type ItemDetails = {
   /** Node id, for the write actions. */
@@ -274,6 +282,11 @@ export const api = {
   setLabel: (id: string, labelId: string, on: boolean) => invoke<void>('set_label', { id, labelId, on }),
   setAssignee: (id: string, userId: string, on: boolean) => invoke<void>('set_assignee', { id, userId, on }),
   addComment: (id: string, body: string) => invoke<void>('add_comment', { id, body }),
+  mergePull: (id: string, method: MergeMethod) => invoke<void>('merge_pull', { id, method }),
+  /** Request changes needs a body. */
+  reviewPull: (id: string, event: 'APPROVE' | 'REQUEST_CHANGES', body = '') => invoke<void>('review_pull', { id, event, body }),
+  /** Closes (`open` false) or reopens an issue or a pull request. */
+  setOpen: (id: string, kind: ItemDetails['kind'], open: boolean) => invoke<void>('set_open', { id, kind, open }),
   /** Calls `handler` with the id of each item chosen in the macOS menu bar. Returns the function that stops listening. */
   onMenu: (handler: (id: string) => void) => {
     if (!desktop) return () => {}

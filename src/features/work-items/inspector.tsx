@@ -1,16 +1,21 @@
-import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react'
+import { useCallback, useEffect, useRef, useState, type Dispatch, type ReactNode, type SetStateAction } from 'react'
 import {
   Archive, ArchiveRestore, Check, ChevronDown, CircleCheck, CircleDot, CircleX, Clock, Copy, Ellipsis, ExternalLink, FileDiff, GitBranch,
   GitCommitHorizontal, GitMerge, GitPullRequest, Layers, Mail, MailOpen, Maximize2, MessageSquare, Minimize2, Moon,
   PanelRightClose, Pin, PinOff, Tag, Terminal, UserPlus, X, type LucideIcon,
 } from 'lucide-react'
+import { AnimatePresence } from 'motion/react'
 import ReactMarkdown from 'react-markdown'
 import remarkGfm from 'remark-gfm'
-import { api, type ActionOption, type Check as CheckRun, type Dashboard, type ItemDetails, type ItemEvent, type Label, type Person, type WorkItem } from '@/api'
+import { api, type ActionOption, type Check as CheckRun, type Dashboard, type ItemDetails, type ItemEvent, type Label, type MergeMethod, type Person, type WorkItem } from '@/api'
+import { FormDialog } from '@/components/shared/form-dialog'
+import { FormField } from '@/components/shared/form-field'
 import { SearchInput } from '@/components/shared/search-input'
 import { Button, IconButton } from '@/components/ui/button'
+import { NativeSelect } from '@/components/ui/native-select'
 import { MenuItem, Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover'
 import { launchableActions, useItemActions } from '@/features/sessions/work-sessions'
+import type { Command } from '@/features/workspace/command-palette'
 import { errorText, relativeTime, untilTime } from '@/lib/format'
 import { cn } from '@/lib/utils'
 import { snoozePresets, type ItemInfo } from './triage'
@@ -316,12 +321,16 @@ function T3Actions({ item, checkoutPath, data, pending, onLaunch, asMenu }: {
 
 type Tab = 'summary' | 'timeline' | 'code'
 
+const mergeMethodNames: Record<MergeMethod, string> = { MERGE: 'Create a merge commit', SQUASH: 'Squash and merge', REBASE: 'Rebase and merge' }
+const textareaStyles = 'min-h-20 w-full resize-y rounded-md border border-input bg-background px-2.5 py-2 text-[13px] font-normal outline-none focus-visible:border-ring focus-visible:ring-2 focus-visible:ring-ring'
+
 /**
  * The preview of an issue or pull request, laid out as GitHub's: header, branch and files, tabs (Summary, Timeline, Code) and a
- * comment box. Details load live from GitHub; write actions (ready for review, reviewers, labels, assignees, comments) change
- * the item on GitHub with the GitHub CLI account, then reload. Inbox actions (pin, read, archive, snooze) need a synced item.
+ * comment box. Details load live from GitHub; write actions (ready for review, reviewers, labels, assignees, comments, merge,
+ * review, close and reopen) change the item on GitHub with the GitHub CLI account, then reload. Inbox actions (pin, read,
+ * archive, snooze) need a synced item.
  */
-export function Inspector({ subject, info, data, compact = false, expanded, onToggleExpand, pending, snoozeOpen, onSnoozeOpenChange, onTriage, onOpenLink, onLaunch, onClose, onNotice }: {
+export function Inspector({ subject, info, data, compact = false, expanded, onToggleExpand, pending, snoozeOpen, onSnoozeOpenChange, onTriage, onOpenLink, onLaunch, onClose, onNotice, onChanged, onCommands }: {
   subject: PreviewSubject
   /** The synced work item, when the preview shows one: enables pin, read, archive, snooze and T3. */
   info?: ItemInfo
@@ -337,6 +346,10 @@ export function Inspector({ subject, info, data, compact = false, expanded, onTo
   onLaunch: (action: ActionOption) => void
   onClose?: () => void
   onNotice: (message: string, error?: boolean) => void
+  /** After a merge, review, close or reopen: the list row of the item is out of date. */
+  onChanged?: () => void
+  /** Receives the merge, review, close and reopen commands that work right now, for the command palette. */
+  onCommands?: Dispatch<SetStateAction<Command[]>>
 }) {
   const { details, error, loading, reload } = useItemDetails(subject.url)
   const [tab, setTab] = useState<Tab>('summary')
@@ -344,6 +357,8 @@ export function Inspector({ subject, info, data, compact = false, expanded, onTo
   const [composing, setComposing] = useState(false)
   const [comment, setComment] = useState('')
   const [busy, setBusy] = useState(false)
+  const [dialog, setDialog] = useState<'merge' | 'changes' | null>(null)
+  const [dialogError, setDialogError] = useState('')
   const [scrolled, setScrolled] = useState(false)
   const collapsible = useRef<HTMLDivElement>(null)
   // The snooze menu needs its button, so an open menu brings the full header back.
@@ -360,8 +375,8 @@ export function Inspector({ subject, info, data, compact = false, expanded, onTo
   const checkout = `gh pr checkout ${number}`
   const pad = compact ? 'px-[18px]' : 'px-[22px]'
 
-  /** Runs a write action on GitHub, then reloads the details. */
-  async function act(run: (id: string) => Promise<void>, done: string) {
+  /** Runs a write action on GitHub, then reloads the details. `fail` shows the error: a notice, unless a dialog shows its own. */
+  async function act(run: (id: string) => Promise<void>, done: string, fail = (message: string) => onNotice(message, true)) {
     if (!details || busy) return false
     setBusy(true)
     try {
@@ -370,10 +385,48 @@ export function Inspector({ subject, info, data, compact = false, expanded, onTo
       reload()
       return true
     } catch (failure) {
-      onNotice(errorText(failure), true)
+      fail(errorText(failure))
       return false
     } finally { setBusy(false) }
   }
+  /** As `act`, for merge, review, close and reopen: the list shows what they change, so the item's repository is synced too. */
+  async function change(run: (id: string) => Promise<void>, done: string, fail?: (message: string) => void) {
+    const changed = await act(run, done, fail)
+    if (changed) onChanged?.()
+    return changed
+  }
+  /** A dialog's action: a failure stays in the dialog, which a notice could not be dismissed behind. */
+  async function submit(run: (id: string) => Promise<void>, done: string) {
+    setDialogError('')
+    if (await change(run, done, setDialogError)) setDialog(null)
+  }
+  const openDialog = (next: 'merge' | 'changes') => { setDialogError(''); setDialog(next) }
+  const approve = () => void change(id => api.reviewPull(id, 'APPROVE'), 'Pull request approved.')
+  const setOpen = (open: boolean) => void change(id => api.setOpen(id, subject.kind, open), `${isPull ? 'Pull request' : 'Issue'} ${open ? 'reopened' : 'closed'}.`)
+
+  const kindName = isPull ? 'pull request' : 'issue'
+  const openNow = details?.state === 'open' || details?.state === 'draft'
+  const showMerge = !!pull && details?.state === 'open'
+  const mergeBlocked = !pull ? null
+    : pull.mergeable === 'CONFLICTING' ? `This pull request conflicts with ${pull.base}. Resolve the conflicts on ${pull.head}, then merge.`
+      : !pull.canMerge ? `Your GitHub CLI account cannot merge in ${repo}. Ask a maintainer for write access.` : null
+  // GitHub rejects a review of your own pull request.
+  const canReview = !!pull && openNow && !pull.viewerDidAuthor
+  const commands: Command[] = !details || busy ? [] : [
+    ...(showMerge && !mergeBlocked ? [{ id: 'merge-pull', title: 'Merge pull request…', run: () => openDialog('merge') }] : []),
+    ...(canReview ? [
+      { id: 'approve-pull', title: 'Approve pull request', run: approve },
+      { id: 'request-changes', title: 'Request changes…', run: () => openDialog('changes') },
+    ] : []),
+    ...(openNow ? [{ id: 'close-item', title: `Close ${kindName}`, run: () => setOpen(false) }] : []),
+    ...(details.state === 'closed' ? [{ id: 'reopen-item', title: `Reopen ${kindName}`, run: () => setOpen(true) }] : []),
+  ]
+  useEffect(() => {
+    if (!onCommands) return
+    onCommands(commands)
+    // Only while the list is still this one: a panel that is sliding out must not clear the list of the panel that replaced it.
+    return () => onCommands(current => current === commands ? [] : current)
+  }, [details, busy])
   const copy = (text: string, done: string) => void navigator.clipboard.writeText(text).then(() => onNotice(done), () => window.prompt('Copy', text))
   const loadLabels = useCallback((search: string) => api.repoLabels(repo, search), [repo])
   const loadPeople = useCallback((search: string) => api.repoPeople(repo, search), [repo])
@@ -417,7 +470,8 @@ export function Inspector({ subject, info, data, compact = false, expanded, onTo
           <span className="text-muted-foreground underline decoration-dotted underline-offset-2 group-hover:text-primary">#{number}</span>
           <ExternalLink size={12} className="shrink-0 text-muted-foreground group-hover:text-primary" aria-hidden="true" />
         </a>
-        <div className="ml-auto flex items-center gap-1.5">
+        {/* Wraps: at the panel's narrowest the buttons of an open pull request do not fit one row. */}
+        <div className="ml-auto flex flex-wrap items-center justify-end gap-1.5">
         {details && <Button variant="ghost" size="sm" aria-label={`${details.comments} comments`} title="Show the timeline" onClick={() => setTab('timeline')}>
           <MessageSquare size={14} />{details.comments}
         </Button>}
@@ -425,6 +479,16 @@ export function Inspector({ subject, info, data, compact = false, expanded, onTo
           onClick={() => void act(api.markReady, 'Marked ready for review.')}>
           <GitPullRequest size={13} />Ready for review
         </Button>}
+        {showMerge && <Button disabled={busy || !!mergeBlocked} aria-describedby={mergeBlocked ? 'merge-blocked' : undefined} onClick={() => openDialog('merge')}>
+          <GitMerge size={13} />Merge
+        </Button>}
+        {canReview && <Popover>
+          <PopoverTrigger asChild><Button disabled={busy}><CircleCheck size={13} />Review<ChevronDown size={13} /></Button></PopoverTrigger>
+          <PopoverContent align="end" aria-label="Review" className="w-56 p-1">
+            <MenuItem onClick={approve}><CircleCheck />Approve</MenuItem>
+            <MenuItem onClick={() => openDialog('changes')}><FileDiff />Request changes…</MenuItem>
+          </PopoverContent>
+        </Popover>}
         {!isPull && info && <T3Actions item={info.item} checkoutPath={info.repo?.checkoutPath} data={data} pending={pending} onLaunch={onLaunch} />}
         {isPull && <Popover>
           <PopoverTrigger asChild><Button><GitBranch size={13} />Check out<ChevronDown size={13} /></Button></PopoverTrigger>
@@ -451,10 +515,14 @@ export function Inspector({ subject, info, data, compact = false, expanded, onTo
             </>}
             <MenuItem onClick={() => copy(subject.url, 'Link copied.')}><Copy />Copy link</MenuItem>
             <MenuItem onClick={() => onOpenLink(subject.url)}><ExternalLink />Open on GitHub<kbd className="kbd">o</kbd></MenuItem>
+            {openNow && <MenuItem disabled={busy} onClick={() => setOpen(false)}><CircleX />Close {kindName}</MenuItem>}
+            {details?.state === 'closed' && <MenuItem disabled={busy} onClick={() => setOpen(true)}><CircleDot />Reopen {kindName}</MenuItem>}
           </PopoverContent>
         </Popover>
         </div>
       </div>
+      {/* Shown as text: a disabled button takes no pointer, so it could not show the reason as a tooltip. */}
+      {showMerge && mergeBlocked && <p id="merge-blocked" className="text-xs text-subtle-foreground">{mergeBlocked}</p>}
 
       <h2 className={cn('font-semibold wrap-anywhere', compact ? 'text-[15px] leading-[21px]' : 'text-[17px] leading-6')}>{details?.title ?? subject.title}</h2>
 
@@ -542,7 +610,7 @@ export function Inspector({ subject, info, data, compact = false, expanded, onTo
           if (event.key === 'Enter' && (event.metaKey || event.ctrlKey)) { event.preventDefault(); void sendComment() }
           if (event.key === 'Escape') { event.stopPropagation(); setComposing(false) }
         }}
-        className="min-h-20 w-full resize-y rounded-md border border-input bg-background px-2.5 py-2 text-[13px] outline-none focus-visible:border-ring focus-visible:ring-2 focus-visible:ring-ring" />
+        className={textareaStyles} />
       <div className="flex items-center justify-end gap-2">
         <span className="mr-auto text-[11px] text-muted-foreground">Posts on GitHub as your GitHub CLI account</span>
         <Button variant="ghost" onClick={() => setComposing(false)}>Cancel</Button>
@@ -550,5 +618,27 @@ export function Inspector({ subject, info, data, compact = false, expanded, onTo
       </div>
     </form> : <IconButton label="Write a comment" disabled={!details} onClick={() => setComposing(true)}
       className="absolute right-4 bottom-4 size-10 rounded-full border bg-background shadow-md hover:bg-accent"><MessageSquare size={17} /></IconButton>}
+
+    <AnimatePresence>
+      {dialog === 'merge' && details && pull && <FormDialog key="merge" title="Merge pull request" submitLabel="Merge" busyLabel="Merging…" busy={busy} error={dialogError}
+        onClose={() => setDialog(null)} onSave={fields => void submit(id => api.mergePull(id, fields.get('method') as MergeMethod), 'Pull request merged.')}>
+        <p className="text-[13px] wrap-anywhere">
+          Merge <b className="font-semibold">#{details.number} {details.title}</b> into <code className="font-mono text-xs">{pull.base}</code> on GitHub, as your GitHub CLI account?
+        </p>
+        <FormField label="Merge method">
+          <NativeSelect name="method">{pull.mergeMethods.map(method => <option key={method} value={method}>{mergeMethodNames[method]}</option>)}</NativeSelect>
+        </FormField>
+      </FormDialog>}
+      {dialog === 'changes' && <FormDialog key="changes" title="Request changes" submitLabel="Request changes" busyLabel="Sending…" busy={busy} error={dialogError}
+        onClose={() => setDialog(null)} onSave={fields => {
+          const body = String(fields.get('body') ?? '').trim()
+          if (body) void submit(id => api.reviewPull(id, 'REQUEST_CHANGES', body), 'Changes requested.')
+          else setDialogError('Write what needs to change, then request changes.')
+        }}>
+        <FormField label="What needs to change (Markdown)">
+          <textarea name="body" data-initial-focus rows={5} className={textareaStyles} />
+        </FormField>
+      </FormDialog>}
+    </AnimatePresence>
   </aside>
 }

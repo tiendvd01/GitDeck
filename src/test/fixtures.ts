@@ -42,6 +42,10 @@ export const fakePull: ItemDetails = {
       { path: 'src/app.tsx', additions: 12, deletions: 8, changeType: 'modified' },
       { path: 'README.md', additions: 8, deletions: 0, changeType: 'modified' },
     ],
+    mergeable: 'MERGEABLE',
+    mergeMethods: ['MERGE', 'SQUASH'],
+    canMerge: true,
+    viewerDidAuthor: false,
   },
 }
 

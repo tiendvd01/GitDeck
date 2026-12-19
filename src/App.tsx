@@ -83,6 +83,8 @@ export function App() {
   const [external, setExternal] = useState<PreviewSubject | null>(null)
   const [expanded, setExpanded] = useState(false)
   const [snoozeOpen, setSnoozeOpen] = useState(false)
+  /** Merge, review, close and reopen, as far as the item shown in the detail panel allows them; the panel reports them. */
+  const [itemCommands, setItemCommands] = useState<Command[]>([])
   const [settingsPage, setSettingsPage] = useState<SettingsPage | null>(null)
   const [paletteOpen, setPaletteOpen] = useState(false)
   const [query, setQuery] = useState('')
@@ -431,6 +433,7 @@ export function App() {
       { id: 'open-github', title: 'Open on GitHub', keys: 'o', run: () => openLink(preview.subject.url) },
       { id: 'toggle-panel', title: panelOpen ? 'Hide detail panel' : 'Show detail panel', keys: keys('⌥', '⌘', 'I'), run: () => setPanelOpen(!panelOpen) },
     ] : []),
+    ...itemCommands,
     ...(undoLast.current ? [{ id: 'undo', title: 'Undo the last archive or snooze', keys: keys('⌘', 'Z'), run: undoLast.current }] : []),
     ...(data.repositories.length || mode === 'board' ? [{ id: 'sync', title: 'Sync now', keys: keys('⌘', 'R'), run: syncAll }] : []),
     ...(settingsPage ? [] : [{ id: 'toggle-sidebar', title: layout.sidebar ? 'Hide sidebar' : 'Show sidebar', keys: keys('⌃', '⌘', 'S'), run: () => setLayout({ sidebar: !layout.sidebar }) }]),
@@ -584,7 +587,8 @@ export function App() {
     pending={pending} snoozeOpen={snoozeOpen} onSnoozeOpenChange={setSnoozeOpen}
     onTriage={action => { if (preview.info) void triage(preview.info, action) }}
     onOpenLink={openLink} onLaunch={action => { if (preview.info) void launch(preview.info.item, action) }}
-    onClose={expanded ? () => setExpanded(false) : () => setPanelOpen(false)} onNotice={(message, error) => setNotice({ message, error })} />
+    onClose={expanded ? () => setExpanded(false) : () => setPanelOpen(false)} onNotice={(message, error) => setNotice({ message, error })}
+    onCommands={setItemCommands} onChanged={() => { if (preview.info) void sync(preview.info.item.repositoryId, true) }} />
 
   return <div className="flex h-full min-h-0">
     {settingsPage ? <Settings page={settingsPage} onPage={setSettingsPage} onBack={() => setSettingsPage(null)}

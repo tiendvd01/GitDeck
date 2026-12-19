@@ -23,6 +23,7 @@ const api = vi.hoisted(() => ({
   itemDetails: vi.fn(),
   repoLabels: vi.fn(),
   repoPeople: vi.fn(),
+  setOpen: vi.fn(),
   openLink: vi.fn(),
   onMenu: vi.fn(),
   setBadge: vi.fn(async () => {}),
@@ -406,6 +407,23 @@ describe('Command palette', () => {
     mod('k')
     expect(paletteTitles()).toContain('Unarchive')
     expect(paletteTitles()).not.toContain('Archive')
+  })
+
+  it('offers the GitHub actions of the item shown in the panel, and syncs its repository after one', async () => {
+    await renderApp()
+    await within(await openItem('Widgets flicker')).findByRole('button', { name: '2 comments' })
+    mod('k')
+    expect(paletteTitles()).toContain('Close issue')
+    for (const title of ['Reopen issue', 'Merge pull request…', 'Approve pull request']) expect(paletteTitles()).not.toContain(title)
+    fireEvent.change(palette()!, { target: { value: 'close issue' } })
+    fireEvent.keyDown(palette()!, { key: 'Enter' })
+    await waitFor(() => expect(api.setOpen).toHaveBeenCalledWith('I_fake7', 'issue', false))
+    await waitFor(() => expect(api.sync).toHaveBeenCalledWith(1, false))
+
+    press('Escape')
+    await waitFor(() => expect(panel()).toBeNull())
+    mod('k')
+    expect(paletteTitles()).not.toContain('Close issue')
   })
 })
 

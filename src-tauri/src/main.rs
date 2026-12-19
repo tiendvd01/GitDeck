@@ -467,6 +467,21 @@ async fn add_comment(state: State<'_, AppState>, id: String, body: String) -> Co
     async { details::comment(&authed(&state).await?, &id, &body).await }.await.map_err(command_error)
 }
 
+#[tauri::command]
+async fn merge_pull(state: State<'_, AppState>, id: String, method: String) -> CommandResult<()> {
+    async { details::merge(&authed(&state).await?, &id, &method).await }.await.map_err(command_error)
+}
+
+#[tauri::command]
+async fn review_pull(state: State<'_, AppState>, id: String, event: String, body: String) -> CommandResult<()> {
+    async { details::review(&authed(&state).await?, &id, &event, &body).await }.await.map_err(command_error)
+}
+
+#[tauri::command]
+async fn set_open(state: State<'_, AppState>, id: String, kind: String, open: bool) -> CommandResult<()> {
+    async { details::set_open(&authed(&state).await?, &id, &kind, open).await }.await.map_err(command_error)
+}
+
 /// Open projects of your account and of the owners of the repositories in GitDeck.
 #[tauri::command]
 async fn github_projects(state: State<'_, AppState>, search: String) -> CommandResult<Vec<projects::ProjectRef>> {
@@ -764,6 +779,9 @@ fn main() {
             set_label,
             set_assignee,
             add_comment,
+            merge_pull,
+            review_pull,
+            set_open,
             pin_item,
             archive_item,
             snooze_item,

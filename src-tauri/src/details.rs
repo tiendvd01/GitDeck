@@ -1,5 +1,6 @@
 //! Issue and pull request details for the preview, read live from GitHub, and the preview's write actions
-//! (ready for review, reviewers, labels, assignees, comments). Everything goes through `GraphQl`, so tests use a fake.
+//! (ready for review, reviewers, labels, assignees, comments, merge, review, close and reopen).
+//! Everything goes through `GraphQl`, so tests use a fake.
 
 use anyhow::{bail, Context, Result};
 use async_trait::async_trait;
@@ -98,6 +99,13 @@ pub struct PullDetails {
     reviewers: Vec<Reviewer>,
     checks: Vec<Check>,
     files: Vec<FileChange>,
+    /// MERGEABLE, CONFLICTING, or UNKNOWN while GitHub is still working it out.
+    mergeable: String,
+    /// Those of MERGE, SQUASH and REBASE that the repository allows.
+    merge_methods: Vec<&'static str>,
+    /// The account has write access to the repository.
+    can_merge: bool,
+    viewer_did_author: bool,
 }
 
 #[derive(Serialize, Debug, PartialEq)]
@@ -160,14 +168,15 @@ const PULL_EVENTS: &str = "
 fn details_query() -> String {
     format!(
         "query($owner: String!, $name: String!, $number: Int!) {{
-      repository(owner: $owner, name: $name) {{ nameWithOwner issueOrPullRequest(number: $number) {{
+      repository(owner: $owner, name: $name) {{ nameWithOwner viewerPermission mergeCommitAllowed squashMergeAllowed rebaseMergeAllowed
+        issueOrPullRequest(number: $number) {{
         __typename
         ... on Issue {{ id number title url state author {{ login }} createdAt updatedAt body
           labels(first: 30) {{ nodes {{ id name color }} }} assignees(first: 20) {{ nodes {{ id login }} }} comments {{ totalCount }}
           timelineItems(last: 60, itemTypes: [ISSUE_COMMENT, CLOSED_EVENT, REOPENED_EVENT, LABELED_EVENT, ASSIGNED_EVENT, CROSS_REFERENCED_EVENT]) {{ nodes {{ {EVENTS} }} }} }}
         ... on PullRequest {{ id number title url state isDraft author {{ login }} createdAt updatedAt body
           labels(first: 30) {{ nodes {{ id name color }} }} assignees(first: 20) {{ nodes {{ id login }} }} comments {{ totalCount }}
-          baseRefName headRefName changedFiles additions deletions
+          baseRefName headRefName changedFiles additions deletions mergeable viewerDidAuthor
           reviewRequests(first: 20) {{ nodes {{ requestedReviewer {{ ... on User {{ login }} ... on Team {{ name }} }} }} }}
           latestReviews(first: 20) {{ nodes {{ author {{ login }} state }} }}
           statusCheckRollup {{ contexts(first: 100) {{ nodes {{ __typename
@@ -396,10 +405,13 @@ struct RawItem {
     latest_reviews: Option<Nodes<RawReview>>,
     status_check_rollup: Option<Rollup>,
     files: Option<Nodes<RawFile>>,
+    mergeable: Option<String>,
+    #[serde(default)]
+    viewer_did_author: bool,
 }
 
 impl RawItem {
-    fn details(self, repo: String) -> ItemDetails {
+    fn details(self, repo: String, can_merge: bool, merge_methods: Vec<&'static str>) -> ItemDetails {
         let pull = self.typename == "PullRequest";
         let state = match self.state.as_str() {
             "OPEN" if self.is_draft => "draft".to_owned(),
@@ -450,6 +462,10 @@ impl RawItem {
                     .into_iter()
                     .map(|file| FileChange { path: file.path, additions: file.additions, deletions: file.deletions, change_type: file.change_type.to_ascii_lowercase() })
                     .collect(),
+                mergeable: self.mergeable.unwrap_or_else(|| "UNKNOWN".to_owned()),
+                merge_methods,
+                can_merge,
+                viewer_did_author: self.viewer_did_author,
             }),
         }
     }
@@ -465,6 +481,13 @@ pub async fn item(gql: &dyn GraphQl, url: &str) -> Result<ItemDetails> {
     #[serde(rename_all = "camelCase")]
     struct Repo {
         name_with_owner: String,
+        viewer_permission: Option<String>,
+        #[serde(default)]
+        merge_commit_allowed: bool,
+        #[serde(default)]
+        squash_merge_allowed: bool,
+        #[serde(default)]
+        rebase_merge_allowed: bool,
         issue_or_pull_request: Option<RawItem>,
     }
     #[derive(Deserialize)]
@@ -476,7 +499,10 @@ pub async fn item(gql: &dyn GraphQl, url: &str) -> Result<ItemDetails> {
     let reply: Reply = ask(gql, &details_query(), json!({ "owner": owner, "name": name, "number": number })).await?;
     let repo = reply.repository.context("GitHub could not find the repository, or this account cannot open it.")?;
     let raw = repo.issue_or_pull_request.with_context(|| format!("GitHub could not find #{number} in {slug}."))?;
-    Ok(raw.details(repo.name_with_owner))
+    let allowed = [repo.merge_commit_allowed, repo.squash_merge_allowed, repo.rebase_merge_allowed];
+    let merge_methods = MERGE_METHODS.into_iter().zip(allowed).filter_map(|(method, allowed)| allowed.then_some(method)).collect();
+    let can_merge = matches!(repo.viewer_permission.as_deref(), Some("ADMIN" | "MAINTAIN" | "WRITE"));
+    Ok(raw.details(repo.name_with_owner, can_merge, merge_methods))
 }
 
 /// Labels of a repository whose name contains `search`, for the label picker.
@@ -590,6 +616,54 @@ pub async fn comment(gql: &dyn GraphQl, item_id: &str, body: &str) -> Result<()>
     Ok(())
 }
 
+/// GitHub's `PullRequestMergeMethod`, in the order GitHub offers them.
+const MERGE_METHODS: [&str; 3] = ["MERGE", "SQUASH", "REBASE"];
+
+pub async fn merge(gql: &dyn GraphQl, pull_id: &str, method: &str) -> Result<()> {
+    if !MERGE_METHODS.contains(&method) {
+        bail!("Unknown merge method. Choose merge commit, squash or rebase.");
+    }
+    gql.run(
+        "mutation($id: ID!, $method: PullRequestMergeMethod!) { mergePullRequest(input: { pullRequestId: $id, mergeMethod: $method }) { clientMutationId } }",
+        json!({ "id": node_id(pull_id)?, "method": method }),
+    )
+    .await?;
+    Ok(())
+}
+
+/// Submits a review: `event` is APPROVE or REQUEST_CHANGES, and GitHub wants a body with the second.
+pub async fn review(gql: &dyn GraphQl, pull_id: &str, event: &str, body: &str) -> Result<()> {
+    let body = body.trim();
+    match event {
+        "APPROVE" => {}
+        "REQUEST_CHANGES" if body.is_empty() => bail!("Write what needs to change first"),
+        "REQUEST_CHANGES" => {}
+        _ => bail!("Unknown review. Approve or request changes."),
+    }
+    if body.chars().count() > MAX_COMMENT {
+        bail!("A review can have at most {MAX_COMMENT} characters");
+    }
+    gql.run(
+        "mutation($id: ID!, $event: PullRequestReviewEvent!, $body: String) { addPullRequestReview(input: { pullRequestId: $id, event: $event, body: $body }) { clientMutationId } }",
+        json!({ "id": node_id(pull_id)?, "event": event, "body": (!body.is_empty()).then_some(body) }),
+    )
+    .await?;
+    Ok(())
+}
+
+/// Closes or reopens an issue or a pull request; `kind` is the one of `ItemDetails`.
+pub async fn set_open(gql: &dyn GraphQl, item_id: &str, kind: &str, open: bool) -> Result<()> {
+    let query = match (kind, open) {
+        ("issue", false) => "mutation($id: ID!) { closeIssue(input: { issueId: $id }) { clientMutationId } }",
+        ("issue", true) => "mutation($id: ID!) { reopenIssue(input: { issueId: $id }) { clientMutationId } }",
+        ("pull_request", false) => "mutation($id: ID!) { closePullRequest(input: { pullRequestId: $id }) { clientMutationId } }",
+        ("pull_request", true) => "mutation($id: ID!) { reopenPullRequest(input: { pullRequestId: $id }) { clientMutationId } }",
+        _ => bail!("Only an issue or a pull request can be closed or reopened"),
+    };
+    gql.run(query, json!({ "id": node_id(item_id)? })).await?;
+    Ok(())
+}
+
 #[cfg(test)]
 pub mod tests {
     use super::*;
@@ -649,6 +723,18 @@ pub mod tests {
         assert_eq!(kinds, vec!["commit", "comment", "review", "review_requested"], "unknown events are skipped");
         assert_eq!(details.timeline[0].actor.as_deref(), Some("Ann A"), "a commit without a GitHub user shows the author name");
         assert_eq!(details.timeline[2].body, None, "an empty review body is dropped");
+        assert_eq!((pull.mergeable.as_str(), pull.can_merge, pull.viewer_did_author), ("CONFLICTING", true, true));
+        assert_eq!(pull.merge_methods, ["MERGE", "SQUASH"], "a method the repository does not allow is left out");
+    }
+
+    #[tokio::test]
+    async fn merging_needs_write_access() {
+        for (permission, can_merge) in [("ADMIN", true), ("MAINTAIN", true), ("WRITE", true), ("TRIAGE", false), ("READ", false)] {
+            let mut reply = fake_pull();
+            reply["repository"]["viewerPermission"] = json!(permission);
+            let details = item(&Fake::new(vec![reply]), "https://github.com/acme/widgets/pull/42").await.unwrap();
+            assert_eq!(details.pull.unwrap().can_merge, can_merge, "{permission}");
+        }
     }
 
     #[tokio::test]
@@ -670,5 +756,35 @@ pub mod tests {
         assert!(comment(&fake, "PR_fake1", &"x".repeat(MAX_COMMENT + 1)).await.is_err());
         assert!(mark_ready(&fake, "PR_1\"}) { evil }").await.is_err());
         assert_eq!(fake.sent().len(), 6, "rejected input never reaches GitHub");
+    }
+
+    #[tokio::test]
+    async fn merge_review_close_and_reopen_send_the_right_mutations_and_reject_bad_input() {
+        let fake = Fake::new(vec![]);
+        merge(&fake, "PR_fake1", "SQUASH").await.unwrap();
+        review(&fake, "PR_fake1", "APPROVE", "  ").await.unwrap();
+        review(&fake, "PR_fake1", "REQUEST_CHANGES", " Fix the tests ").await.unwrap();
+        set_open(&fake, "I_fake2", "issue", false).await.unwrap();
+        set_open(&fake, "I_fake2", "issue", true).await.unwrap();
+        set_open(&fake, "PR_fake1", "pull_request", false).await.unwrap();
+        set_open(&fake, "PR_fake1", "pull_request", true).await.unwrap();
+        let sent = fake.sent();
+        let names: Vec<_> = sent.iter().map(|(query, _)| query.split(['(', '{']).nth(2).unwrap_or_default().trim().to_owned()).collect();
+        assert_eq!(names, ["mergePullRequest", "addPullRequestReview", "addPullRequestReview", "closeIssue", "reopenIssue", "closePullRequest", "reopenPullRequest"]);
+        assert!(sent.iter().all(|(query, _)| query.starts_with("mutation")), "GitHub::graphql tells a mutation by this, and never retries one");
+        assert_eq!(sent[0].1, json!({ "id": "PR_fake1", "method": "SQUASH" }));
+        assert_eq!(sent[1].1, json!({ "id": "PR_fake1", "event": "APPROVE", "body": null }));
+        assert_eq!(sent[2].1, json!({ "id": "PR_fake1", "event": "REQUEST_CHANGES", "body": "Fix the tests" }));
+        assert_eq!(sent[3].1, json!({ "id": "I_fake2" }));
+
+        assert!(merge(&fake, "PR_fake1", "squash").await.is_err(), "an unknown merge method");
+        assert!(merge(&fake, "", "MERGE").await.is_err());
+        assert!(review(&fake, "PR_fake1", "REQUEST_CHANGES", "  \n").await.is_err(), "request changes needs a body");
+        assert!(review(&fake, "PR_fake1", "COMMENT", "Hello").await.is_err(), "only approve and request changes");
+        assert!(review(&fake, "PR_fake1", "APPROVE", &"x".repeat(MAX_COMMENT + 1)).await.is_err());
+        assert!(review(&fake, " ", "APPROVE", "").await.is_err());
+        assert!(set_open(&fake, "PR_fake1", "discussion", false).await.is_err());
+        assert!(set_open(&fake, "I_1 }", "issue", false).await.is_err());
+        assert_eq!(fake.sent().len(), 7, "rejected input never reaches GitHub");
     }
 }

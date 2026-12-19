@@ -1,6 +1,10 @@
 {
   "repository": {
     "nameWithOwner": "acme/widgets",
+    "viewerPermission": "WRITE",
+    "mergeCommitAllowed": true,
+    "squashMergeAllowed": true,
+    "rebaseMergeAllowed": false,
     "issueOrPullRequest": {
       "__typename": "PullRequest",
       "id": "PR_fake1",
@@ -9,6 +13,8 @@
       "url": "https://github.com/acme/widgets/pull/42",
       "state": "OPEN",
       "isDraft": true,
+      "mergeable": "CONFLICTING",
+      "viewerDidAuthor": true,
       "author": {
         "login": "ann"
       },
