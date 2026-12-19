@@ -9,10 +9,11 @@ import { ConnectionDialog } from '@/features/repositories/connection-dialog'
 import { useGitStatus } from '@/features/repositories/use-git-status'
 import { T3LinkDialog } from '@/features/sessions/session-dialogs'
 import { Settings, pages as settingsPages, type SettingsPage } from '@/features/settings/settings'
-import { activeFilterCount, FilterMenu } from '@/features/work-items/filters'
+import { activeFilterCount, FilterMenu, SavedViewDialog } from '@/features/work-items/filters'
 import { Inspector, type PreviewSubject, type TriageAction } from '@/features/work-items/inspector'
 import { WorkList } from '@/features/work-items/list'
 import { ProjectBoardControls, ProjectBoardView, useProjectBoard } from '@/features/work-items/project-board'
+import { isSavedViewShown, savedViewNameProblem, savedViewState, toSavedView, useSavedViews, type SavedView } from '@/features/work-items/saved-views'
 import { defaultFilters, describe, groupItems, inboxViews, inView, isOpen, matchesFilters, usesStatus, type InboxView, type ItemInfo, type WorkFilters } from '@/features/work-items/triage'
 import { CommandPalette, type Command } from '@/features/workspace/command-palette'
 import { WorkspaceSidebar, WorkspaceToolbar, type Mode, type ViewCount } from '@/features/workspace/layout'
@@ -26,6 +27,7 @@ import { useTheme } from '@/lib/theme'
 
 type Modal = { type: 't3' }
   | { type: 'connect'; repo?: Repository }
+  | { type: 'save-view'; rename?: string }
 
 type Layout = { mode: Mode; view: InboxView; sidebar: boolean; collapsed: string[] }
 
@@ -89,6 +91,7 @@ export function App() {
   const [paletteOpen, setPaletteOpen] = useState(false)
   const [query, setQuery] = useState('')
   const [filters, setFilters] = useState<WorkFilters>(defaultFilters)
+  const [savedViews, updateSavedViews] = useSavedViews()
   const [modal, setModal] = useState<Modal | null>(null)
   const [notice, setNotice] = useState<NoticeData | null>(null)
   const [isSyncing, setSyncing] = useState(false)
@@ -158,6 +161,16 @@ export function App() {
   const listed = useMemo(() => infos.filter(info => inView(info, view) && matchesFilters(info, query, filters, repositoryId, usesStatus(view))),
     [infos, view, query, filters, repositoryId])
   const groups = useMemo(() => groupItems(listed, view), [listed, view])
+  /** Saved views for the sidebar: how many items each lists, and whether the list shows exactly that view. */
+  const savedRows = useMemo(() => savedViews.map(saved => {
+    const target = savedViewState(saved, data.repositories)
+    return {
+      view: saved,
+      count: infos.filter(info => inView(info, target.view) && matchesFilters(info, target.query, target.filters, target.repositoryId, usesStatus(target.view))).length,
+      selected: mode === 'list' && isSavedViewShown(saved, { view, query, filters, repositoryId }, data.repositories),
+    }
+  }), [savedViews, data.repositories, infos, mode, view, query, filters, repositoryId])
+  const shownSaved = savedRows.find(row => row.selected)?.view
   const collapsed = useMemo(() => new Set(layout.collapsed), [layout.collapsed])
   const project = useProjectBoard(mode === 'board')
   const itemIdsByUrl = useMemo(() => new Map(data.items.map(item => [item.url, item.id])), [data.items])
@@ -342,6 +355,15 @@ export function App() {
         await refresh()
         setModal(null)
         await sync(repo.id)
+      } else if (modal.type === 'save-view') {
+        const name = String(fields.get('name') ?? '')
+        const { rename } = modal
+        const problem = savedViewNameProblem(name, savedViews, rename)
+        if (problem) throw new Error(problem)
+        updateSavedViews(current => rename
+          ? current.map(entry => entry.name === rename ? { ...entry, name: name.trim() } : entry)
+          : [...current, toSavedView(name, { view, query, filters, repositoryId }, data.repositories)])
+        setModal(null)
       }
     } catch (error) { setFormError(errorText(error)) }
     finally { setSaving(false) }
@@ -416,6 +438,21 @@ export function App() {
     go({ mode: 'board' })
     if (project.selection && project.selection.layout !== next) project.choose({ ...project.selection, layout: next })
   }
+  const canSaveView = mode === 'list' && (!!query.trim() || activeFilterCount(filters) > 0 || repositoryId !== null)
+  const showSavedView = (saved: SavedView) => {
+    const next = savedViewState(saved, data.repositories)
+    setQuery(next.query)
+    setFilters(next.filters)
+    setRepositoryId(next.repositoryId)
+    go({ view: next.view, mode: 'list' })
+  }
+  const deleteSavedView = (saved: SavedView) => {
+    const index = savedViews.findIndex(entry => entry.name === saved.name)
+    updateSavedViews(current => current.filter(entry => entry.name !== saved.name))
+    // Undo puts the view back in its place, unless its name was taken in the meantime.
+    const undo = () => updateSavedViews(current => savedViewNameProblem(saved.name, current) ? current : [...current.slice(0, index), saved, ...current.slice(index)])
+    setNotice({ message: `Deleted the view "${saved.name}".`, action: { label: 'Undo', run: undo } })
+  }
   const viewKeys = Object.fromEntries(Object.entries(goKeys).map(([key, name]) => [name, `g ${key}`]))
   /** The commands that work right now, for the palette and the macOS menu bar. Keys are handled in handleKey. */
   const commands: Command[] = [
@@ -423,6 +460,9 @@ export function App() {
     { id: 'go-board', title: 'Go to Board', keys: keys('⌘', '2'), run: () => showBoard('board') },
     ...(project.selection ? [{ id: 'go-timeline', title: 'Go to Timeline', run: () => showBoard('timeline') }] : []),
     ...(Object.keys(inboxViews) as InboxView[]).map(name => ({ id: `view-${name}`, title: `Go to ${inboxViews[name].title}`, keys: viewKeys[name], run: () => go({ view: name, mode: 'list' }) })),
+    ...savedViews.map((saved, index) => ({ id: `saved-view-${index}`, title: `Go to ${saved.name}`, run: () => showSavedView(saved) })),
+    ...(canSaveView && !settingsPage ? [{ id: 'save-view', title: 'Save current filters as view…', run: () => openModal({ type: 'save-view' }) }] : []),
+    ...(shownSaved && !settingsPage ? [{ id: 'delete-saved-view', title: `Delete saved view ${shownSaved.name}`, run: () => deleteSavedView(shownSaved) }] : []),
     ...(current && !settingsPage ? [
       { id: 'archive', title: current.archived ? 'Unarchive' : 'Archive', keys: 'e', run: () => void triage(current, { type: 'archive', value: !current.archived }) },
       { id: 'snooze', title: 'Snooze…', keys: 's', run: snoozeCurrent },
@@ -601,6 +641,7 @@ export function App() {
       t3={{ installing: installingWorkflow, onInstall: () => void installWorkflow(), onConfigure: () => openModal({ type: 't3' }), hasLink: !!t3LinkPrefix }} />
       : <>
         {layout.sidebar && <WorkspaceSidebar view={view} onView={next => setLayout({ view: next, mode: 'list' })} counts={counts}
+          savedViews={savedRows} onSavedView={(saved, action) => action === 'select' ? showSavedView(saved) : action === 'delete' ? deleteSavedView(saved) : openModal({ type: 'save-view', rename: saved.name })}
           board={{ selected: mode === 'board', layout: project.selection?.layout ?? 'board', title: project.selection?.title ?? null }}
           onBoard={showBoard}
           repositories={data.repositories} repoCounts={repoCounts} gitStatuses={git.statuses}
@@ -611,7 +652,8 @@ export function App() {
         <div className="flex min-w-0 flex-1 flex-col">
           <WorkspaceToolbar title={repoName && mode === 'list' ? `${title} · ${repoName}` : title} subtitle={subtitle}
             searchRef={search} query={query} onSearch={mode === 'list' ? setQuery : undefined} compact={!wide}
-            filterMenu={mode === 'list' && <FilterMenu filters={filters} onChange={setFilters} labels={labels} assignees={assignees} statusApplies={usesStatus(view)} />}
+            filterMenu={mode === 'list' && <FilterMenu filters={filters} onChange={setFilters} labels={labels} assignees={assignees} statusApplies={usesStatus(view)}
+              onSaveView={canSaveView ? () => openModal({ type: 'save-view' }) : undefined} />}
             actions={mode === 'board' ? <ProjectBoardControls state={project} /> : undefined}
             syncing={isSyncing} canSync={data.repositories.length > 0 || mode === 'board'} updated={updated} onSync={syncAll}
             sidebarVisible={layout.sidebar} onShowSidebar={() => setLayout({ sidebar: true })} />
@@ -655,6 +697,7 @@ export function App() {
 
     <AnimatePresence>
       {modal?.type === 't3' && <T3LinkDialog key="t3" {...form} hasLink={!!t3LinkPrefix} />}
+      {modal?.type === 'save-view' && <SavedViewDialog key="save-view" {...form} rename={modal.rename} />}
       {modal?.type === 'connect' && <ConnectionDialog key="connect" {...form} repo={modal.repo} cli={cli}
         suggestions={cliRepositories.filter(slug => !data.repositories.some(repo => repo.slug === slug))} />}
     </AnimatePresence>

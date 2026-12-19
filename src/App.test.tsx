@@ -459,6 +459,84 @@ describe('macOS menu bar', () => {
   })
 })
 
+describe('Saved views', () => {
+  const listed = (title: string) => within(list()).queryByText(title)
+  const savedRow = (name: string) => within(sidebar()!).queryByRole('button', { name: new RegExp(`^${name}`) })
+  const filter = (text: string) => fireEvent.change(screen.getByRole('searchbox'), { target: { value: text } })
+  async function saveAs(name: string) {
+    fireEvent.click(screen.getByRole('button', { name: 'Filter options' }))
+    fireEvent.click(await screen.findByRole('button', { name: 'Save as view…' }))
+    fireEvent.change(await screen.findByLabelText('Name'), { target: { value: name } })
+    fireEvent.click(screen.getByRole('button', { name: 'Save view' }))
+  }
+
+  it('saves the filters as a view in the sidebar, and selecting it applies them', async () => {
+    await renderApp()
+    expect(within(sidebar()!).queryByText('Saved')).toBeNull()
+    fireEvent.click(screen.getByRole('button', { name: 'Filter options' }))
+    expect(await screen.findByRole('button', { name: 'Save as view…' })).toBeDisabled()
+    fireEvent.keyDown(document.activeElement!, { key: 'Escape' })
+
+    filter('picker')
+    await waitFor(() => expect(listed('Widgets flicker')).toBeNull())
+    await saveAs('Picker work')
+    await waitFor(() => expect(savedRow('Picker work')).toHaveAttribute('aria-current', 'page'))
+    expect(savedRow('Picker work')).toHaveTextContent('2')
+    expect(within(sidebar()!).getByRole('button', { name: /^All/ })).not.toHaveAttribute('aria-current')
+    expect(JSON.parse(localStorage.getItem('gitdeck.saved-views')!)).toEqual([
+      { name: 'Picker work', view: 'all', query: 'picker', filters: expect.objectContaining({ status: 'open', label: '', assignee: '' }), repository: null },
+    ])
+
+    // Changing the filter leaves the saved view; selecting it puts the filter back.
+    filter('')
+    await waitFor(() => expect(listed('Widgets flicker')).toBeInTheDocument())
+    expect(savedRow('Picker work')).not.toHaveAttribute('aria-current')
+    fireEvent.click(savedRow('Picker work')!)
+    await waitFor(() => expect(listed('Widgets flicker')).toBeNull())
+    expect(screen.getByRole('searchbox')).toHaveValue('picker')
+    expect(savedRow('Picker work')).toHaveAttribute('aria-current', 'page')
+
+    // The same name again, in another case, is refused and the dialog stays open.
+    await saveAs('picker WORK')
+    expect(await screen.findByRole('alert')).toHaveTextContent('A view named "picker WORK" already exists. Enter a different name.')
+    fireEvent.click(screen.getByRole('button', { name: 'Cancel' }))
+    await waitFor(() => expect(screen.queryByLabelText('Name')).toBeNull())
+    expect(JSON.parse(localStorage.getItem('gitdeck.saved-views')!)).toHaveLength(1)
+  })
+
+  it('renames and deletes a saved view from its row and the command palette, with Undo', async () => {
+    localStorage.setItem('gitdeck.saved-views', JSON.stringify([{ name: 'Pickers', view: 'pulls', query: 'picker', filters: {}, repository: 'acme/gone' }]))
+    await renderApp()
+    mod('k')
+    expect(paletteTitles()).toContain('Go to Pickers')
+    expect(paletteTitles()).not.toContain('Save current filters as view…')
+    expect(paletteTitles().some(title => title?.startsWith('Delete saved view'))).toBe(false)
+    fireEvent.change(palette()!, { target: { value: 'go to pickers' } })
+    fireEvent.keyDown(palette()!, { key: 'Enter' })
+    // Its repository is no longer connected: the view and the text filter still apply.
+    await waitFor(() => expect(listed('Picker loses focus')).toBeNull())
+    expect(listed('Add the widget picker')).toBeInTheDocument()
+    expect(savedRow('Pickers')).toHaveAttribute('aria-current', 'page')
+
+    fireEvent.click(within(sidebar()!).getByRole('button', { name: 'Rename Pickers' }))
+    fireEvent.change(await screen.findByLabelText('Name'), { target: { value: 'Picker PRs' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Rename' }))
+    await waitFor(() => expect(savedRow('Picker PRs')).toHaveAttribute('aria-current', 'page'))
+
+    mod('k')
+    expect(paletteTitles()).toContain('Save current filters as view…')
+    fireEvent.change(palette()!, { target: { value: 'delete saved view picker prs' } })
+    fireEvent.keyDown(palette()!, { key: 'Enter' })
+    await waitFor(() => expect(savedRow('Picker PRs')).toBeNull())
+    expect(localStorage.getItem('gitdeck.saved-views')).toBe('[]')
+    fireEvent.click(await screen.findByRole('button', { name: 'Undo' }))
+    await waitFor(() => expect(savedRow('Picker PRs')).toBeInTheDocument())
+
+    fireEvent.click(within(sidebar()!).getByRole('button', { name: 'Delete Picker PRs' }))
+    await waitFor(() => expect(within(sidebar()!).queryByText('Saved')).toBeNull())
+  })
+})
+
 describe('Pull request status', () => {
   it('shows the CI result and review decision on the row, and g r lists the review requests', async () => {
     const asked: WorkItem = { ...fakeItems[1], author: 'bob', requestedReviewers: ['ann'], reviewDecision: 'REVIEW_REQUIRED', checks: 'failure' }

@@ -1,10 +1,11 @@
 import type { ReactNode, RefObject } from 'react'
-import { ChartGantt, FolderGit2, FolderPlus, KanbanSquare, PanelLeft, RefreshCw, Settings, type LucideIcon } from 'lucide-react'
+import { Bookmark, ChartGantt, FolderGit2, FolderPlus, KanbanSquare, PanelLeft, Pencil, RefreshCw, Settings, Trash, type LucideIcon } from 'lucide-react'
 import type { GitStatus, Repository } from '@/api'
 import { SearchInput } from '@/components/shared/search-input'
 import { Badge } from '@/components/ui/badge'
 import { IconButton } from '@/components/ui/button'
 import { changeCount } from '@/features/repositories/use-git-status'
+import type { SavedView } from '@/features/work-items/saved-views'
 import { inboxViews, type InboxView } from '@/features/work-items/triage'
 import { UserAvatar } from '@/features/work-items/work-item-meta'
 import { relativeTime } from '@/lib/format'
@@ -46,10 +47,13 @@ function GitHint({ status }: { status?: GitStatus }) {
   return <span className={cn('size-1.5 shrink-0 rounded-full', status.conflicted > 0 ? 'bg-destructive' : 'bg-warning')} title={label} role="img" aria-label={label} />
 }
 
-export function WorkspaceSidebar({ view, onView, board, onBoard, counts, repositories, repoCounts, gitStatuses, selectedRepository, onSelectRepository,
+export function WorkspaceSidebar({ view, onView, savedViews, onSavedView, board, onBoard, counts, repositories, repoCounts, gitStatuses, selectedRepository, onSelectRepository,
   onAddFolder, login, syncing, updated, onSettings, width, onResize }: {
   view: InboxView
   onView: (view: InboxView) => void
+  /** Each saved view with the number of items it lists; `selected` while the list shows exactly that view. */
+  savedViews: { view: SavedView; count: number; selected: boolean }[]
+  onSavedView: (view: SavedView, action: 'select' | 'rename' | 'delete') => void
   /** The chosen GitHub project: selected while it is shown, as a board or a timeline. */
   board: { selected: boolean; layout: 'board' | 'timeline'; title: string | null }
   onBoard: (layout: 'board' | 'timeline') => void
@@ -68,6 +72,7 @@ export function WorkspaceSidebar({ view, onView, board, onBoard, counts, reposit
   onResize: (width: number, commit?: boolean) => number
 }) {
   const sync = syncing ? 'Syncing…' : updated ? `synced ${relativeTime(updated).toLowerCase()}` : 'not synced yet'
+  const savedShown = savedViews.some(entry => entry.selected)
   return <nav aria-label="Sidebar" className="relative flex w-(--sidebar-width) shrink-0 flex-col border-r bg-sidebar px-2.5 pb-2.5">
     {/* On macOS the traffic lights take the left of this row, so the name starts after them. */}
     <div data-tauri-drag-region className={cn('flex h-[52px] shrink-0 items-center', overlayTitleBar ? 'pl-[74px]' : 'pl-2')}>
@@ -81,12 +86,29 @@ export function WorkspaceSidebar({ view, onView, board, onBoard, counts, reposit
         {(Object.keys(inboxViews) as InboxView[]).map(key => {
           const entry = inboxViews[key]
           const needsLogin = (key === 'assigned' || key === 'created' || key === 'reviews') && !login
-          return <SidebarItem key={key} icon={entry.icon} label={entry.title} selected={!board.selected && view === key} onClick={() => onView(key)}
+          return <SidebarItem key={key} icon={entry.icon} label={entry.title} selected={!board.selected && !savedShown && view === key} onClick={() => onView(key)}
             title={needsLogin ? 'Sign in with the GitHub CLI to use this view' : entry.description}>
             <Count count={key === 'snoozed' || key === 'archived' ? { total: counts[key].total, unread: 0 } : counts[key]} />
           </SidebarItem>
         })}
       </div>
+
+      {savedViews.length > 0 && <>
+        <div className="section-label px-2 pt-4 pb-1.5">Saved</div>
+        <div className="flex flex-col gap-px">
+          {savedViews.map(({ view: saved, count, selected }) => <div key={saved.name} className="group/saved relative">
+            <SidebarItem icon={Bookmark} label={saved.name} selected={selected} onClick={() => onSavedView(saved, 'select')} title={saved.name}>
+              {/* On hover and on focus the count gives its place to the two buttons laid over the row. */}
+              <span className="shrink-0 text-right text-xs text-muted-foreground tabular-nums group-aria-[current=page]:text-foreground group-focus-within/saved:invisible group-focus-within/saved:w-11 group-hover/saved:invisible group-hover/saved:w-11">{count || ''}</span>
+            </SidebarItem>
+            {/* Not hidden, only transparent: the buttons stay in the Tab order and show once one of them has focus. */}
+            <div className="absolute inset-y-0 right-1 flex items-center opacity-0 group-focus-within/saved:opacity-100 group-hover/saved:opacity-100">
+              <IconButton size="icon-sm" className="text-foreground" label={`Rename ${saved.name}`} onClick={() => onSavedView(saved, 'rename')}><Pencil size={13} /></IconButton>
+              <IconButton size="icon-sm" className="text-foreground" label={`Delete ${saved.name}`} onClick={() => onSavedView(saved, 'delete')}><Trash size={13} /></IconButton>
+            </div>
+          </div>)}
+        </div>
+      </>}
 
       <div className="section-label truncate px-2 pt-4 pb-1.5" title={board.title ?? undefined}>{board.title ?? 'GitHub project'}</div>
       <div className="flex flex-col gap-px">

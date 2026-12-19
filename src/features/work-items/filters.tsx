@@ -1,10 +1,12 @@
 import type { ComponentProps } from 'react'
-import { SlidersHorizontal } from 'lucide-react'
+import { BookmarkPlus, SlidersHorizontal } from 'lucide-react'
+import { FormDialog, type FormDialogState } from '@/components/shared/form-dialog'
 import { FormField } from '@/components/shared/form-field'
 import { Badge } from '@/components/ui/badge'
 import { Button, IconButton } from '@/components/ui/button'
+import { Input } from '@/components/ui/input'
 import { NativeSelect } from '@/components/ui/native-select'
-import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover'
+import { MenuItem, Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover'
 import { ToggleGroup, ToggleGroupItem } from '@/components/ui/toggle-group'
 import { defaultFilters, type StatusScope, type WorkFilters } from './triage'
 
@@ -24,12 +26,14 @@ export function activeFilterCount(filters: WorkFilters) {
 }
 
 /** Status, label and assignee filters behind the toolbar's filter button. */
-export function FilterMenu({ filters, onChange, labels, assignees, statusApplies }: {
+export function FilterMenu({ filters, onChange, labels, assignees, statusApplies, onSaveView }: {
   filters: WorkFilters
   onChange: (filters: WorkFilters) => void
   labels: string[]
   assignees: string[]
   statusApplies: boolean
+  /** Saves what the list shows as a named view; without it there is nothing to save. */
+  onSaveView?: () => void
 }) {
   const count = activeFilterCount(filters)
   return <Popover>
@@ -54,6 +58,19 @@ export function FilterMenu({ filters, onChange, labels, assignees, statusApplies
         {assignees.map(name => <option key={name} value={name}>{name}</option>)}
       </FilterField>
       {count > 0 && <Button variant="link" size="inline" className="justify-self-start text-xs" onClick={() => onChange(defaultFilters)}>Reset filters</Button>}
+      <div className="-mx-1.5 -mb-1.5 border-t border-border-subtle pt-1.5">
+        <MenuItem disabled={!onSaveView} onClick={onSaveView}><BookmarkPlus />Save as view…</MenuItem>
+      </div>
     </PopoverContent>
   </Popover>
+}
+
+/** Asks for the name of a saved view: a new one, or the one named `rename`. */
+export function SavedViewDialog({ rename, ...form }: FormDialogState & { rename?: string }) {
+  return <FormDialog title={rename ? 'Rename view' : 'Save as view'} submitLabel={rename ? 'Rename' : 'Save view'} {...form}>
+    <FormField label="Name">
+      <Input data-initial-focus="" name="name" defaultValue={rename} maxLength={60} autoComplete="off" />
+    </FormField>
+    {!rename && <p className="text-xs leading-relaxed text-muted-foreground">The view keeps the current Inbox view, text filter, filter options and repository, and appears under Saved in the sidebar.</p>}
+  </FormDialog>
 }
