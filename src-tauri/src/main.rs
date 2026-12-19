@@ -166,6 +166,48 @@ async fn save_repository(
         .map_err(command_error)
 }
 
+#[tauri::command]
+async fn remove_repository(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    repo_id: i64,
+) -> CommandResult<Dashboard> {
+    async {
+        let _guard = state.sync.lock().await;
+        let mut transaction = state.db.begin().await?;
+        let removed: Option<Repository> =
+            sqlx::query_as("DELETE FROM repositories WHERE id = ? RETURNING *")
+                .bind(repo_id)
+                .fetch_optional(&mut *transaction)
+                .await?;
+        if let Some(repo) = &removed {
+            sqlx::query("DELETE FROM notification_threads WHERE repo = lower(?)")
+                .bind(&repo.slug)
+                .execute(&mut *transaction)
+                .await?;
+        }
+        let snapshot = db::dashboard_snapshot(&mut transaction).await?;
+        let mut removed_token = None;
+        if let Some(repo) = removed.filter(|repo| repo.has_token) {
+            let key = TokenEntry::new(&repo.slug);
+            if let Some(token) = key.read()? {
+                key.remove()?;
+                removed_token = Some((key, token));
+            }
+        }
+        if let Err(error) = transaction.commit().await {
+            if let Some((key, token)) = removed_token {
+                key.save(&token).context("Could not restore the saved token")?;
+            }
+            return Err(error.into());
+        }
+        tray::set_recent(&app, &snapshot.notifications);
+        Ok(snapshot)
+    }
+    .await
+    .map_err(command_error)
+}
+
 /// Connects the GitHub repository of a local Git folder and links the folder
 /// as its checkout.
 #[tauri::command]
@@ -771,6 +813,7 @@ fn main() {
         .invoke_handler(tauri::generate_handler![
             dashboard,
             save_repository,
+            remove_repository,
             add_repository_folder,
             github_cli_status,
             github_cli_repositories,

@@ -1,4 +1,4 @@
-import { FolderGit2, FolderPlus, GitBranch, Link2, RefreshCw } from 'lucide-react'
+import { FolderGit2, FolderPlus, GitBranch, Link2, RefreshCw, Trash } from 'lucide-react'
 import type { GitStatus, Repository } from '@/api'
 import { EmptyState } from '@/components/shared/empty-state'
 import { Notice } from '@/components/shared/notice'
@@ -19,7 +19,7 @@ export function AddRepositoryButtons({ onAddFolder, onConnect, adding, size = 'd
 }
 
 /** Settings › Repositories: each connected repository, its sync, its connection and its local checkout. */
-export function Repositories({ repositories, gitStatuses, gitChecking, onRefreshGit, syncing, adding, onAddFolder, onConnect, onSync, onCheckout }: {
+export function Repositories({ repositories, gitStatuses, gitChecking, onRefreshGit, syncing, adding, onAddFolder, onConnect, onSync, onCheckout, onRemove }: {
   repositories: Repository[]
   gitStatuses: Record<number, GitStatus>
   gitChecking: Record<number, boolean>
@@ -30,6 +30,7 @@ export function Repositories({ repositories, gitStatuses, gitChecking, onRefresh
   onConnect: (repo?: Repository) => void
   onSync: (repoId: number) => void
   onCheckout: (repo: Repository, unlink?: boolean) => void
+  onRemove: (repo: Repository) => void
 }) {
   if (!repositories.length) return <div className="mt-6 rounded-lg border border-dashed">
     <EmptyState icon={FolderGit2} title="Add your first project" description="Choose a local Git folder with a GitHub remote, or connect a repository by name.">
@@ -50,6 +51,7 @@ export function Repositories({ repositories, gitStatuses, gitChecking, onRefresh
         </div>
         <Button size="sm" disabled={syncing} onClick={() => onSync(repo.id)}><RefreshCw size={12} /> Sync</Button>
         <Button size="sm" onClick={() => onConnect(repo)}>Connection…</Button>
+        <Button size="sm" className="text-destructive" onClick={() => onRemove(repo)}><Trash size={12} /> Remove repository…</Button>
       </div>
       <div className="flex flex-wrap items-center gap-2.5 pl-11">
         <GitBranch size={14} className="shrink-0 text-muted-foreground" aria-hidden="true" />

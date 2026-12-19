@@ -1,4 +1,5 @@
 import type { ReactNode, RefObject } from 'react'
+import * as ContextMenu from '@radix-ui/react-context-menu'
 import { Bookmark, ChartGantt, FolderGit2, FolderPlus, KanbanSquare, PanelLeft, Pencil, RefreshCw, Settings, Trash, type LucideIcon } from 'lucide-react'
 import type { GitStatus, Repository } from '@/api'
 import { SearchInput } from '@/components/shared/search-input'
@@ -48,7 +49,7 @@ function GitHint({ status }: { status?: GitStatus }) {
 }
 
 export function WorkspaceSidebar({ view, onView, savedViews, onSavedView, board, onBoard, counts, repositories, repoCounts, gitStatuses, selectedRepository, onSelectRepository,
-  onAddFolder, login, syncing, updated, onSettings, width, onResize }: {
+  onAddFolder, onRemoveRepository, login, syncing, updated, onSettings, width, onResize }: {
   view: InboxView
   onView: (view: InboxView) => void
   /** Each saved view with the number of items it lists; `selected` while the list shows exactly that view. */
@@ -64,6 +65,7 @@ export function WorkspaceSidebar({ view, onView, savedViews, onSavedView, board,
   selectedRepository: number | null
   onSelectRepository: (id: number | null) => void
   onAddFolder: () => void
+  onRemoveRepository: (repo: Repository) => void
   login: string | null
   syncing: boolean
   updated?: string | null
@@ -124,13 +126,27 @@ export function WorkspaceSidebar({ view, onView, savedViews, onSavedView, board,
         <IconButton size="icon-sm" className="-mr-1 ml-auto" label="Add folder" onClick={onAddFolder}><FolderPlus size={13} /></IconButton>
       </div>
       <div className="flex flex-col gap-px">
-        {repositories.map(repo => <SidebarItem key={repo.id} icon={FolderGit2} label={repo.slug.split('/').at(-1) ?? repo.slug}
-          title={repo.syncError ? `${repo.slug}: ${repo.syncError}` : repo.slug}
-          selected={selectedRepository === repo.id} onClick={() => onSelectRepository(selectedRepository === repo.id ? null : repo.id)}>
-          <GitHint status={gitStatuses[repo.id]} />
-          {repo.syncError && <span className="size-1.5 shrink-0 rounded-full bg-destructive" role="img" aria-label="Sync error" />}
-          <span className="text-xs text-muted-foreground tabular-nums group-aria-[current=page]:text-foreground">{repoCounts.get(repo.id) || ''}</span>
-        </SidebarItem>)}
+        {repositories.map(repo => <ContextMenu.Root key={repo.id}>
+          <ContextMenu.Trigger asChild>
+            <div>
+              <SidebarItem icon={FolderGit2} label={repo.slug.split('/').at(-1) ?? repo.slug}
+                title={repo.syncError ? `${repo.slug}: ${repo.syncError}` : repo.slug}
+                selected={selectedRepository === repo.id} onClick={() => onSelectRepository(selectedRepository === repo.id ? null : repo.id)}>
+                <GitHint status={gitStatuses[repo.id]} />
+                {repo.syncError && <span className="size-1.5 shrink-0 rounded-full bg-destructive" role="img" aria-label="Sync error" />}
+                <span className="text-xs text-muted-foreground tabular-nums group-aria-[current=page]:text-foreground">{repoCounts.get(repo.id) || ''}</span>
+              </SidebarItem>
+            </div>
+          </ContextMenu.Trigger>
+          <ContextMenu.Portal>
+            <ContextMenu.Content aria-label={repo.slug} className="z-40 min-w-44 rounded-lg border bg-popover p-1 text-popover-foreground shadow-lg">
+              <ContextMenu.Item className="flex h-7 cursor-default items-center gap-2 rounded-md px-2 text-[13px] text-destructive outline-none data-highlighted:bg-accent"
+                onSelect={() => onRemoveRepository(repo)}>
+                <Trash size={14} aria-hidden="true" /> Remove repository…
+              </ContextMenu.Item>
+            </ContextMenu.Content>
+          </ContextMenu.Portal>
+        </ContextMenu.Root>)}
         {!repositories.length && <SidebarItem icon={FolderPlus} label="Add folder" selected={false} onClick={onAddFolder} />}
       </div>
     </div>

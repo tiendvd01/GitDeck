@@ -34,7 +34,13 @@ pub async fn open(path: &Path) -> Result<SqlitePool> {
 
 pub async fn dashboard(db: &SqlitePool) -> Result<Dashboard> {
     let mut snapshot = db.begin().await?;
-    let data = Dashboard {
+    let data = dashboard_snapshot(&mut snapshot).await?;
+    snapshot.commit().await?;
+    Ok(data)
+}
+
+pub async fn dashboard_snapshot(snapshot: &mut SqliteConnection) -> Result<Dashboard> {
+    Ok(Dashboard {
         repositories: sqlx::query_as("SELECT * FROM repositories ORDER BY slug")
             .fetch_all(&mut *snapshot)
             .await?,
@@ -57,9 +63,7 @@ pub async fn dashboard(db: &SqlitePool) -> Result<Dashboard> {
             .fetch_all(&mut *snapshot)
             .await?,
         notifications: crate::notifications::notified(&mut *snapshot, None).await?,
-    };
-    snapshot.commit().await?;
-    Ok(data)
+    })
 }
 
 pub async fn repositories(db: &SqlitePool) -> Result<Vec<Repository>> {

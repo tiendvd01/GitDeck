@@ -246,6 +246,7 @@ function on<T>(event: string, handler: (payload: T) => void) {
 
 export const api = {
   dashboard: () => invoke<Dashboard>('dashboard'),
+  removeRepository: (repoId: number) => invoke<Dashboard>('remove_repository', { repoId }),
   saveRepository: (slug: string, token: string) => invoke<Repository>('save_repository', { slug, token: token || null }),
   githubCli: () => invoke<GitHubCliStatus>('github_cli_status'),
   githubCliRepositories: () => invoke<string[]>('github_cli_repositories'),

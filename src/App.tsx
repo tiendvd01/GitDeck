@@ -3,6 +3,7 @@ import { CircleCheckBig, Moon, Archive, Search, UserRound, RefreshCw } from 'luc
 import { AnimatePresence, motion, useReducedMotion } from 'motion/react'
 import { api, desktop, type ActionOption, type Dashboard, type GitHubCliStatus, type ItemTriage, type ProjectCard, type Repository, type WorkItem } from '@/api'
 import { EmptyState } from '@/components/shared/empty-state'
+import { FormDialog } from '@/components/shared/form-dialog'
 import { Notice, type NoticeData } from '@/components/shared/notice'
 import { Button } from '@/components/ui/button'
 import { ConnectionDialog } from '@/features/repositories/connection-dialog'
@@ -27,6 +28,7 @@ import { useTheme } from '@/lib/theme'
 
 type Modal = { type: 't3' }
   | { type: 'connect'; repo?: Repository }
+  | { type: 'remove-repository'; repo: Repository }
   | { type: 'save-view'; rename?: string }
 
 type Layout = { mode: Mode; view: InboxView; sidebar: boolean; collapsed: string[] }
@@ -107,6 +109,7 @@ export function App() {
   const git = useGitStatus(data.repositories)
   const search = useRef<HTMLInputElement>(null)
   const syncLock = useRef(false)
+  const removalVersion = useRef(0)
   const launchLock = useRef(false)
   const syncStarted = useRef(false)
   /** When the last sync of any kind ended; the background schedule counts from it. */
@@ -184,7 +187,10 @@ export function App() {
   const welcome = isLoaded && !data.repositories.length
 
   const refresh = useCallback(async () => {
-    if (desktop) setData(await api.dashboard())
+    if (!desktop) return
+    const version = removalVersion.current
+    const snapshot = await api.dashboard()
+    if (version === removalVersion.current) setData(snapshot)
   }, [])
 
   const checkCli = useCallback(async () => {
@@ -204,9 +210,11 @@ export function App() {
   const sync = useCallback(async (repoId: number | null = null, quiet = false, background = false) => {
     if (syncLock.current || !desktop) return
     syncLock.current = true
+    const version = removalVersion.current
     setSyncing(true)
     try {
       const result = await api.sync(repoId, background)
+      if (version !== removalVersion.current) return
       setData(result)
       const failures = result.repositories.filter(repo => (repoId === null || repo.id === repoId) && repo.syncError)
       if (!quiet) setNotice(failures.length
@@ -355,6 +363,20 @@ export function App() {
         await refresh()
         setModal(null)
         await sync(repo.id)
+      } else if (modal.type === 'remove-repository') {
+        const { repo } = modal
+        if (!desktop) throw new Error('Open the GitDeck desktop app to remove a repository.')
+        const result = await api.removeRepository(repo.id)
+        removalVersion.current++
+        setData(result)
+        setRepositoryId(id => id === repo.id ? null : id)
+        if (current?.item.repositoryId === repo.id) {
+          setSelected(null)
+          setExpanded(false)
+          setPanelOpen(false)
+        }
+        setModal(null)
+        setNotice({ message: `${repo.slug} removed from GitDeck.` })
       } else if (modal.type === 'save-view') {
         const name = String(fields.get('name') ?? '')
         const { rename } = modal
@@ -586,6 +608,7 @@ export function App() {
     onSave: (fields: FormData) => void saveModal(fields),
   }
   const connect = (repo?: Repository) => openModal({ type: 'connect', repo })
+  const removeRepository = (repo: Repository) => openModal({ type: 'remove-repository', repo })
   const repoName = repositoryId === null ? null : repositories.get(repositoryId)?.slug.split('/').at(-1)
   const labels = useMemo(() => [...new Set(data.items.flatMap(item => item.labels))].sort(), [data.items])
   const assignees = useMemo(() => [...new Set(data.items.flatMap(item => item.assignees))].sort(), [data.items])
@@ -636,7 +659,7 @@ export function App() {
       repositories={{
         repositories: data.repositories, gitStatuses: git.statuses, gitChecking: git.checking, onRefreshGit: git.refresh,
         syncing: isSyncing, adding: addingFolder, onAddFolder: () => void addFolder(), onConnect: connect,
-        onSync: repoId => void sync(repoId), onCheckout: (repo, unlink) => void checkout(repo, unlink),
+        onSync: repoId => void sync(repoId), onCheckout: (repo, unlink) => void checkout(repo, unlink), onRemove: removeRepository,
       }}
       t3={{ installing: installingWorkflow, onInstall: () => void installWorkflow(), onConfigure: () => openModal({ type: 't3' }), hasLink: !!t3LinkPrefix }} />
       : <>
@@ -646,6 +669,7 @@ export function App() {
           onBoard={showBoard}
           repositories={data.repositories} repoCounts={repoCounts} gitStatuses={git.statuses}
           selectedRepository={mode === 'list' ? repositoryId : null} onSelectRepository={id => { setRepositoryId(id); setLayout({ mode: 'list' }) }} onAddFolder={() => void addFolder()}
+          onRemoveRepository={removeRepository}
           login={login} syncing={isSyncing} updated={updated} onSettings={() => openSettings()}
           width={sidebarWidth} onResize={setSidebarWidth} />}
 
@@ -700,6 +724,13 @@ export function App() {
       {modal?.type === 'save-view' && <SavedViewDialog key="save-view" {...form} rename={modal.rename} />}
       {modal?.type === 'connect' && <ConnectionDialog key="connect" {...form} repo={modal.repo} cli={cli}
         suggestions={cliRepositories.filter(slug => !data.repositories.some(repo => repo.slug === slug))} />}
+      {modal?.type === 'remove-repository' && <FormDialog key="remove-repository" {...form}
+        title="Remove repository?" submitLabel="Remove repository" busyLabel="Removing…">
+        <p className="text-sm text-muted-foreground">
+          Remove <strong className="font-medium text-foreground">{modal.repo.slug}</strong> and its synced data from GitDeck.
+          Your local checkout and the repository on GitHub stay intact.
+        </p>
+      </FormDialog>}
     </AnimatePresence>
 
     {/* Not in AnimatePresence: it leaves at once, so the command it runs gets the focus. */}

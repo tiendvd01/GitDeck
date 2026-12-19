@@ -7,6 +7,7 @@ import { App } from './App'
 // Every call is a fake: no test reaches GitHub or a real issue or pull request.
 const api = vi.hoisted(() => ({
   dashboard: vi.fn(),
+  removeRepository: vi.fn(),
   sync: vi.fn(),
   githubCli: vi.fn(),
   githubCliRepositories: vi.fn(),
@@ -115,6 +116,42 @@ describe('App with fake data', () => {
     expect(screen.getByText('Picker loses focus')).toBeInTheDocument()
     expect(panel()).toBeNull()
     expect(screen.queryByText('No item selected')).toBeNull()
+  })
+})
+
+describe('Repository removal', () => {
+  it('removes a selected repository from the sidebar context menu after confirmation', async () => {
+    api.removeRepository.mockResolvedValue({ ...fakeDashboard, repositories: [], items: [], triage: [] })
+    await renderApp()
+    const repository = within(sidebar()!).getByRole('button', { name: /^widgets/ })
+    fireEvent.click(repository)
+    fireEvent.contextMenu(repository)
+    fireEvent.click(await screen.findByRole('menuitem', { name: 'Remove repository…' }))
+    const dialog = await screen.findByRole('dialog', { name: 'Remove repository?' })
+    expect(within(dialog).getByText('acme/widgets')).toBeInTheDocument()
+    expect(api.removeRepository).not.toHaveBeenCalled()
+
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Remove repository' }))
+    expect(await screen.findByText('acme/widgets removed from GitDeck.')).toBeInTheDocument()
+    expect(api.removeRepository).toHaveBeenCalledWith(repo.id)
+    expect(within(sidebar()!).queryByRole('button', { name: /^widgets/ })).toBeNull()
+    expect(screen.queryByText('Widgets flicker')).toBeNull()
+  })
+
+  it('keeps the repository in Settings when removal fails and allows a retry', async () => {
+    api.removeRepository.mockRejectedValueOnce('Could not remove the saved token.')
+      .mockResolvedValueOnce({ ...fakeDashboard, repositories: [], items: [], triage: [] })
+    await renderApp()
+    fireEvent.click(within(sidebar()!).getByRole('button', { name: 'Settings' }))
+    fireEvent.click(within(screen.getByRole('navigation', { name: 'Settings sections' })).getByRole('button', { name: 'Repositories' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Remove repository…' }))
+    const dialog = await screen.findByRole('dialog', { name: 'Remove repository?' })
+    const confirm = within(dialog).getByRole('button', { name: 'Remove repository' })
+    fireEvent.click(confirm)
+    expect(await within(dialog).findByText('Could not remove the saved token.')).toBeInTheDocument()
+    fireEvent.click(confirm)
+    expect(await screen.findByText('Add your first project')).toBeInTheDocument()
+    expect(api.removeRepository).toHaveBeenCalledTimes(2)
   })
 })
 
