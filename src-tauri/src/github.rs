@@ -1,9 +1,9 @@
-use std::time::Duration;
+use std::{collections::HashMap, sync::Mutex, time::Duration};
 
 use anyhow::{bail, Context, Result};
 use async_trait::async_trait;
 use chrono::{DateTime, Utc};
-use reqwest::{Client, StatusCode, Url};
+use reqwest::{header::HeaderMap, Client, RequestBuilder, Response, StatusCode, Url};
 use serde::{de::DeserializeOwned, Deserialize};
 
 use crate::model::Repository;
@@ -23,6 +23,8 @@ impl WorkStream {
 pub struct RemotePage {
     pub items: Vec<RemoteItem>,
     pub has_next: bool,
+    /// The response's ETag, to send with the next request for the same page.
+    pub etag: Option<String>,
 }
 
 #[derive(Debug)]
@@ -42,6 +44,24 @@ impl std::fmt::Display for RateLimited {
 
 impl std::error::Error for RateLimited {}
 
+/// Background sync holds back so the rest of the REST quota stays for the user.
+#[derive(Debug)]
+pub struct QuotaReserved {
+    pub until: DateTime<Utc>,
+}
+
+impl std::fmt::Display for QuotaReserved {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            formatter,
+            "Background sync paused to keep GitHub quota until {} UTC.",
+            self.until.format("%Y-%m-%d %H:%M")
+        )
+    }
+}
+
+impl std::error::Error for QuotaReserved {}
+
 #[async_trait]
 pub trait SourceProvider: Send + Sync {
     async fn page(
@@ -50,7 +70,14 @@ pub trait SourceProvider: Send + Sync {
         stream: WorkStream,
         page: u32,
         token: Option<&str>,
+        etag: Option<&str>,
     ) -> Result<RemotePage>;
+
+    /// When the token's REST quota is low enough that background sync should
+    /// wait, the time it resets.
+    fn quota_reserve_until(&self, _token: Option<&str>) -> Option<DateTime<Utc>> {
+        None
+    }
 }
 
 #[derive(Deserialize)]
@@ -190,8 +217,25 @@ pub fn parse_slug(input: &str) -> Result<String> {
     Ok(path.to_ascii_lowercase())
 }
 
+/// The last REST `core` quota GitHub reported for a token.
+struct Quota {
+    limit: i64,
+    remaining: i64,
+    reset: DateTime<Utc>,
+}
+
+/// Waits before each retry of a read that failed for a passing reason.
+const RETRY_DELAYS: [Duration; 2] = if cfg!(test) {
+    [Duration::ZERO; 2]
+} else {
+    [Duration::from_millis(250), Duration::from_secs(1)]
+};
+
 pub struct GitHub {
     client: Client,
+    api_base: String,
+    /// Keyed by token; "" for anonymous requests.
+    quota: Mutex<HashMap<String, Quota>>,
 }
 
 impl GitHub {
@@ -202,31 +246,104 @@ impl GitHub {
             .connect_timeout(Duration::from_secs(12))
             .timeout(Duration::from_secs(30))
             .build()?;
-        Ok(Self { client })
+        Ok(Self {
+            client,
+            api_base: "https://api.github.com".into(),
+            quota: Mutex::default(),
+        })
     }
 
+    #[cfg(test)]
+    pub fn at(api_base: &str) -> Result<Self> {
+        Ok(Self {
+            api_base: api_base.into(),
+            ..Self::new()?
+        })
+    }
+
+    /// Sends a request, and when `retry` is set sends it again after a 502,
+    /// 503 or 504 or a failed connection, waiting `RETRY_DELAYS` in between.
+    async fn send(&self, request: RequestBuilder, retry: bool) -> Result<Response> {
+        let mut delays = RETRY_DELAYS.iter();
+        loop {
+            let attempt = request
+                .try_clone()
+                .context("Could not repeat the GitHub request")?;
+            let result = attempt.send().await;
+            let passing = match &result {
+                Ok(response) => matches!(
+                    response.status(),
+                    StatusCode::BAD_GATEWAY | StatusCode::SERVICE_UNAVAILABLE | StatusCode::GATEWAY_TIMEOUT
+                ),
+                Err(error) => error.is_connect(),
+            };
+            match delays.next().filter(|_| retry && passing) {
+                Some(delay) => tokio::time::sleep(*delay).await,
+                None => return result.context("Could not reach GitHub"),
+            }
+        }
+    }
+
+    fn record_quota(&self, token: Option<&str>, headers: &HeaderMap) {
+        let read = |name: &str| headers.get(name).and_then(|value| value.to_str().ok());
+        if read("x-ratelimit-resource") != Some("core") {
+            return;
+        }
+        let number = |name: &str| read(name).and_then(|value| value.parse::<i64>().ok());
+        let (Some(limit), Some(remaining), Some(reset)) = (
+            number("x-ratelimit-limit"),
+            number("x-ratelimit-remaining"),
+            number("x-ratelimit-reset").and_then(|seconds| DateTime::from_timestamp(seconds, 0)),
+        ) else {
+            return;
+        };
+        self.quota.lock().unwrap().insert(
+            token.unwrap_or_default().to_owned(),
+            Quota {
+                limit,
+                remaining,
+                reset,
+            },
+        );
+    }
+
+    /// A REST GET. With `etag`, asks GitHub to answer 304 when nothing
+    /// changed, which returns no body. Returns the body, whether a next page
+    /// exists, and the response's ETag.
     async fn get<T: DeserializeOwned>(
         &self,
         path: &str,
         query: &[(&str, &str)],
         token: Option<&str>,
-    ) -> Result<(T, bool)> {
+        etag: Option<&str>,
+    ) -> Result<(Option<T>, bool, Option<String>)> {
         let mut request = self
             .client
-            .get(format!("https://api.github.com/{path}"))
+            .get(format!("{}/{path}", self.api_base))
             .query(query)
             .header("Accept", "application/vnd.github+json")
             .header("X-GitHub-Api-Version", "2022-11-28");
         if let Some(token) = token {
             request = request.bearer_auth(token.trim());
         }
-        let response = request.send().await.context("Could not reach GitHub")?;
+        if let Some(etag) = etag {
+            request = request.header("If-None-Match", etag);
+        }
+        let response = self.send(request, true).await?;
         let status = response.status();
         let headers = response.headers();
+        self.record_quota(token, headers);
         let next = headers
             .get("link")
             .and_then(|value| value.to_str().ok())
             .is_some_and(|value| value.split(',').any(|link| link.contains("rel=\"next\"")));
+        let response_etag = headers
+            .get("etag")
+            .and_then(|value| value.to_str().ok())
+            .map(str::to_owned);
+        if status == StatusCode::NOT_MODIFIED {
+            return Ok((None, false, response_etag));
+        }
         if !status.is_success() {
             if status == StatusCode::UNAUTHORIZED {
                 bail!("GitHub rejected the token. Reconnect the repository with a valid token.");
@@ -263,17 +380,20 @@ impl GitHub {
             bail!("GitHub returned HTTP {status}. Check repository access and token permissions.");
         }
         Ok((
-            response
-                .json()
-                .await
-                .context("Could not read GitHub's response")?,
+            Some(
+                response
+                    .json()
+                    .await
+                    .context("Could not read GitHub's response")?,
+            ),
             next,
+            response_etag,
         ))
     }
 
     pub async fn repository(&self, slug: &str, token: Option<&str>) -> Result<RemoteRepo> {
-        let (repo, _) = self.get(&format!("repos/{slug}"), &[], token).await?;
-        Ok(repo)
+        let (repo, ..) = self.get(&format!("repos/{slug}"), &[], token, None).await?;
+        repo.context("GitHub returned no data")
     }
 
     /// Runs a GraphQL query. Any error in the reply fails the call; a missing scope says how to add it.
@@ -295,14 +415,15 @@ impl GitHub {
             #[serde(rename = "type")]
             kind: Option<String>,
         }
-        let response = self
+        let request = self
             .client
-            .post("https://api.github.com/graphql")
+            .post(format!("{}/graphql", self.api_base))
             .bearer_auth(token.trim())
-            .json(&serde_json::json!({ "query": query, "variables": variables }))
-            .send()
-            .await
-            .context("Could not reach GitHub")?;
+            .json(&serde_json::json!({ "query": query, "variables": variables }));
+        // shortcut: a mutation is told apart by its text starting with `mutation`; switch to an explicit flag if a caller ever sends one written differently.
+        let response = self
+            .send(request, !query.trim_start().starts_with("mutation"))
+            .await?;
         let status = response.status();
         if status == StatusCode::UNAUTHORIZED {
             bail!("GitHub rejected the GitHub CLI token. Sign in again with `gh auth login`.");
@@ -325,14 +446,14 @@ impl GitHub {
 
     /// The login that owns a token.
     pub async fn login(&self, token: &str) -> Result<String> {
-        let (user, _): (User, _) = self.get("user", &[], Some(token)).await?;
-        Ok(user.login)
+        let (user, ..) = self.get::<User>("user", &[], Some(token), None).await?;
+        Ok(user.context("GitHub returned no data")?.login)
     }
 
     /// Repositories the token's account can open, most recently updated first.
     pub async fn user_repositories(&self, token: &str) -> Result<Vec<String>> {
-        let (repos, _): (Vec<RepoName>, _) = self
-            .get(
+        let (repos, ..) = self
+            .get::<Vec<RepoName>>(
                 "user/repos",
                 &[
                     ("sort", "updated"),
@@ -340,9 +461,11 @@ impl GitHub {
                     ("affiliation", "owner,collaborator,organization_member"),
                 ],
                 Some(token),
+                None,
             )
             .await?;
         Ok(repos
+            .context("GitHub returned no data")?
             .into_iter()
             .map(|repo| repo.full_name.to_ascii_lowercase())
             .collect())
@@ -357,6 +480,7 @@ impl SourceProvider for GitHub {
         stream: WorkStream,
         page: u32,
         token: Option<&str>,
+        etag: Option<&str>,
     ) -> Result<RemotePage> {
         let since = repo
             .last_synced_at
@@ -385,7 +509,10 @@ impl SourceProvider for GitHub {
         if let Some(since) = since_string.as_deref().filter(|_| !is_pull) {
             query.push(("since", since));
         }
-        let (items, next): (Vec<GitHubItem>, _) = self.get(&path, &query, token).await?;
+        let (items, next, etag) =
+            self.get::<Vec<GitHubItem>>(&path, &query, token, etag).await?;
+        // 304: the page is the one saved with this ETag, so nothing is new.
+        let items = items.unwrap_or_default();
         let past_cutoff = items
             .iter()
             .any(|item| since.is_some_and(|time| item.updated_at < time));
@@ -400,13 +527,245 @@ impl SourceProvider for GitHub {
         Ok(RemotePage {
             items,
             has_next: next && !past_cutoff,
+            etag,
         })
+    }
+
+    fn quota_reserve_until(&self, token: Option<&str>) -> Option<DateTime<Utc>> {
+        let quotas = self.quota.lock().unwrap();
+        let quota = quotas.get(token.unwrap_or_default())?;
+        (quota.remaining < quota.limit / 10 && quota.reset > Utc::now()).then_some(quota.reset)
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::sync::Arc;
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    /// A request the fake server received; header names are lowercase.
+    struct Received {
+        method: String,
+        path: String,
+        headers: HashMap<String, String>,
+    }
+
+    /// A raw HTTP/1.1 response for `serve`.
+    fn reply(status: &str, headers: &[(&str, &str)], body: &str) -> String {
+        let headers: String = headers
+            .iter()
+            .map(|(name, value)| format!("{name}: {value}\r\n"))
+            .collect();
+        format!(
+            "HTTP/1.1 {status}\r\ncontent-length: {}\r\nconnection: close\r\n{headers}\r\n{body}",
+            body.len()
+        )
+    }
+
+    /// A local HTTP server that answers one connection per scripted response,
+    /// in order, then stops. Returns its base URL and the requests it got.
+    async fn serve(responses: Vec<String>) -> (String, Arc<Mutex<Vec<Received>>>) {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        let received = Arc::new(Mutex::new(Vec::new()));
+        let log = received.clone();
+        tokio::spawn(async move {
+            for response in responses {
+                let (mut stream, _) = listener.accept().await.unwrap();
+                let mut data = Vec::new();
+                let mut chunk = [0; 4096];
+                let head_end = loop {
+                    let read = stream.read(&mut chunk).await.unwrap();
+                    assert!(read > 0, "connection closed before the request ended");
+                    data.extend_from_slice(&chunk[..read]);
+                    if let Some(end) = data.windows(4).position(|window| window == b"\r\n\r\n") {
+                        break end + 4;
+                    }
+                };
+                let head = String::from_utf8_lossy(&data[..head_end]).into_owned();
+                let mut lines = head.split("\r\n");
+                let mut request_line = lines.next().unwrap().split(' ');
+                let method = request_line.next().unwrap().to_owned();
+                let path = request_line.next().unwrap().to_owned();
+                let headers: HashMap<_, _> = lines
+                    .filter_map(|line| line.split_once(": "))
+                    .map(|(name, value)| (name.to_ascii_lowercase(), value.to_owned()))
+                    .collect();
+                let length: usize = headers
+                    .get("content-length")
+                    .map_or(0, |value| value.parse().unwrap());
+                while data.len() < head_end + length {
+                    let read = stream.read(&mut chunk).await.unwrap();
+                    data.extend_from_slice(&chunk[..read]);
+                }
+                log.lock().unwrap().push(Received { method, path, headers });
+                stream.write_all(response.as_bytes()).await.unwrap();
+                stream.shutdown().await.unwrap();
+            }
+        });
+        (base, received)
+    }
+
+    fn synced_repo() -> Repository {
+        Repository {
+            id: 1,
+            provider: "github".into(),
+            host: "github.com".into(),
+            slug: "owner/repo".into(),
+            web_url: "https://github.com/owner/repo".into(),
+            default_branch: "main".into(),
+            checkout_path: None,
+            has_token: false,
+            last_synced_at: Some("2026-01-02T03:00:00Z".into()),
+            sync_error: None,
+        }
+    }
+
+    const REPO_JSON: &str =
+        r#"{"html_url": "https://github.com/owner/repo", "default_branch": "main"}"#;
+
+    #[tokio::test]
+    async fn reads_a_repository_from_the_fake_server() -> Result<()> {
+        let (base, received) = serve(vec![reply("200 OK", &[], REPO_JSON)]).await;
+        let repo = GitHub::at(&base)?.repository("owner/repo", Some("token")).await?;
+        assert_eq!(repo.default_branch, "main");
+        let received = received.lock().unwrap();
+        assert_eq!(received[0].method, "GET");
+        assert_eq!(received[0].path, "/repos/owner/repo");
+        assert_eq!(received[0].headers["authorization"], "Bearer token");
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn reads_retry_passing_failures_only() -> Result<()> {
+        let (base, received) =
+            serve(vec![reply("502 Bad Gateway", &[], ""), reply("200 OK", &[], REPO_JSON)]).await;
+        GitHub::at(&base)?.repository("owner/repo", None).await?;
+        assert_eq!(received.lock().unwrap().len(), 2);
+
+        let unavailable = reply("503 Service Unavailable", &[], "");
+        let (base, received) = serve(vec![unavailable; 3]).await;
+        assert!(GitHub::at(&base)?.repository("owner/repo", None).await.is_err());
+        assert_eq!(received.lock().unwrap().len(), 3);
+
+        for status in ["404 Not Found", "401 Unauthorized"] {
+            let (base, received) = serve(vec![reply(status, &[], "")]).await;
+            assert!(GitHub::at(&base)?.repository("owner/repo", None).await.is_err());
+            assert_eq!(received.lock().unwrap().len(), 1);
+        }
+
+        let (base, received) = serve(vec![reply(
+            "403 Forbidden",
+            &[("x-ratelimit-remaining", "0"), ("x-ratelimit-reset", "4102444800")],
+            "",
+        )])
+        .await;
+        let limited = GitHub::at(&base)?.repository("owner/repo", None).await;
+        assert!(limited.is_err_and(|error| error.is::<RateLimited>()));
+        assert_eq!(received.lock().unwrap().len(), 1);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn graphql_retries_queries_but_not_mutations() -> Result<()> {
+        let (base, received) = serve(vec![
+            reply("502 Bad Gateway", &[], ""),
+            reply("200 OK", &[], r#"{"data": {"viewer": 1}}"#),
+        ])
+        .await;
+        let data: serde_json::Value = GitHub::at(&base)?
+            .graphql("query { viewer { login } }", serde_json::json!({}), "token")
+            .await?;
+        assert_eq!(data["viewer"], 1);
+        let received = received.lock().unwrap();
+        assert_eq!(received.len(), 2);
+        assert_eq!((received[1].method.as_str(), received[1].path.as_str()), ("POST", "/graphql"));
+        drop(received);
+
+        let (base, received) = serve(vec![
+            reply("502 Bad Gateway", &[], ""),
+            reply("200 OK", &[], r#"{"data": {}}"#),
+        ])
+        .await;
+        let sent = GitHub::at(&base)?
+            .graphql::<serde_json::Value>(
+                "  mutation($id: ID!) { addComment(input: { subjectId: $id, body: \"x\" }) { clientMutationId } }",
+                serde_json::json!({ "id": "1" }),
+                "token",
+            )
+            .await;
+        assert!(sent.is_err());
+        assert_eq!(received.lock().unwrap().len(), 1);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn a_page_sends_its_etag_and_304_means_nothing_new() -> Result<()> {
+        let pull = r#"[{"id": 7, "number": 7, "title": "Change", "state": "open",
+            "html_url": "https://github.com/owner/repo/pull/7", "updated_at": "2026-01-02T04:00:00Z"}]"#;
+        let (base, received) = serve(vec![
+            reply("200 OK", &[("etag", "\"new\"")], pull),
+            reply("304 Not Modified", &[("etag", "\"new\"")], ""),
+        ])
+        .await;
+        let github = GitHub::at(&base)?;
+        let repo = synced_repo();
+        let changed = github.page(&repo, WorkStream::PullRequests, 1, None, None).await?;
+        assert_eq!(changed.items.len(), 1);
+        assert_eq!(changed.etag.as_deref(), Some("\"new\""));
+        let same = github
+            .page(&repo, WorkStream::PullRequests, 1, None, Some("\"new\""))
+            .await?;
+        assert!(same.items.is_empty());
+        assert!(!same.has_next);
+        let received = received.lock().unwrap();
+        assert!(!received[0].headers.contains_key("if-none-match"));
+        assert_eq!(received[1].headers["if-none-match"], "\"new\"");
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn the_quota_reserve_follows_the_last_core_reply_for_each_token() -> Result<()> {
+        let soon = (Utc::now() + chrono::TimeDelta::minutes(30)).timestamp();
+        let past = (Utc::now() - chrono::TimeDelta::minutes(1)).timestamp();
+        let quota = |remaining: &str, reset: i64, resource: &str, status: &str| {
+            let reset = reset.to_string();
+            reply(
+                status,
+                &[
+                    ("x-ratelimit-limit", "5000"),
+                    ("x-ratelimit-remaining", remaining),
+                    ("x-ratelimit-reset", &reset),
+                    ("x-ratelimit-resource", resource),
+                ],
+                if status.starts_with("200") { REPO_JSON } else { "" },
+            )
+        };
+        let (base, _) = serve(vec![
+            quota("400", soon, "core", "404 Not Found"),
+            quota("600", soon, "core", "200 OK"),
+            quota("400", past, "core", "200 OK"),
+            quota("100", soon, "search", "200 OK"),
+        ])
+        .await;
+        let github = GitHub::at(&base)?;
+        assert!(github.quota_reserve_until(Some("low")).is_none());
+        let _ = github.repository("owner/repo", Some("low")).await;
+        assert_eq!(
+            github.quota_reserve_until(Some("low")),
+            DateTime::from_timestamp(soon, 0)
+        );
+        assert!(github.quota_reserve_until(Some("other")).is_none());
+        assert!(github.quota_reserve_until(None).is_none());
+        github.repository("owner/repo", Some("low")).await?;
+        assert!(github.quota_reserve_until(Some("low")).is_none());
+        github.repository("owner/repo", None).await?;
+        assert!(github.quota_reserve_until(None).is_none());
+        github.repository("owner/repo", Some("search")).await?;
+        assert!(github.quota_reserve_until(Some("search")).is_none());
+        Ok(())
+    }
 
     #[test]
     fn repository_inputs_and_remote_pr_states_are_normalized() -> Result<()> {
