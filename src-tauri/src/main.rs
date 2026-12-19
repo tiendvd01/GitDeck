@@ -363,6 +363,26 @@ async fn git_status(
     .map_err(command_error)
 }
 
+/// Both versions of one changed file of a linked checkout, for the diff view.
+#[tauri::command]
+async fn git_file_diff(
+    state: State<'_, AppState>,
+    repo_id: i64,
+    path: String,
+    old_path: Option<String>,
+    area: String,
+) -> CommandResult<git_status::FileDiff> {
+    async {
+        let repo = db::repository(&state.db, repo_id).await?;
+        let checkout = repo
+            .checkout_path
+            .context("Link a local checkout to see its changes")?;
+        git_status::file_diff(Path::new(&checkout), &path, old_path.as_deref(), &area).await
+    }
+    .await
+    .map_err(command_error)
+}
+
 /// Cheap fingerprints of each linked checkout's git metadata. The workspace
 /// polls these and reads a full status only for checkouts whose stamp changed.
 #[tauri::command]
@@ -718,6 +738,7 @@ fn main() {
             github_cli_status,
             github_cli_repositories,
             git_status,
+            git_file_diff,
             git_status_stamps,
             choose_checkout,
             set_checkout,

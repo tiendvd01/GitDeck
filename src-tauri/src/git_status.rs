@@ -6,7 +6,8 @@
 //! a git command the user is running.
 
 use std::{
-    path::{Path, PathBuf},
+    io::Read,
+    path::{Component, Path, PathBuf},
     process::Stdio,
     sync::Mutex,
     time::Duration,
@@ -15,7 +16,7 @@ use std::{
 use anyhow::{bail, Context, Result};
 use serde::Serialize;
 use tokio::{
-    io::{AsyncBufReadExt, BufReader},
+    io::{AsyncBufReadExt, AsyncReadExt, BufReader},
     process::Command,
     time::{sleep, timeout, Instant},
 };
@@ -26,6 +27,8 @@ pub const ENTRY_LIMIT: u32 = 1_000;
 const FILE_LIST_LIMIT: usize = 200;
 /// Untracked files larger than this count as no lines.
 const UNTRACKED_LINE_BYTES: u64 = 2 * 1024 * 1024;
+/// Largest version of a file the diff view reads. A larger file shows no content.
+const DIFF_SIDE_BYTES: usize = 1024 * 1024;
 const READ_TIMEOUT: Duration = Duration::from_secs(30);
 const LOCK_POLL: Duration = Duration::from_millis(50);
 const LOCK_WAIT: Duration = Duration::from_secs(1);
@@ -572,9 +575,152 @@ pub async fn read(repository_id: i64, checkout: &Path) -> GitStatus {
     status
 }
 
+/// Both versions of one changed file, for the diff view.
+#[derive(Clone, Debug, Default, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FileDiff {
+    pub original: String,
+    pub modified: String,
+    /// binary or too-large. Both versions are empty then.
+    pub unavailable: Option<&'static str>,
+}
+
+/// True when every part of `path` is a plain name: not absolute and no `..`.
+fn inside_checkout(path: &str) -> bool {
+    !path.is_empty()
+        && Path::new(path)
+            .components()
+            .all(|part| matches!(part, Component::Normal(_)))
+}
+
+/// A blob such as `HEAD:path` or `:0:path` (the index), read to one byte past
+/// the limit. A blob that does not exist reads as empty, which covers added
+/// and deleted files and a checkout with no commit yet.
+async fn blob(checkout: &Path, object: &str) -> Result<Vec<u8>> {
+    let mut child = git(checkout, &["cat-file", "blob", object])
+        .stderr(Stdio::null())
+        .spawn()
+        .context("Could not start git. Install Git and make sure it is on PATH.")?;
+    let stdout = child.stdout.take().context("Could not read git output")?;
+    let mut bytes = Vec::new();
+    timeout(
+        READ_TIMEOUT,
+        stdout
+            .take(DIFF_SIDE_BYTES as u64 + 1)
+            .read_to_end(&mut bytes),
+    )
+    .await
+    .context("git timed out")??;
+    let _ = child.kill().await;
+    Ok(bytes)
+}
+
+/// The file on disk, read to one byte past the limit. A symlink reads as its
+/// target path, as git stores it, and a missing file as empty.
+fn working_file(checkout: &Path, path: &str) -> Result<Vec<u8>> {
+    let full = checkout.join(path);
+    let Ok(meta) = std::fs::symlink_metadata(&full) else {
+        return Ok(Vec::new());
+    };
+    if meta.file_type().is_symlink() {
+        return Ok(std::fs::read_link(&full)?
+            .to_string_lossy()
+            .into_owned()
+            .into_bytes());
+    }
+    let mut bytes = Vec::new();
+    if meta.is_file() {
+        std::fs::File::open(&full)
+            .with_context(|| format!("Could not read {path}"))?
+            .take(DIFF_SIDE_BYTES as u64 + 1)
+            .read_to_end(&mut bytes)
+            .with_context(|| format!("Could not read {path}"))?;
+    }
+    Ok(bytes)
+}
+
+/// Reads the two versions of a changed file that its `area` compares: staged
+/// is HEAD against the index, unstaged the index against the file on disk,
+/// untracked nothing against the file, conflicted HEAD against the file.
+pub async fn file_diff(
+    checkout: &Path,
+    path: &str,
+    old_path: Option<&str>,
+    area: &str,
+) -> Result<FileDiff> {
+    let from = old_path.unwrap_or(path);
+    if !inside_checkout(path) || !inside_checkout(from) {
+        bail!("This path is outside the checkout.");
+    }
+    if git_dirs(checkout).is_none() {
+        bail!("This folder is no longer a Git checkout. Link the checkout again.");
+    }
+    let (original, modified) = match area {
+        "staged" => (
+            blob(checkout, &format!("HEAD:{from}")).await?,
+            blob(checkout, &format!(":0:{path}")).await?,
+        ),
+        "unstaged" => (
+            blob(checkout, &format!(":0:{from}")).await?,
+            working_file(checkout, path)?,
+        ),
+        "untracked" => (Vec::new(), working_file(checkout, path)?),
+        "conflicted" => (
+            blob(checkout, &format!("HEAD:{path}")).await?,
+            working_file(checkout, path)?,
+        ),
+        _ => bail!("Unknown change area"),
+    };
+    let sides = [&original, &modified];
+    let unavailable = if sides.iter().any(|side| side.len() > DIFF_SIDE_BYTES) {
+        Some("too-large")
+    } else if sides
+        .iter()
+        .any(|side| side[..side.len().min(8_000)].contains(&0))
+    {
+        Some("binary")
+    } else {
+        None
+    };
+    if unavailable.is_some() {
+        return Ok(FileDiff {
+            unavailable,
+            ..FileDiff::default()
+        });
+    }
+    Ok(FileDiff {
+        original: String::from_utf8_lossy(&original).into_owned(),
+        modified: String::from_utf8_lossy(&modified).into_owned(),
+        unavailable: None,
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    const COMMIT: [&str; 6] = [
+        "-c",
+        "commit.gpgsign=false",
+        "commit",
+        "-q",
+        "--no-verify",
+        "-m",
+    ];
+
+    async fn temp_checkout() -> Result<PathBuf> {
+        let directory =
+            std::env::temp_dir().join(format!("gitdeck-status-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&directory)?;
+        for args in [
+            vec!["init", "-q", "-b", "main"],
+            vec!["config", "user.email", "test@example.com"],
+            vec!["config", "user.name", "Test"],
+        ] {
+            run(&directory, &args).await?;
+        }
+        Ok(directory)
+    }
 
     fn parse(output: &str) -> Porcelain {
         let mut parser = Porcelain::default();
@@ -630,31 +776,10 @@ mod tests {
 
     #[tokio::test]
     async fn reads_a_real_checkout() -> Result<()> {
-        let directory =
-            std::env::temp_dir().join(format!("gitdeck-status-{}", uuid::Uuid::new_v4()));
-        std::fs::create_dir_all(&directory)?;
-        for args in [
-            vec!["init", "-q", "-b", "main"],
-            vec!["config", "user.email", "test@example.com"],
-            vec!["config", "user.name", "Test"],
-        ] {
-            run(&directory, &args).await?;
-        }
+        let directory = temp_checkout().await?;
         std::fs::write(directory.join("a.txt"), "one\ntwo\n")?;
         run(&directory, &["add", "a.txt"]).await?;
-        run(
-            &directory,
-            &[
-                "-c",
-                "commit.gpgsign=false",
-                "commit",
-                "-q",
-                "--no-verify",
-                "-m",
-                "first",
-            ],
-        )
-        .await?;
+        run(&directory, &[&COMMIT[..], &["first"]].concat()).await?;
         std::fs::write(directory.join("a.txt"), "one\n")?;
         std::fs::write(directory.join("new.txt"), "x\ny")?;
         let before = metadata_stamp(&directory);
@@ -672,6 +797,75 @@ mod tests {
         assert_eq!((status.added, status.removed), (Some(2), Some(1)));
         assert_eq!(status.operation, None);
         assert!(status.upstream.is_none());
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn reads_both_versions_of_a_changed_file() -> Result<()> {
+        let directory = temp_checkout().await?;
+        let write = |name: &str, text: &str| std::fs::write(directory.join(name), text);
+        write("a.txt", "one\n")?;
+        write("gone.txt", "bye\n")?;
+        write("old.rs", "fn main() {}\n")?;
+        run(&directory, &["add", "."]).await?;
+        run(&directory, &[&COMMIT[..], &["first"]].concat()).await?;
+
+        write("a.txt", "two\n")?;
+        run(&directory, &["add", "a.txt"]).await?;
+        write("a.txt", "three\n")?;
+        std::fs::remove_file(directory.join("gone.txt"))?;
+        run(&directory, &["mv", "old.rs", "new.rs"]).await?;
+        write("new.txt", "x\n")?;
+        std::fs::write(directory.join("bin.dat"), [1, 0, 2])?;
+        std::fs::write(directory.join("big.txt"), vec![b'a'; DIFF_SIDE_BYTES + 1])?;
+        #[cfg(unix)]
+        std::os::unix::fs::symlink("/etc/hosts", directory.join("link"))?;
+
+        let text = |original: &str, modified: &str| FileDiff {
+            original: original.into(),
+            modified: modified.into(),
+            unavailable: None,
+        };
+        let diff = |path: &'static str, old_path: Option<&'static str>, area: &'static str| {
+            file_diff(&directory, path, old_path, area)
+        };
+        assert_eq!(diff("a.txt", None, "staged").await?, text("one\n", "two\n"));
+        assert_eq!(
+            diff("a.txt", None, "unstaged").await?,
+            text("two\n", "three\n")
+        );
+        assert_eq!(diff("new.txt", None, "untracked").await?, text("", "x\n"));
+        assert_eq!(diff("gone.txt", None, "unstaged").await?, text("bye\n", ""));
+        assert_eq!(
+            diff("new.rs", Some("old.rs"), "staged").await?,
+            text("fn main() {}\n", "fn main() {}\n")
+        );
+        // Without the old path there is nothing at HEAD under the new name.
+        assert_eq!(diff("new.rs", None, "staged").await?.original, "");
+        assert_eq!(
+            diff("bin.dat", None, "untracked").await?.unavailable,
+            Some("binary")
+        );
+        assert_eq!(
+            diff("big.txt", None, "untracked").await?,
+            FileDiff {
+                unavailable: Some("too-large"),
+                ..FileDiff::default()
+            }
+        );
+        #[cfg(unix)]
+        assert_eq!(
+            diff("link", None, "untracked").await?.modified,
+            "/etc/hosts"
+        );
+        for outside in ["../x", "/etc/hosts", "a/../../x", ""] {
+            assert!(diff(outside, None, "untracked").await.is_err());
+        }
+        assert!(diff("a.txt", Some("../x"), "staged").await.is_err());
+        assert!(diff("a.txt", None, "elsewhere").await.is_err());
+
+        std::fs::remove_dir_all(&directory)?;
+        assert!(diff("a.txt", None, "staged").await.is_err());
         Ok(())
     }
 }

@@ -1,9 +1,12 @@
+import { useState } from 'react'
+import { AnimatePresence } from 'motion/react'
 import { ArrowDown, ArrowUp, GitBranch, GitCommitHorizontal, RefreshCw } from 'lucide-react'
 import type { GitChange, GitStatus } from '@/api'
 import { Notice } from '@/components/shared/notice'
 import { Badge } from '@/components/ui/badge'
 import { IconButton } from '@/components/ui/button'
 import { relativeTime } from '@/lib/format'
+import { ChangeDialog } from './change-dialog'
 import { changeCount } from './use-git-status'
 
 const operations: Record<NonNullable<GitStatus['operation']>, string> = {
@@ -39,6 +42,7 @@ function Upstream({ status }: { status: GitStatus }) {
 
 export function GitStatusPanel({ status, checking, onRefresh }: { status?: GitStatus; checking: boolean; onRefresh: () => void }) {
   const total = changeCount(status)
+  const [opened, setOpened] = useState<GitChange | null>(null)
   return <div className="grid gap-2.5 rounded-lg border border-border-subtle bg-muted p-3 text-xs">
     <div className="flex flex-wrap items-center gap-x-3 gap-y-1.5">
       {!status ? <span className="text-muted-foreground">Reading Git status…</span> : <>
@@ -72,17 +76,24 @@ export function GitStatusPanel({ status, checking, onRefresh }: { status?: GitSt
       <summary className="cursor-pointer text-muted-foreground select-none hover:text-foreground">
         {status.changes.length < total ? `Show first ${status.changes.length} of ${total} changes` : `Show ${status.changes.length} changes`}
       </summary>
-      <ul className="mt-2 grid max-h-64 gap-0.5 overflow-y-auto pr-1 font-mono text-[length:var(--code-font-size,11px)]">
-        {status.changes.map((change, index) => <li key={`${change.area}:${change.path}:${index}`} className="flex min-w-0 items-center gap-2">
-          <span className={`w-3 shrink-0 text-center font-semibold ${kindTones[change.kind]}`} title={change.kind}>{kindLetters[change.kind]}</span>
-          <span className="min-w-0 flex-1 truncate" title={change.oldPath ? `${change.oldPath} → ${change.path}` : change.path}>
-            {change.oldPath && <span className="text-muted-foreground">{change.oldPath} → </span>}{change.path}
-          </span>
-          <span className="shrink-0 font-sans text-muted-foreground">{areaLabels[change.area]}</span>
+      <ul className="mt-2 grid max-h-64 overflow-y-auto pr-1 font-mono text-[length:var(--code-font-size,11px)]">
+        {status.changes.map((change, index) => <li key={`${change.area}:${change.path}:${index}`}>
+          <button type="button" onClick={() => setOpened(change)}
+            className="flex min-h-6 w-full min-w-0 items-center gap-2 rounded-md px-1 text-left outline-none hover:bg-accent focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset">
+            <span className={`w-3 shrink-0 text-center font-semibold ${kindTones[change.kind]}`} title={change.kind}>{kindLetters[change.kind]}</span>
+            <span className="min-w-0 flex-1 truncate" title={change.oldPath ? `${change.oldPath} → ${change.path}` : change.path}>
+              {change.oldPath && <span className="text-muted-foreground">{change.oldPath} → </span>}{change.path}
+            </span>
+            <span className="shrink-0 font-sans text-muted-foreground">{areaLabels[change.area]}</span>
+          </button>
         </li>)}
       </ul>
     </details>}
 
     {status?.error && <Notice notice={{ message: status.error, error: true }} />}
+
+    <AnimatePresence>
+      {status && opened && <ChangeDialog repoId={status.repositoryId} change={opened} onClose={() => setOpened(null)} />}
+    </AnimatePresence>
   </div>
 }

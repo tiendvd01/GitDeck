@@ -167,6 +167,8 @@ export type GitChange = {
   area: 'staged' | 'unstaged' | 'untracked' | 'conflicted'
   kind: 'modified' | 'added' | 'deleted' | 'renamed' | 'copied' | 'untracked' | 'conflicted'
 }
+/** Both versions of a changed file. `unavailable` says why there is no text to show. */
+export type FileDiff = { original: string; modified: string; unavailable: 'binary' | 'too-large' | null }
 export type GitStatus = {
   repositoryId: number
   path: string
@@ -203,6 +205,7 @@ export const api = {
   githubCliRepositories: () => invoke<string[]>('github_cli_repositories'),
   addRepositoryFolder: (path: string) => invoke<Repository>('add_repository_folder', { path }),
   gitStatus: (repoId: number) => invoke<GitStatus>('git_status', { repoId }),
+  gitFileDiff: (repoId: number, change: GitChange) => invoke<FileDiff>('git_file_diff', { repoId, path: change.path, oldPath: change.oldPath, area: change.area }),
   gitStatusStamps: () => invoke<{ repositoryId: number; stamp: string }[]>('git_status_stamps'),
   /** `background` lets the backend skip repositories whose REST quota is nearly spent. */
   sync: (repoId: number | null = null, background = false) => invoke<Dashboard>('sync_repositories', { repoId, background }),
