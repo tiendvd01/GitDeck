@@ -1,0 +1,186 @@
+import { describe, expect, it } from 'vitest'
+import type { ItemTriage, Repository, WorkItem } from '@/api'
+import { activeFilterCount } from './filters'
+import {
+  defaultFilters, describe as describeItem, groupItems, inboxViews, inView, matchesFilters, reasonFor, snoozePresets, usesStatus,
+  type InboxView, type ItemInfo, type WorkFilters,
+} from './triage'
+
+// Made-up data; timestamps compare as text, like the app's.
+const NOW = '2026-03-10T12:00:00Z'
+const repo: Repository = {
+  id: 1, provider: 'github', host: 'github.com', slug: 'acme/widgets', webUrl: 'https://github.com/acme/widgets',
+  defaultBranch: 'main', checkoutPath: null, hasToken: false, lastSyncedAt: null, syncError: null,
+}
+const item = (patch: Partial<WorkItem> = {}): WorkItem => ({
+  id: 1, repositoryId: 1, kind: 'issue', number: 7, title: 'Widgets flicker', body: '', state: 'open', author: 'bob',
+  labels: [], assignees: [], url: 'https://github.com/acme/widgets/issues/7', updatedAt: '2026-03-10T10:00:00Z',
+  baseRef: null, baseSha: null, headSha: null, ...patch,
+})
+const triage = (patch: Partial<ItemTriage>): ItemTriage =>
+  ({ itemId: 1, pinnedAt: null, archivedAt: null, snoozedUntil: null, seenAt: null, ...patch })
+const info = (itemPatch: Partial<WorkItem> = {}, triagePatch?: Partial<ItemTriage>, login: string | null = 'Ann') =>
+  describeItem(item(itemPatch), repo, triagePatch && triage(triagePatch), login, NOW)
+/** Read: seen at its current updatedAt. */
+const read = (itemPatch: Partial<WorkItem> = {}, triagePatch: Partial<ItemTriage> = {}) =>
+  info(itemPatch, { seenAt: itemPatch.updatedAt ?? item().updatedAt, ...triagePatch })
+const ids = (items: ItemInfo[]) => items.map(entry => entry.item.id)
+
+describe('describe', () => {
+  it('is unread until seen at its current version', () => {
+    expect(info().unread).toBe(true)
+    expect(info({}, { seenAt: '2026-03-10T10:00:00Z' }).unread).toBe(false)
+    expect(info({}, { seenAt: '2026-03-10T09:00:00Z' }).unread).toBe(true)
+  })
+  it('stays archived only until the item changes', () => {
+    expect(info({}, { archivedAt: '2026-03-10T10:00:00Z' }).archived).toBe(true)
+    expect(info({}, { archivedAt: '2026-03-10T09:00:00Z' }).archived).toBe(false)
+    expect(info().archived).toBe(false)
+  })
+  it('tells a running snooze from one that ended', () => {
+    expect(info({}, { snoozedUntil: '2026-03-10T13:00:00Z' })).toMatchObject({ snoozed: true, snoozeEnded: false })
+    expect(info({}, { snoozedUntil: '2026-03-10T11:00:00Z' })).toMatchObject({ snoozed: false, snoozeEnded: true })
+    expect(info()).toMatchObject({ snoozed: false, snoozeEnded: false })
+  })
+  it('matches the login to assignees and author without case', () => {
+    expect(info({ assignees: ['ann'] })).toMatchObject({ assigned: true, mine: false })
+    expect(info({ author: 'ANN' })).toMatchObject({ assigned: false, mine: true })
+    expect(info({ assignees: ['ann'], author: 'ann' }, undefined, null)).toMatchObject({ assigned: false, mine: false })
+  })
+  it('is pinned when it has a pin time', () => {
+    expect(info({}, { pinnedAt: '2026-03-09T00:00:00Z' }).pinned).toBe(true)
+    expect(info().pinned).toBe(false)
+  })
+})
+
+describe('inView', () => {
+  const views = (entry: ItemInfo) => (Object.keys(inboxViews) as InboxView[]).filter(view => inView(entry, view))
+  const snoozed = { snoozedUntil: '2026-03-10T13:00:00Z' }
+  const archived = { archivedAt: '2026-03-10T10:00:00Z' }
+
+  it('puts items in All and the view of their kind', () => {
+    expect(views(info())).toEqual(['all', 'issues'])
+    expect(views(info({ kind: 'pull_request' }))).toEqual(['all', 'pulls'])
+  })
+  it('adds Assigned to me and Created by me for your items', () => {
+    expect(views(info({ assignees: ['ann'] }))).toEqual(['all', 'assigned', 'issues'])
+    expect(views(info({ author: 'ann' }))).toEqual(['all', 'created', 'issues'])
+  })
+  it('lists snoozed and archived items only in their own view', () => {
+    expect(views(info({ assignees: ['ann'] }, snoozed))).toEqual(['snoozed'])
+    expect(views(info({ author: 'ann' }, archived))).toEqual(['archived'])
+    expect(views(info({}, { ...snoozed, ...archived }))).toEqual(['snoozed'])
+  })
+  it('applies the status filter everywhere but Snoozed and Archived', () => {
+    expect((Object.keys(inboxViews) as InboxView[]).filter(usesStatus)).toEqual(['all', 'assigned', 'created', 'pulls', 'issues'])
+  })
+})
+
+describe('matchesFilters', () => {
+  const match = (entry: ItemInfo, query = '', filters: Partial<WorkFilters> = {}, repositoryId: number | null = null, withStatus = true) =>
+    matchesFilters(entry, query, { ...defaultFilters, ...filters }, repositoryId, withStatus)
+
+  it('keeps the chosen repository only', () => {
+    expect(match(info(), '', {}, 1)).toBe(true)
+    expect(match(info(), '', {}, 2)).toBe(false)
+  })
+  it('filters by status, counting drafts as open, unless status does not apply', () => {
+    expect(match(info())).toBe(true)
+    expect(match(info({ state: 'draft' }))).toBe(true)
+    expect(match(info({ state: 'merged' }))).toBe(false)
+    expect(match(info({ state: 'closed' }), '', { status: 'closed' })).toBe(true)
+    expect(match(info(), '', { status: 'closed' })).toBe(false)
+    expect(match(info({ state: 'closed' }), '', { status: 'all' })).toBe(true)
+    expect(match(info({ state: 'closed' }), '', {}, null, false)).toBe(true)
+  })
+  it('filters by label and assignee', () => {
+    const entry = info({ labels: ['bug'], assignees: ['dee'] })
+    expect(match(entry, '', { label: 'bug', assignee: 'dee' })).toBe(true)
+    expect(match(entry, '', { label: 'ui' })).toBe(false)
+    expect(match(entry, '', { assignee: 'ann' })).toBe(false)
+  })
+  it('finds the query in title, number, repository, author and labels, ignoring case', () => {
+    const entry = info({ labels: ['regression'] })
+    for (const query of ['FLICKER', '7', '#7', 'acme/widgets', 'Bob', 'regress', '  ']) expect(match(entry, query), query).toBe(true)
+    expect(match(entry, 'picker')).toBe(false)
+    expect(match(entry, '#8')).toBe(false)
+  })
+  it('counts the filters that differ from the defaults', () => {
+    expect(activeFilterCount(defaultFilters)).toBe(0)
+    expect(activeFilterCount({ ...defaultFilters, label: 'bug' })).toBe(1)
+    expect(activeFilterCount({ status: 'all', label: 'bug', assignee: 'dee' })).toBe(3)
+  })
+})
+
+describe('groupItems', () => {
+  it('puts each item in the first group it fits and drops empty groups', () => {
+    const ended = read({ id: 1 }, { snoozedUntil: '2026-03-10T11:00:00Z' })
+    const unreadAssigned = info({ id: 2, assignees: ['ann'] })
+    const unread = info({ id: 3 })
+    const readMine = read({ id: 4, author: 'ann' })
+    const readOther = read({ id: 5 })
+    const groups = groupItems([readOther, readMine, unread, unreadAssigned, ended], 'all')
+    expect(groups.map(group => [group.id, ids(group.items)])).toEqual([
+      ['needs-you', [2, 1]], ['new', [3]], ['yours', [4]], ['other', [5]],
+    ])
+    expect(groupItems([unread], 'all').map(group => group.id)).toEqual(['new'])
+    expect(groupItems([], 'all')).toEqual([])
+  })
+  it('sorts pinned first, then most recently updated, then newest id', () => {
+    const older = info({ id: 1, updatedAt: '2026-03-01T00:00:00Z' })
+    const pinned = info({ id: 2, updatedAt: '2026-02-01T00:00:00Z' }, { pinnedAt: '2026-03-02T00:00:00Z' })
+    const newest = info({ id: 3, updatedAt: '2026-03-05T00:00:00Z' })
+    const sameTime = info({ id: 4, updatedAt: '2026-03-05T00:00:00Z' })
+    expect(ids(groupItems([older, newest, pinned, sameTime], 'all')[0].items)).toEqual([2, 4, 3, 1])
+  })
+  it('lists Snoozed by the snooze that ends first', () => {
+    const later = info({ id: 1 }, { snoozedUntil: '2026-03-12T00:00:00Z' })
+    const sooner = info({ id: 2 }, { snoozedUntil: '2026-03-11T00:00:00Z' })
+    const [group, ...rest] = groupItems([later, sooner], 'snoozed')
+    expect(rest).toEqual([])
+    expect(group).toMatchObject({ id: 'snoozed', hint: 'ending soonest first' })
+    expect(ids(group.items)).toEqual([2, 1])
+  })
+  it('lists Archived as one group, pinned first', () => {
+    const plain = info({ id: 1, updatedAt: '2026-03-05T00:00:00Z' }, { archivedAt: '2026-03-05T00:00:00Z' })
+    const pinned = info({ id: 2, updatedAt: '2026-03-01T00:00:00Z' }, { archivedAt: '2026-03-01T00:00:00Z', pinnedAt: '2026-03-01T00:00:00Z' })
+    const groups = groupItems([plain, pinned], 'archived')
+    expect(groups.map(group => [group.id, ids(group.items)])).toEqual([['archived', [2, 1]]])
+  })
+})
+
+describe('reasonFor', () => {
+  const reason = (entry: ItemInfo) => reasonFor(entry, until => `until ${until}`)
+
+  it('gives one reason, in priority order', () => {
+    expect(reason(info({ assignees: ['ann'] }, { snoozedUntil: '2026-03-10T13:00:00Z' })))
+      .toEqual({ kind: 'snoozed', label: 'Snoozed · until 2026-03-10T13:00:00Z' })
+    expect(reason(info({ assignees: ['ann'] }, { snoozedUntil: '2026-03-10T11:00:00Z' }))).toEqual({ kind: 'snooze-ended', label: 'Snooze ended' })
+    expect(reason(info({ assignees: ['ann'], author: 'ann' }))).toEqual({ kind: 'assigned', label: 'Assigned' })
+    expect(reason(info({ author: 'ann', kind: 'pull_request' }))).toEqual({ kind: 'yours', label: 'Your PR' })
+    expect(reason(info({ author: 'ann' }))).toEqual({ kind: 'yours', label: 'Your issue' })
+    expect(reason(info())).toEqual({ kind: 'author', label: 'by bob' })
+    expect(reason(info({ author: null }))).toEqual({ kind: 'author', label: 'No author' })
+  })
+})
+
+describe('snoozePresets', () => {
+  // 2026-03-10 is a Tuesday; times are local, like the menu's.
+  const local = (day: number, hour: number) => new Date(2026, 2, day, hour).toISOString()
+
+  it('offers this evening before 17:00 and next Monday morning', () => {
+    const now = new Date(2026, 2, 10, 9, 30)
+    expect(snoozePresets(now).map(preset => [preset.id, preset.until])).toEqual([
+      ['hour', new Date(now.getTime() + 3_600_000).toISOString()],
+      ['evening', local(10, 18)],
+      ['tomorrow', local(11, 9)],
+      ['week', local(16, 9)],
+    ])
+  })
+  it('drops this evening from 17:00', () => {
+    expect(snoozePresets(new Date(2026, 2, 10, 17)).map(preset => preset.id)).toEqual(['hour', 'tomorrow', 'week'])
+  })
+  it('moves next week a full week ahead on a Monday', () => {
+    expect(snoozePresets(new Date(2026, 2, 9, 10)).find(preset => preset.id === 'week')?.until).toBe(local(16, 9))
+  })
+})

@@ -36,7 +36,7 @@ pnpm test
 cargo test --locked --manifest-path src-tauri/Cargo.toml
 ~~~
 
-Tests use made-up data only: the frontend tests (Vitest, `src/**/*.test.tsx`) mock the API module, and the Rust tests send GraphQL to a fake transport. No test reaches GitHub.
+Tests use made-up data only: the frontend tests (Vitest, `src/**/*.test.{ts,tsx}`) mock the API module, and the Rust tests send GraphQL to a fake transport and read the CLI token from a fake `gh` script. No test reaches GitHub.
 
 Build a macOS app bundle locally.
 
