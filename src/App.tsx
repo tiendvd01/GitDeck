@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { CircleCheckBig, Moon, Archive, Search, UserRound, RefreshCw } from 'lucide-react'
-import { AnimatePresence, motion } from 'motion/react'
+import { AnimatePresence, motion, useReducedMotion } from 'motion/react'
 import { api, desktop, type ActionOption, type Dashboard, type GitHubCliStatus, type ItemTriage, type ProjectCard, type Repository, type WorkItem } from '@/api'
 import { EmptyState } from '@/components/shared/empty-state'
 import { Notice, type NoticeData } from '@/components/shared/notice'
@@ -10,12 +10,12 @@ import { useGitStatus } from '@/features/repositories/use-git-status'
 import { T3LinkDialog } from '@/features/sessions/session-dialogs'
 import { Settings, type SettingsPage } from '@/features/settings/settings'
 import { activeFilterCount, FilterMenu } from '@/features/work-items/filters'
-import { Inspector, InspectorEmpty, type PreviewSubject, type TriageAction } from '@/features/work-items/inspector'
+import { Inspector, type PreviewSubject, type TriageAction } from '@/features/work-items/inspector'
 import { WorkList } from '@/features/work-items/list'
 import { ProjectBoardControls, ProjectBoardView, useProjectBoard } from '@/features/work-items/project-board'
 import { defaultFilters, describe, groupItems, inboxViews, inView, isOpen, matchesFilters, usesStatus, type InboxView, type ItemInfo, type WorkFilters } from '@/features/work-items/triage'
 import { WorkspaceSidebar, WorkspaceToolbar, type Mode, type ViewCount } from '@/features/workspace/layout'
-import { LIST, PaneResizer, SIDEBAR, usePaneWidth } from '@/features/workspace/pane-resizer'
+import { DETAIL, PaneResizer, SIDEBAR, usePaneWidth } from '@/features/workspace/pane-resizer'
 import { SyncBanner, Welcome } from '@/features/workspace/states'
 import { errorText } from '@/lib/format'
 import { handleZoomKey } from '@/lib/display'
@@ -25,17 +25,17 @@ import { useTheme } from '@/lib/theme'
 type Modal = { type: 't3' }
   | { type: 'connect'; repo?: Repository }
 
-type Layout = { mode: Mode; view: InboxView; inspector: boolean; sidebar: boolean; collapsed: string[] }
+type Layout = { mode: Mode; view: InboxView; sidebar: boolean; collapsed: string[] }
 
 const empty: Dashboard = { repositories: [], items: [], runs: [], pendingRuns: [], triage: [] }
 const layoutKey = 'gitdeck.layout'
-const defaultLayout: Layout = { mode: 'list', view: 'all', inspector: true, sidebar: true, collapsed: [] }
-/** Below this width the inspector leaves the row and opens over the list. */
+const defaultLayout: Layout = { mode: 'list', view: 'all', sidebar: true, collapsed: [] }
+/** Below this width the detail panel leaves the row and opens over the list. */
 const wideQuery = '(min-width: 1000px)'
 const goKeys: Record<string, InboxView> = { a: 'all', m: 'assigned', c: 'created', p: 'pulls', i: 'issues', s: 'snoozed', e: 'archived' }
 
-// Drop data left by the sample board of earlier builds.
-for (const key of ['gitdeck.demo-board', 'gitdeck.show-demo']) localStorage.removeItem(key)
+// Drop data left by earlier builds: the sample board and the list column's width.
+for (const key of ['gitdeck.demo-board', 'gitdeck.show-demo', 'gitdeck.list-width']) localStorage.removeItem(key)
 
 function loadLayout(): Layout {
   try {
@@ -43,7 +43,6 @@ function loadLayout(): Layout {
     return {
       mode: saved?.mode === 'board' ? 'board' : 'list',
       view: saved?.view && saved.view in inboxViews ? saved.view : 'all',
-      inspector: saved?.inspector ?? true,
       sidebar: saved?.sidebar ?? true,
       collapsed: Array.isArray(saved?.collapsed) ? saved.collapsed.filter(entry => typeof entry === 'string') : [],
     }
@@ -68,14 +67,15 @@ export function App() {
   const [isLoaded, setLoaded] = useState(!desktop)
   const appearance = useTheme()
   const [sidebarWidth, setSidebarWidth] = usePaneWidth(SIDEBAR)
-  const [listWidth, setListWidth] = usePaneWidth(LIST)
+  const [detailWidth, setDetailWidth] = usePaneWidth(DETAIL)
   const [layout, setLayoutState] = useState(loadLayout)
   const [cli, setCli] = useState<GitHubCliStatus | null>(null)
   const [checkingCli, setCheckingCli] = useState(false)
   const [cliRepositories, setCliRepositories] = useState<string[]>([])
   const [repositoryId, setRepositoryId] = useState<number | null>(null)
   const [selected, setSelected] = useState<number | null>(null)
-  const [overlayOpen, setOverlayOpen] = useState(false)
+  /** Whether the detail panel shows the selection; it is not saved, as the selection is not. */
+  const [panelOpen, setPanelOpen] = useState(false)
   /** A board card that is not a synced item: the preview reads it from GitHub. */
   const [external, setExternal] = useState<PreviewSubject | null>(null)
   const [expanded, setExpanded] = useState(false)
@@ -94,6 +94,7 @@ export function App() {
   const [addingFolder, setAddingFolder] = useState(false)
   const [now, setNow] = useState(() => new Date().toISOString())
   const wide = useMediaQuery(wideQuery)
+  const reduceMotion = useReducedMotion()
   const git = useGitStatus(data.repositories)
   const search = useRef<HTMLInputElement>(null)
   const syncLock = useRef(false)
@@ -153,8 +154,8 @@ export function App() {
     : groups.filter(group => !collapsed.has(group.id)).flatMap(group => group.items.map(info => info.item.id)),
   [mode, groups, collapsed])
 
-  const inlineInspector = wide && layout.inspector
-  const inspectorShown = !!preview && (expanded || inlineInspector || (!wide && overlayOpen))
+  const panelShown = !!preview && panelOpen
+  const inspectorShown = !!preview && (expanded || panelOpen)
   const welcome = isLoaded && !data.repositories.length
 
   const refresh = useCallback(async () => {
@@ -227,7 +228,8 @@ export function App() {
     for (const id of keepUnread.current) if (id !== selected) keepUnread.current.delete(id)
   }, [selected])
 
-  useEffect(() => { if (wide) setOverlayOpen(false) }, [wide])
+  const hasPreview = !!preview
+  useEffect(() => { if (!hasPreview) setPanelOpen(false) }, [hasPreview])
 
   const applyTriage = useCallback((entry: ItemTriage) => {
     setData(current => ({ ...current, triage: [...current.triage.filter(other => other.itemId !== entry.itemId), entry] }))
@@ -248,12 +250,12 @@ export function App() {
   }
   const openModal = (next: Modal) => { setFormError(''); setModal(next) }
   const openLink = (url: string) => { void api.openLink(url).catch(error => setNotice({ message: errorText(error), error: true })) }
-  const openSettings = (page: SettingsPage = 'appearance') => { setOverlayOpen(false); setSettingsPage(page) }
+  const openSettings = (page: SettingsPage = 'appearance') => setSettingsPage(page)
 
   function select(id: number | null, open = false) {
     setSelected(id)
     setExternal(null)
-    if (open && id !== null && !wide) setOverlayOpen(true)
+    if (open && id !== null) setPanelOpen(true)
   }
 
   async function triage(info: ItemInfo, action: TriageAction, undoable = true) {
@@ -393,12 +395,12 @@ export function App() {
     }
     if (mod && !event.altKey && !event.shiftKey && (key === '1' || key === '2')) { event.preventDefault(); setLayout({ mode: key === '1' ? 'list' : 'board' }); return }
     if (mod && !event.altKey && !event.shiftKey && key === 'f') { event.preventDefault(); search.current?.focus(); search.current?.select(); return }
-    if (mod && event.altKey && event.code === 'KeyI') { event.preventDefault(); setLayout({ inspector: !layout.inspector }); return }
+    if (mod && event.altKey && event.code === 'KeyI') { event.preventDefault(); if (preview) setPanelOpen(!panelOpen); return }
     if ((isMac ? event.metaKey && event.ctrlKey : event.ctrlKey && !event.altKey) && event.code === 'KeyS') { event.preventDefault(); setLayout({ sidebar: !layout.sidebar }); return }
     if (event.key === 'Escape') {
       if (snoozeOpen) return
       if (expanded && preview) { event.preventDefault(); setExpanded(false); return }
-      if (overlayOpen) { event.preventDefault(); setOverlayOpen(false) }
+      if (panelShown) { event.preventDefault(); setPanelOpen(false) }
       return
     }
     if (isTyping(event.target) || (event.target instanceof Element && event.target.closest('[data-slot=popover-content]'))) return
@@ -426,8 +428,7 @@ export function App() {
     // Enter on a focused button keeps clicking it; only a free Enter opens the selection.
     if (event.key === 'Enter' && event.target === document.body) {
       event.preventDefault()
-      if (!wide) setOverlayOpen(true)
-      else if (!layout.inspector) setLayout({ inspector: true })
+      setPanelOpen(true)
       return
     }
     if (key === 'e') { event.preventDefault(); void triage(current, { type: 'archive', value: !current.archived }); return }
@@ -435,8 +436,7 @@ export function App() {
     if (key === 'u') { event.preventDefault(); void triage(current, { type: 'seen', value: current.unread }); return }
     if (key === 's') {
       event.preventDefault()
-      if (!wide) setOverlayOpen(true)
-      else if (!layout.inspector) setLayout({ inspector: true })
+      setPanelOpen(true)
       // Wait for the inspector to render its snooze button before opening the menu.
       window.setTimeout(() => setSnoozeOpen(true), 0)
     }
@@ -488,14 +488,14 @@ export function App() {
     if (!card.url || card.kind === 'draft_issue' || card.number === null) return
     setSelected(null)
     setExternal({ url: card.url, kind: card.kind, number: card.number, title: card.title, repo: card.repo ?? '', state: card.state })
-    if (!wide) setOverlayOpen(true)
+    setPanelOpen(true)
   }
-  const previewPane = (compact: boolean, onClose?: () => void) => preview && <Inspector key={preview.subject.url} subject={preview.subject} info={preview.info} data={data} compact={compact}
+  const previewPane = (compact: boolean) => preview && <Inspector key={preview.subject.url} subject={preview.subject} info={preview.info} data={data} compact={compact}
     expanded={expanded} onToggleExpand={() => setExpanded(!expanded)}
     pending={pending} snoozeOpen={snoozeOpen} onSnoozeOpenChange={setSnoozeOpen}
     onTriage={action => { if (preview.info) void triage(preview.info, action) }}
     onOpenLink={openLink} onLaunch={action => { if (preview.info) void launch(preview.info.item, action) }}
-    onClose={expanded ? () => setExpanded(false) : onClose} onNotice={(message, error) => setNotice({ message, error })} />
+    onClose={expanded ? () => setExpanded(false) : () => setPanelOpen(false)} onNotice={(message, error) => setNotice({ message, error })} />
 
   return <div className="flex h-full min-h-0">
     {settingsPage ? <Settings page={settingsPage} onPage={setSettingsPage} onBack={() => setSettingsPage(null)}
@@ -520,35 +520,40 @@ export function App() {
             filterMenu={mode === 'list' && <FilterMenu filters={filters} onChange={setFilters} labels={labels} assignees={assignees} statusApplies={usesStatus(view)} />}
             actions={mode === 'board' ? <ProjectBoardControls state={project} /> : undefined}
             syncing={isSyncing} canSync={data.repositories.length > 0 || mode === 'board'} updated={updated} onSync={syncAll}
-            inspectorOpen={layout.inspector} onToggleInspector={() => setLayout({ inspector: !layout.inspector })}
             sidebarVisible={layout.sidebar} onShowSidebar={() => setLayout({ sidebar: true })} />
           {failed.length > 0 && <SyncBanner failed={failed} syncing={isSyncing} onRetry={() => void sync()} onOpenRepositories={() => openSettings('repositories')} />}
 
-          <div className="relative flex min-h-0 flex-1">
+          {/* A container, so the panel can keep 320 points for the list or board beside it. */}
+          <div className="@container relative flex min-h-0 flex-1 overflow-hidden">
             {expanded && preview ? <div className="flex min-w-0 flex-1 flex-col">{previewPane(false)}</div>
               : welcome ? <Welcome cli={cli} adding={addingFolder} onAddFolder={() => void addFolder()} onConnect={() => connect()} onOpenGitHub={() => openSettings('github')} />
-              : mode === 'list' ? <>
-                <WorkList groups={groups} selected={selected} onSelect={id => select(id, true)}
-                  collapsed={collapsed} onToggleGroup={id => setLayout({ collapsed: collapsed.has(id) ? layout.collapsed.filter(entry => entry !== id) : [...layout.collapsed, id] })}
-                  loading={!isLoaded} empty={emptyList} className={inlineInspector ? 'w-(--list-width) shrink-0 border-r' : 'min-w-0 flex-1'}>
-                  {inlineInspector && <PaneResizer size={LIST} label="Resize list" width={listWidth} onResize={setListWidth} />}
-                </WorkList>
-                {inlineInspector && <div className="flex min-w-[360px] flex-1 flex-col">
-                  {preview ? previewPane(false) : <InspectorEmpty count={listCount} />}
-                </div>}
-              </> : <>
-                <ProjectBoardView state={project} filterRef={search} selectedUrl={preview?.subject.url ?? null} onPreview={previewCard} />
-                {inlineInspector && preview && <div className="flex w-[400px] shrink-0 flex-col border-l">{previewPane(true, () => select(null))}</div>}
+              : <>
+                {mode === 'list'
+                  ? <WorkList groups={groups} selected={selected} onSelect={id => select(id, true)}
+                    collapsed={collapsed} onToggleGroup={id => setLayout({ collapsed: collapsed.has(id) ? layout.collapsed.filter(entry => entry !== id) : [...layout.collapsed, id] })}
+                    loading={!isLoaded} empty={emptyList} className="min-w-0 flex-1" />
+                  : <ProjectBoardView state={project} filterRef={search} selectedUrl={preview?.subject.url ?? null} onPreview={previewCard} />}
+                {/* The outer box animates its width; the panel inside keeps its own, so text does not reflow while it slides. */}
+                {wide && <AnimatePresence initial={false}>
+                  {panelShown && <motion.aside key="panel" aria-label="Detail panel" className="relative flex min-w-0 shrink-0 bg-background"
+                    initial={{ width: 0 }} animate={{ width: 'auto' }}
+                    exit={{ width: 0, transition: reduceMotion ? { duration: 0 } : { duration: 0.18, ease: 'easeIn' } }}
+                    transition={reduceMotion ? { duration: 0 } : { type: 'spring', stiffness: 420, damping: 42 }}>
+                    <div className="flex w-[min(var(--detail-width),calc(100cqw-320px))] shrink-0 flex-col border-l">{previewPane(detailWidth < 420)}</div>
+                    <PaneResizer size={DETAIL} label="Resize detail panel" edge="left" width={detailWidth} onResize={setDetailWidth} />
+                  </motion.aside>}
+                </AnimatePresence>}
               </>}
 
             <AnimatePresence>
-              {!wide && !expanded && overlayOpen && preview && <motion.div key="scrim" className="absolute inset-0 z-20 bg-scrim/15" aria-hidden="true" onClick={() => setOverlayOpen(false)}
+              {!wide && !expanded && panelShown && <motion.div key="scrim" className="absolute inset-0 z-20 bg-scrim/15" aria-hidden="true" onClick={() => setPanelOpen(false)}
                 initial={{ opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0 }} transition={{ duration: 0.15 }} />}
-              {!wide && !expanded && overlayOpen && preview && <motion.div key="inspector" className="absolute inset-y-0 right-0 z-30 flex w-[440px] max-w-full flex-col border-l bg-background shadow-2xl"
+              {!wide && !expanded && panelShown && <motion.aside key="panel" aria-label="Detail panel" className="absolute inset-y-0 right-0 z-30 flex w-(--detail-width) max-w-full flex-col border-l bg-background shadow-2xl"
                 initial={{ x: '100%' }} animate={{ x: 0 }} exit={{ x: '100%', transition: { duration: 0.18, ease: 'easeIn' } }}
                 transition={{ type: 'spring', stiffness: 420, damping: 38 }}>
-                {previewPane(false, () => setOverlayOpen(false))}
-              </motion.div>}
+                {previewPane(detailWidth < 420)}
+                <PaneResizer size={DETAIL} label="Resize detail panel" edge="left" width={detailWidth} onResize={setDetailWidth} />
+              </motion.aside>}
             </AnimatePresence>
           </div>
         </div>

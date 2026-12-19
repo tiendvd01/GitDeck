@@ -1,4 +1,4 @@
-import { render, screen, waitFor, within } from '@testing-library/react'
+import { fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import type { ItemDetails } from '@/api'
@@ -151,6 +151,47 @@ describe('issue preview', () => {
     expect(api.setAssignee).toHaveBeenCalledWith('I_fake7', 'U_ann', false)
     await user.click(screen.getByRole('menuitemcheckbox', { name: 'dee' }))
     expect(api.setAssignee).toHaveBeenCalledWith('I_fake7', 'U_dee', true)
+  })
+})
+
+/** jsdom has no layout: give the content and the header's folding rows their heights, then scroll. */
+function scrollTo(top: number, { content = 2000, view = 500, rows = 120 } = {}) {
+  const panel = screen.getByRole('tabpanel')
+  Object.defineProperty(panel, 'scrollHeight', { configurable: true, value: content })
+  Object.defineProperty(panel, 'clientHeight', { configurable: true, value: view })
+  Object.defineProperty(screen.getByRole('heading', { name: fakePull.title }).parentElement!, 'offsetHeight', { configurable: true, value: rows })
+  panel.scrollTop = top
+  fireEvent.scroll(panel)
+}
+const collapsed = () => document.querySelector('[data-collapsed]') !== null
+
+describe('header while scrolling', () => {
+  it('collapses to one row once the content scrolls, and comes back at the top', async () => {
+    show()
+    await loaded()
+    scrollTo(20)
+    expect(collapsed()).toBe(false)
+    scrollTo(200)
+    expect(collapsed()).toBe(true)
+    scrollTo(12)
+    expect(collapsed()).toBe(true)
+    scrollTo(0)
+    expect(collapsed()).toBe(false)
+  })
+
+  it('stays full when the content would stop scrolling once the header folds', async () => {
+    show()
+    await loaded()
+    scrollTo(60, { content: 600, view: 500, rows: 120 })
+    expect(collapsed()).toBe(false)
+  })
+
+  it('stays full while the snooze menu is open', async () => {
+    render(<Inspector subject={subjectOf(fakePull)} data={emptyDashboard} pending={false} snoozeOpen onSnoozeOpenChange={() => {}}
+      onTriage={() => {}} onLaunch={() => {}} onOpenLink={() => {}} onNotice={() => {}} />)
+    await loaded()
+    scrollTo(200)
+    expect(collapsed()).toBe(false)
   })
 })
 

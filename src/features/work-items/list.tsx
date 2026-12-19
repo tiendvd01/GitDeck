@@ -62,7 +62,7 @@ function SkeletonRows() {
 }
 
 /** The list column: grouped rows, then a footer with the keys that act on the selection. */
-export function WorkList({ groups, selected, onSelect, collapsed, onToggleGroup, loading, empty, className, children }: {
+export function WorkList({ groups, selected, onSelect, collapsed, onToggleGroup, loading, empty, className }: {
   groups: ItemGroup[]
   selected: number | null
   onSelect: (id: number) => void
@@ -71,7 +71,6 @@ export function WorkList({ groups, selected, onSelect, collapsed, onToggleGroup,
   loading: boolean
   empty: ReactNode
   className?: string
-  children?: ReactNode
 }) {
   const scroller = useRef<HTMLDivElement>(null)
   useEffect(() => {
@@ -99,6 +98,5 @@ export function WorkList({ groups, selected, onSelect, collapsed, onToggleGroup,
       <Hint keys={['p']} label="Pin" />
       <Hint keys={['↩']} label="Open" />
     </footer>
-    {children}
   </section>
 }

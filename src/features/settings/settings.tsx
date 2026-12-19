@@ -52,7 +52,7 @@ function Keys({ value }: { value: string[] }) {
 const shortcutGroups: { title: string; rows: [string, string[]][] }[] = [
   { title: 'Navigation', rows: [
     ['Next item / previous item', ['j', 'or', 'k']],
-    ['Open the selected item', ['↩']],
+    ['Open the selected item in the detail panel', ['↩']],
     ['Inbox / Board', [keys('⌘', '1'), 'or', keys('⌘', '2')]],
     ['Filter the current view', [keys('⌘', 'F')]],
     ['Go to All, Assigned, Created, Pull requests, Issues, Snoozed', ['g', 'then', 'a · m · c · p · i · s']],
@@ -68,9 +68,9 @@ const shortcutGroups: { title: string; rows: [string, string[]][] }[] = [
     ['Sync now (and reload the project board)', [keys('⌘', 'R')]],
   ] },
   { title: 'Window', rows: [
-    ['Show or hide the inspector', [keys('⌥', '⌘', 'I')]],
+    ['Open or close the detail panel', [keys('⌥', '⌘', 'I')]],
     ['Show or hide the sidebar', [keys('⌃', '⌘', 'S')]],
-    ['Shrink an expanded preview, close the inspector overlay or settings', ['esc']],
+    ['Shrink an expanded preview, close the detail panel or settings', ['esc']],
     ['Zoom in / zoom out / actual size', [keys('⌘', '='), 'or', keys('⌘', '-'), 'or', keys('⌘', '0')]],
   ] },
 ]

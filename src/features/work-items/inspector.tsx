@@ -1,13 +1,12 @@
-import { useCallback, useEffect, useState, type ReactNode } from 'react'
+import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react'
 import {
   Archive, ArchiveRestore, Check, ChevronDown, CircleCheck, CircleDot, CircleX, Clock, Copy, Ellipsis, ExternalLink, FileDiff, GitBranch,
-  GitCommitHorizontal, GitMerge, GitPullRequest, Layers, Mail, MailOpen, Maximize2, MessageSquare, Minimize2, Moon, MousePointerClick,
+  GitCommitHorizontal, GitMerge, GitPullRequest, Layers, Mail, MailOpen, Maximize2, MessageSquare, Minimize2, Moon,
   PanelRightClose, Pin, PinOff, Tag, Terminal, UserPlus, X, type LucideIcon,
 } from 'lucide-react'
 import ReactMarkdown from 'react-markdown'
 import remarkGfm from 'remark-gfm'
 import { api, type ActionOption, type Check as CheckRun, type Dashboard, type ItemDetails, type ItemEvent, type Label, type Person, type WorkItem } from '@/api'
-import { EmptyState } from '@/components/shared/empty-state'
 import { SearchInput } from '@/components/shared/search-input'
 import { Button, IconButton } from '@/components/ui/button'
 import { MenuItem, Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover'
@@ -62,11 +61,6 @@ export function SnoozeMenu({ info, open, onOpenChange, onSnooze, compact, trigge
       {(info.snoozed || info.snoozeEnded) && <MenuItem className="mt-0.5 border-t border-border-subtle" onClick={() => onSnooze(null)}><X />End snooze</MenuItem>}
     </PopoverContent>
   </Popover>
-}
-
-export function InspectorEmpty({ count }: { count: number }) {
-  return <EmptyState icon={MousePointerClick} title="No item selected"
-    description={count ? <>Pick an item from the list, or move with <kbd className="kbd">j</kbd> <kbd className="kbd">k</kbd>.</> : 'Items you select show their details here.'} />
 }
 
 /** What the preview knows before GitHub answers: a synced work item or a project card. */
@@ -350,6 +344,10 @@ export function Inspector({ subject, info, data, compact = false, expanded, onTo
   const [composing, setComposing] = useState(false)
   const [comment, setComment] = useState('')
   const [busy, setBusy] = useState(false)
+  const [scrolled, setScrolled] = useState(false)
+  const collapsible = useRef<HTMLDivElement>(null)
+  // The snooze menu needs its button, so an open menu brings the full header back.
+  const collapsed = scrolled && !snoozeOpen
 
   const isPull = subject.kind === 'pull_request'
   const pull = details?.pull ?? null
@@ -383,19 +381,35 @@ export function Inspector({ subject, info, data, compact = false, expanded, onTo
     if (await act(id => api.addComment(id, comment), 'Comment posted.')) { setComment(''); setComposing(false); setTab('timeline') }
   }
 
+  /** Collapses the header once the content scrolls, and brings it back at the top. */
+  function onScroll(panel: HTMLElement) {
+    if (scrolled) { if (panel.scrollTop < 8) setScrolled(false); return }
+    // Collapse only if the content still scrolls once the header gives its height back, or the header would flap.
+    const spare = panel.scrollHeight - panel.clientHeight - (collapsible.current?.offsetHeight ?? 0)
+    if (panel.scrollTop > 24 && spare > 24) setScrolled(true)
+  }
+
   const tabs: { id: Tab; label: string }[] = [{ id: 'summary', label: 'Summary' }, { id: 'timeline', label: 'Timeline' }, ...(isPull ? [{ id: 'code' as const, label: 'Code' }] : [])]
 
   return <aside aria-label="Preview" className="relative flex h-full min-h-0 min-w-0 flex-col bg-background">
-    <div className={cn('flex flex-col gap-2.5 border-b pt-3 pb-3.5', pad)}>
+    <div data-collapsed={collapsed || undefined} className={cn('flex flex-col border-b pt-3 transition-[padding] duration-200', collapsed ? 'pb-3' : 'pb-2.5', pad)}>
       <div className="flex items-center gap-1">
-        <span className="inline-flex h-6 items-center gap-1.5 rounded-md bg-secondary px-2 text-xs text-subtle-foreground">
+        <span className="inline-flex h-6 shrink-0 items-center gap-1.5 rounded-md bg-secondary px-2 text-xs text-subtle-foreground">
           <WorkKindIcon item={{ kind: subject.kind, state }} size={13} />#{number}
         </span>
-        <span className="flex-1" />
+        <span aria-hidden={!collapsed} title={details?.title ?? subject.title}
+          className={cn('min-w-0 flex-1 truncate pl-1.5 text-[13px] font-semibold transition-opacity duration-200', collapsed ? 'opacity-100' : 'invisible opacity-0')}>
+          {details?.title ?? subject.title}
+        </span>
         {onToggleExpand && <IconButton label={expanded ? 'Collapse preview' : 'Expand preview'} onClick={onToggleExpand}>{expanded ? <Minimize2 size={15} /> : <Maximize2 size={15} />}</IconButton>}
         {onClose && <IconButton label="Close preview" title="Close (esc)" onClick={onClose}><PanelRightClose size={15} /></IconButton>}
       </div>
 
+      {/* Rows fold to zero height; visibility hides them from focus once the fold ends. */}
+      <div className={cn('grid transition-[grid-template-rows,opacity,visibility] duration-200', collapsed ? 'invisible grid-rows-[0fr] opacity-0' : 'grid-rows-[1fr]')}>
+      {/* Padding sits inside the clipped box, so the fold reaches zero; the inset keeps room for focus rings. */}
+      <div className="-mx-1 min-h-0 overflow-hidden px-1">
+      <div ref={collapsible} className="flex flex-col gap-2.5 pt-2.5 pb-1">
       <div className="flex flex-wrap items-center gap-1.5">
         <a href={subject.url} title="Open on GitHub (o)" onClick={event => { event.preventDefault(); onOpenLink(subject.url) }}
           className="group inline-flex min-w-0 items-center gap-1 text-[13px] text-foreground">
@@ -461,6 +475,9 @@ export function Inspector({ subject, info, data, compact = false, expanded, onTo
           <span className="font-mono text-success">+{pull.additions.toLocaleString()}</span><span className="font-mono text-destructive">-{pull.deletions.toLocaleString()}</span>
         </button>
       </div>}
+      </div>
+      </div>
+      </div>
     </div>
 
     <div className={cn('flex items-center gap-2 border-b py-2', pad)}>
@@ -475,7 +492,7 @@ export function Inspector({ subject, info, data, compact = false, expanded, onTo
       {pull && <ChecksMenu checks={pull.checks} onOpenLink={onOpenLink} />}
     </div>
 
-    <div id="preview-panel" role="tabpanel" aria-labelledby={`preview-tab-${tab}`} className={cn('flex min-h-0 flex-1 flex-col gap-4 overflow-y-auto overscroll-contain py-4 pb-16', pad)}>
+    <div id="preview-panel" role="tabpanel" aria-labelledby={`preview-tab-${tab}`} onScroll={event => onScroll(event.currentTarget)} className={cn('flex min-h-0 flex-1 flex-col gap-4 overflow-y-auto overscroll-contain py-4 pb-16', pad)}>
       {error && <div className="flex flex-wrap items-center gap-2 rounded-lg border border-destructive/30 bg-destructive/8 px-3 py-2 text-xs text-destructive">
         <span className="min-w-0 flex-1">{error}</span>
         <Button size="sm" onClick={reload} disabled={loading}>Try again</Button>

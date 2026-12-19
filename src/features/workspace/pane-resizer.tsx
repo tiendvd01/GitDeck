@@ -3,9 +3,9 @@ import { cn } from '@/lib/utils'
 
 export type PaneSize = { key: string; cssVar: string; initial: number; min: number; max: number }
 
-/** Sidebar: 232 by default, 180 to 300. List column: 400 by default, 320 to 560. */
+/** Sidebar: 232 by default, 180 to 300. Detail panel: 440 by default, 360 to 720. */
 export const SIDEBAR: PaneSize = { key: 'gitdeck.sidebar-width', cssVar: '--sidebar-width', initial: 232, min: 180, max: 300 }
-export const LIST: PaneSize = { key: 'gitdeck.list-width', cssVar: '--list-width', initial: 400, min: 320, max: 560 }
+export const DETAIL: PaneSize = { key: 'gitdeck.detail-width', cssVar: '--detail-width', initial: 440, min: 360, max: 720 }
 
 const KEY_STEP = 16
 
@@ -33,13 +33,20 @@ export function usePaneWidth(size: PaneSize) {
   return [width, resize] as const
 }
 
-/** Drag handle on a pane's right edge. Arrow keys resize it, double-click restores the default. */
-export function PaneResizer({ size, label, width, onResize }: {
+/**
+ * Drag handle on a pane's right edge, or its left edge for a pane at the right of the window.
+ * Arrow keys resize it, double-click restores the default.
+ */
+export function PaneResizer({ size, label, width, onResize, edge = 'right', className }: {
   size: PaneSize
   label: string
   width: number
   onResize: (width: number, commit?: boolean) => number
+  edge?: 'left' | 'right'
+  className?: string
 }) {
+  // Moving a left edge to the right makes its pane narrower.
+  const sign = edge === 'left' ? -1 : 1
   const start = useRef<{ x: number; width: number } | null>(null)
   const latest = useRef(width)
   const [dragging, setDragging] = useState(false)
@@ -63,7 +70,7 @@ export function PaneResizer({ size, label, width, onResize }: {
     setDragging(true)
   }
   const onPointerMove = (event: PointerEvent<HTMLDivElement>) => {
-    if (start.current) latest.current = onResize(start.current.width + event.clientX - start.current.x, false)
+    if (start.current) latest.current = onResize(start.current.width + sign * (event.clientX - start.current.x), false)
   }
   const finish = (event: PointerEvent<HTMLDivElement>) => {
     if (!start.current) return
@@ -73,7 +80,7 @@ export function PaneResizer({ size, label, width, onResize }: {
     onResize(latest.current)
   }
   const onKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
-    const next = { ArrowLeft: width - KEY_STEP, ArrowRight: width + KEY_STEP, Home: size.min, End: size.max }[event.key]
+    const next = { ArrowLeft: width - sign * KEY_STEP, ArrowRight: width + sign * KEY_STEP, Home: size.min, End: size.max }[event.key]
     if (next === undefined) return
     event.preventDefault()
     onResize(next)
@@ -82,7 +89,7 @@ export function PaneResizer({ size, label, width, onResize }: {
   return <div role="separator" aria-orientation="vertical" aria-label={label} tabIndex={0}
     aria-valuemin={size.min} aria-valuemax={size.max} aria-valuenow={width}
     title="Drag to resize. Double-click to reset."
-    className="group absolute inset-y-0 -right-1.5 z-20 w-3 cursor-col-resize touch-none outline-none"
+    className={cn('group absolute inset-y-0 z-20 w-3 cursor-col-resize touch-none outline-none', edge === 'left' ? '-left-1.5' : '-right-1.5', className)}
     onPointerDown={onPointerDown} onPointerMove={onPointerMove} onPointerUp={finish} onPointerCancel={finish}
     onDoubleClick={() => onResize(size.initial)} onKeyDown={onKeyDown}>
     <span className={cn('absolute inset-y-0 left-1/2 w-0.5 -translate-x-1/2 rounded-full bg-ring/0 transition-colors duration-150 group-hover:bg-ring/45 group-focus-visible:bg-ring',

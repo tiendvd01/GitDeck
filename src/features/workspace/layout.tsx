@@ -1,5 +1,5 @@
 import type { ReactNode, RefObject } from 'react'
-import { Columns3, FolderGit2, FolderPlus, KanbanSquare, PanelLeft, PanelRight, RefreshCw, Settings, type LucideIcon } from 'lucide-react'
+import { Columns3, FolderGit2, FolderPlus, KanbanSquare, PanelLeft, RefreshCw, Settings, type LucideIcon } from 'lucide-react'
 import type { GitStatus, Repository } from '@/api'
 import { SearchInput } from '@/components/shared/search-input'
 import { Badge } from '@/components/ui/badge'
@@ -119,7 +119,7 @@ export function WorkspaceSidebar({ view, onView, board, onBoard, counts, reposit
 }
 
 export function WorkspaceToolbar({ title, subtitle, searchRef, query, onSearch, filterMenu, actions, syncing, canSync, updated, onSync,
-  inspectorOpen, onToggleInspector, sidebarVisible, onShowSidebar, compact }: {
+  sidebarVisible, onShowSidebar, compact }: {
   title: string
   subtitle: string
   searchRef: RefObject<HTMLInputElement>
@@ -132,8 +132,6 @@ export function WorkspaceToolbar({ title, subtitle, searchRef, query, onSearch, 
   canSync: boolean
   updated?: string | null
   onSync: () => void
-  inspectorOpen: boolean
-  onToggleInspector: () => void
   sidebarVisible: boolean
   onShowSidebar: () => void
   compact: boolean
@@ -153,10 +151,6 @@ export function WorkspaceToolbar({ title, subtitle, searchRef, query, onSearch, 
     <IconButton label="Sync now" title={updated ? `Sync now (${keys('⌘', 'R')}) · last synced ${relativeTime(updated).toLowerCase()}` : `Sync now (${keys('⌘', 'R')})`}
       disabled={syncing || !canSync} onClick={onSync}>
       <RefreshCw size={15} className={syncing ? 'animate-spin' : undefined} />
-    </IconButton>
-    <IconButton label={inspectorOpen ? 'Hide inspector' : 'Show inspector'} title={`${inspectorOpen ? 'Hide' : 'Show'} inspector (${keys('⌥', '⌘', 'I')})`}
-      aria-pressed={inspectorOpen} className={inspectorOpen ? 'text-primary hover:text-primary' : undefined} onClick={onToggleInspector}>
-      <PanelRight size={15} />
     </IconButton>
   </header>
 }
