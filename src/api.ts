@@ -1,4 +1,5 @@
 import { invoke, isTauri } from '@tauri-apps/api/core'
+import { listen } from '@tauri-apps/api/event'
 
 export const desktop = isTauri()
 
@@ -234,6 +235,12 @@ export const api = {
   setLabel: (id: string, labelId: string, on: boolean) => invoke<void>('set_label', { id, labelId, on }),
   setAssignee: (id: string, userId: string, on: boolean) => invoke<void>('set_assignee', { id, userId, on }),
   addComment: (id: string, body: string) => invoke<void>('add_comment', { id, body }),
+  /** Calls `handler` with the id of each item chosen in the macOS menu bar. Returns the function that stops listening. */
+  onMenu: (handler: (id: string) => void) => {
+    if (!desktop) return () => {}
+    const stop = listen<string>('menu', event => handler(event.payload))
+    return () => { void stop.then(off => off()) }
+  },
   openLink: (url: string) => {
     if (desktop) return invoke<void>('open_link', { url })
     if (/^https?:\/\//i.test(url)) window.open(url, '_blank', 'noopener,noreferrer')

@@ -1,6 +1,6 @@
 use std::{collections::HashMap, sync::Mutex, time::Duration};
 
-use anyhow::{bail, Context, Result};
+use anyhow::{anyhow, bail, Context, Result};
 use async_trait::async_trait;
 use chrono::{DateTime, Utc};
 use reqwest::{header::HeaderMap, Client, RequestBuilder, Response, StatusCode, Url};
@@ -279,7 +279,12 @@ impl GitHub {
             };
             match delays.next().filter(|_| retry && passing) {
                 Some(delay) => tokio::time::sleep(*delay).await,
-                None => return result.context("Could not reach GitHub"),
+                // The transport error (URL, DNS or TLS detail) is left out: the reader of the notice cannot act on it.
+                None => {
+                    return result.map_err(|_| {
+                        anyhow!("Could not reach GitHub. Check your connection, then try again.")
+                    })
+                }
             }
         }
     }
@@ -664,6 +669,20 @@ mod tests {
         let limited = GitHub::at(&base)?.repository("owner/repo", None).await;
         assert!(limited.is_err_and(|error| error.is::<RateLimited>()));
         assert_eq!(received.lock().unwrap().len(), 1);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn a_failed_connection_says_what_to_do_and_nothing_else() -> Result<()> {
+        // A port that was just released: nothing listens on it.
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+        let base = format!("http://{}", listener.local_addr()?);
+        drop(listener);
+        let error = GitHub::at(&base)?.repository("owner/repo", None).await.err().unwrap();
+        assert_eq!(
+            format!("{error:#}"),
+            "Could not reach GitHub. Check your connection, then try again."
+        );
         Ok(())
     }
 

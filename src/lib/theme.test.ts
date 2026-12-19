@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it } from 'vitest'
-import { builtinThemes, loadTheme, parseThemeFile, pickTheme, readThemeFiles, resolveColors, type ThemeSet } from './theme'
+import { builtinThemes, contrastProblems, loadTheme, parseThemeFile, pickTheme, readThemeFiles, resolveColors, type ThemeSet } from './theme'
 
 const file = (json: unknown) => JSON.stringify(json)
 const base = { background: '#ffffff', foreground: '#000000' }
@@ -50,6 +50,17 @@ describe('parseThemeFile', () => {
     expect(set).toBeDefined()
     expect(problems.every(problem => !problem.skipped)).toBe(true)
     expect(problems.map(problem => problem.message)).toContainEqual(expect.stringMatching(/^low contrast .+, foreground on background \(needs 4\.5:1\)$/))
+  })
+})
+
+describe('contrastProblems', () => {
+  it.each(builtinThemes.map(set => [set.name, set] as const))('finds none in the built-in theme %s', (_name, set) => {
+    expect(contrastProblems(resolveColors(set))).toEqual([])
+  })
+  it('warns when the focus ring is too close to the background', () => {
+    const { set, problems } = parseThemeFile('t.json', file({ ...base, colors: { primary: '#eeeeee' } }))
+    expect(set).toBeDefined()
+    expect(problems.map(problem => problem.message)).toContainEqual(expect.stringMatching(/^low contrast .+, ring on background \(needs 3:1\)$/))
   })
 })
 

@@ -8,12 +8,13 @@ import { Button } from '@/components/ui/button'
 import { ConnectionDialog } from '@/features/repositories/connection-dialog'
 import { useGitStatus } from '@/features/repositories/use-git-status'
 import { T3LinkDialog } from '@/features/sessions/session-dialogs'
-import { Settings, type SettingsPage } from '@/features/settings/settings'
+import { Settings, pages as settingsPages, type SettingsPage } from '@/features/settings/settings'
 import { activeFilterCount, FilterMenu } from '@/features/work-items/filters'
 import { Inspector, type PreviewSubject, type TriageAction } from '@/features/work-items/inspector'
 import { WorkList } from '@/features/work-items/list'
 import { ProjectBoardControls, ProjectBoardView, useProjectBoard } from '@/features/work-items/project-board'
 import { defaultFilters, describe, groupItems, inboxViews, inView, isOpen, matchesFilters, usesStatus, type InboxView, type ItemInfo, type WorkFilters } from '@/features/work-items/triage'
+import { CommandPalette, type Command } from '@/features/workspace/command-palette'
 import { WorkspaceSidebar, WorkspaceToolbar, type Mode, type ViewCount } from '@/features/workspace/layout'
 import { DETAIL, PaneResizer, SIDEBAR, usePaneWidth } from '@/features/workspace/pane-resizer'
 import { SyncBanner, Welcome } from '@/features/workspace/states'
@@ -34,6 +35,7 @@ const defaultLayout: Layout = { mode: 'list', view: 'all', sidebar: true, collap
 /** Below this width the detail panel leaves the row and opens over the list. */
 const wideQuery = '(min-width: 1000px)'
 const goKeys: Record<string, InboxView> = { a: 'all', m: 'assigned', c: 'created', p: 'pulls', i: 'issues', s: 'snoozed', e: 'archived' }
+const openDialog = '[data-slot=dialog-content],[data-slot=sheet-content]'
 
 // Drop data left by earlier builds: the sample board and the list column's width.
 for (const key of ['gitdeck.demo-board', 'gitdeck.show-demo', 'gitdeck.list-width']) localStorage.removeItem(key)
@@ -82,6 +84,7 @@ export function App() {
   const [expanded, setExpanded] = useState(false)
   const [snoozeOpen, setSnoozeOpen] = useState(false)
   const [settingsPage, setSettingsPage] = useState<SettingsPage | null>(null)
+  const [paletteOpen, setPaletteOpen] = useState(false)
   const [query, setQuery] = useState('')
   const [filters, setFilters] = useState<WorkFilters>(defaultFilters)
   const [modal, setModal] = useState<Modal | null>(null)
@@ -106,6 +109,9 @@ export function App() {
   /** Items the user marked unread while open; they stay unread until another item is opened. */
   const keepUnread = useRef(new Set<number>())
   const goPending = useRef(0)
+  /** Puts back the last archive or snooze; ⌘Z and the notice's Undo button both spend it. */
+  const undoLast = useRef<(() => void) | null>(null)
+  const lastCommand = useRef({ id: '', source: '', at: 0 })
   const { mode, view } = layout
 
   const setLayout = useCallback((next: Partial<Layout>) => {
@@ -291,9 +297,13 @@ export function App() {
         select(order[index + 1] ?? order[index - 1] ?? null)
       }
       applyTriage(next)
-      const undo = undoable ? { label: 'Undo', run: () => void restore(item, previous) } : undefined
-      if (action.type === 'archive' && action.value) setNotice({ message: 'Archived. It comes back when it changes.', action: undo })
-      if (action.type === 'snooze' && action.until) setNotice({ message: `Snoozed until ${new Date(action.until).toLocaleString(undefined, { weekday: 'short', hour: '2-digit', minute: '2-digit' })}.`, action: undo })
+      const message = action.type === 'archive' && action.value ? 'Archived. It comes back when it changes.'
+        : action.type === 'snooze' && action.until ? `Snoozed until ${new Date(action.until).toLocaleString(undefined, { weekday: 'short', hour: '2-digit', minute: '2-digit' })}.` : null
+      if (message) {
+        const undo = undoable ? () => { undoLast.current = null; void restore(item, previous) } : null
+        undoLast.current = undo
+        setNotice({ message, action: undo ? { label: 'Undo', run: undo } : undefined })
+      }
     } catch (error) { setNotice({ message: errorText(error), error: true }) }
   }
 
@@ -392,24 +402,75 @@ export function App() {
     }
   }
 
+  const snoozeCurrent = () => {
+    setPanelOpen(true)
+    // Wait for the inspector to render its snooze button before opening the menu.
+    window.setTimeout(() => setSnoozeOpen(true), 0)
+  }
+  /** Leaves Settings for the inbox or the board. */
+  const go = (next: Partial<Layout>) => { setSettingsPage(null); setLayout(next) }
+  const showBoard = (next: 'board' | 'timeline') => {
+    go({ mode: 'board' })
+    if (project.selection && project.selection.layout !== next) project.choose({ ...project.selection, layout: next })
+  }
+  const viewKeys = Object.fromEntries(Object.entries(goKeys).map(([key, name]) => [name, `g ${key}`]))
+  /** The commands that work right now, for the palette and the macOS menu bar. Keys are handled in handleKey. */
+  const commands: Command[] = [
+    { id: 'go-inbox', title: 'Go to Inbox', keys: keys('⌘', '1'), run: () => go({ mode: 'list' }) },
+    { id: 'go-board', title: 'Go to Board', keys: keys('⌘', '2'), run: () => showBoard('board') },
+    ...(project.selection ? [{ id: 'go-timeline', title: 'Go to Timeline', run: () => showBoard('timeline') }] : []),
+    ...(Object.keys(inboxViews) as InboxView[]).map(name => ({ id: `view-${name}`, title: `Go to ${inboxViews[name].title}`, keys: viewKeys[name], run: () => go({ view: name, mode: 'list' }) })),
+    ...(current && !settingsPage ? [
+      { id: 'archive', title: current.archived ? 'Unarchive' : 'Archive', keys: 'e', run: () => void triage(current, { type: 'archive', value: !current.archived }) },
+      { id: 'snooze', title: 'Snooze…', keys: 's', run: snoozeCurrent },
+      { id: 'pin', title: current.pinned ? 'Unpin' : 'Pin', keys: 'p', run: () => void triage(current, { type: 'pin', value: !current.pinned }) },
+      { id: 'seen', title: current.unread ? 'Mark as read' : 'Mark as unread', keys: 'u', run: () => void triage(current, { type: 'seen', value: current.unread }) },
+    ] : []),
+    ...(preview && !settingsPage ? [
+      { id: 'open-github', title: 'Open on GitHub', keys: 'o', run: () => openLink(preview.subject.url) },
+      { id: 'toggle-panel', title: panelOpen ? 'Hide detail panel' : 'Show detail panel', keys: keys('⌥', '⌘', 'I'), run: () => setPanelOpen(!panelOpen) },
+    ] : []),
+    ...(undoLast.current ? [{ id: 'undo', title: 'Undo the last archive or snooze', keys: keys('⌘', 'Z'), run: undoLast.current }] : []),
+    ...(data.repositories.length || mode === 'board' ? [{ id: 'sync', title: 'Sync now', keys: keys('⌘', 'R'), run: syncAll }] : []),
+    ...(settingsPage ? [] : [{ id: 'toggle-sidebar', title: layout.sidebar ? 'Hide sidebar' : 'Show sidebar', keys: keys('⌃', '⌘', 'S'), run: () => setLayout({ sidebar: !layout.sidebar }) }]),
+    { id: 'palette', title: 'Command palette', keys: keys('⌘', 'K'), run: () => setPaletteOpen(true) },
+    ...(Object.keys(settingsPages) as SettingsPage[]).map(name => ({
+      id: name === 'appearance' ? 'settings' : `settings-${name}`, title: `Settings: ${settingsPages[name].title}`,
+      keys: name === 'appearance' ? keys('⌘', ',') : undefined, run: () => openSettings(name),
+    })),
+  ]
+  /** Runs a command by id; a command that does not work right now is not in the list and does nothing. */
+  const runCommand = useRef<(id: string, source: 'key' | 'menu' | 'palette') => void>(() => {})
+  runCommand.current = (id, source) => {
+    const command = commands.find(entry => entry.id === id)
+    const last = lastCommand.current
+    // A shortcut that is also a menu item can reach both the key handler and the menu bar: the second one is dropped.
+    if (!command || (last.id === id && last.source !== source && Date.now() - last.at < 250)) return
+    lastCommand.current = { id, source, at: Date.now() }
+    command.run()
+  }
+  useEffect(() => api.onMenu(id => { if (!document.querySelector(openDialog)) runCommand.current(id, 'menu') }), [])
+
   const handleKey = useRef<(event: KeyboardEvent) => void>(() => {})
   handleKey.current = event => {
     if (event.defaultPrevented || event.isComposing) return
-    if (document.querySelector('[data-slot=dialog-content],[data-slot=sheet-content]')) return
+    if (document.querySelector(openDialog)) return
     const mod = isMac ? event.metaKey : event.ctrlKey
     const key = event.key.toLowerCase()
+    const command = (id: string) => { event.preventDefault(); runCommand.current(id, 'key') }
 
-    if (mod && !event.altKey && !event.shiftKey && key === ',') { event.preventDefault(); openSettings(); return }
-    if (mod && !event.altKey && key === 'r') { event.preventDefault(); syncAll(); return }
+    if (mod && !event.altKey && !event.shiftKey && key === 'k') { command('palette'); return }
+    if (mod && !event.altKey && !event.shiftKey && key === ',') { command('settings'); return }
+    if (mod && !event.altKey && key === 'r') { command('sync'); return }
     if (mod && !event.altKey && handleZoomKey(key)) { event.preventDefault(); return }
+    if (mod && !event.altKey && !event.shiftKey && (key === '1' || key === '2')) { command(key === '1' ? 'go-inbox' : 'go-board'); return }
     if (settingsPage) {
       if (event.key === 'Escape' && !isTyping(event.target)) { event.preventDefault(); setSettingsPage(null) }
       return
     }
-    if (mod && !event.altKey && !event.shiftKey && (key === '1' || key === '2')) { event.preventDefault(); setLayout({ mode: key === '1' ? 'list' : 'board' }); return }
     if (mod && !event.altKey && !event.shiftKey && key === 'f') { event.preventDefault(); search.current?.focus(); search.current?.select(); return }
-    if (mod && event.altKey && event.code === 'KeyI') { event.preventDefault(); if (preview) setPanelOpen(!panelOpen); return }
-    if ((isMac ? event.metaKey && event.ctrlKey : event.ctrlKey && !event.altKey) && event.code === 'KeyS') { event.preventDefault(); setLayout({ sidebar: !layout.sidebar }); return }
+    if (mod && event.altKey && event.code === 'KeyI') { command('toggle-panel'); return }
+    if ((isMac ? event.metaKey && event.ctrlKey : event.ctrlKey && !event.altKey) && event.code === 'KeyS') { command('toggle-sidebar'); return }
     if (event.key === 'Escape') {
       if (snoozeOpen) return
       if (expanded && preview) { event.preventDefault(); setExpanded(false); return }
@@ -417,6 +478,8 @@ export function App() {
       return
     }
     if (isTyping(event.target) || (event.target instanceof Element && event.target.closest('[data-slot=popover-content]'))) return
+    // In a text field ⌘Z stays the field's own undo, so this comes after the typing check.
+    if (mod && !event.altKey && !event.shiftKey && key === 'z') { command('undo'); return }
     if (event.metaKey || event.ctrlKey || event.altKey) return
 
     if (Date.now() - goPending.current < 1500 && goKeys[key]) {
@@ -447,12 +510,7 @@ export function App() {
     if (key === 'e') { event.preventDefault(); void triage(current, { type: 'archive', value: !current.archived }); return }
     if (key === 'p') { event.preventDefault(); void triage(current, { type: 'pin', value: !current.pinned }); return }
     if (key === 'u') { event.preventDefault(); void triage(current, { type: 'seen', value: current.unread }); return }
-    if (key === 's') {
-      event.preventDefault()
-      setPanelOpen(true)
-      // Wait for the inspector to render its snooze button before opening the menu.
-      window.setTimeout(() => setSnoozeOpen(true), 0)
-    }
+    if (key === 's') { event.preventDefault(); snoozeCurrent() }
   }
   useEffect(() => {
     const listener = (event: KeyboardEvent) => handleKey.current(event)
@@ -522,10 +580,7 @@ export function App() {
       : <>
         {layout.sidebar && <WorkspaceSidebar view={view} onView={next => setLayout({ view: next, mode: 'list' })} counts={counts}
           board={{ selected: mode === 'board', layout: project.selection?.layout ?? 'board', title: project.selection?.title ?? null }}
-          onBoard={next => {
-            setLayout({ mode: 'board' })
-            if (project.selection && project.selection.layout !== next) project.choose({ ...project.selection, layout: next })
-          }}
+          onBoard={showBoard}
           repositories={data.repositories} repoCounts={repoCounts} gitStatuses={git.statuses}
           selectedRepository={mode === 'list' ? repositoryId : null} onSelectRepository={id => { setRepositoryId(id); setLayout({ mode: 'list' }) }} onAddFolder={() => void addFolder()}
           login={login} syncing={isSyncing} updated={updated} onSettings={() => openSettings()}
@@ -581,6 +636,10 @@ export function App() {
       {modal?.type === 'connect' && <ConnectionDialog key="connect" {...form} repo={modal.repo} cli={cli}
         suggestions={cliRepositories.filter(slug => !data.repositories.some(repo => repo.slug === slug))} />}
     </AnimatePresence>
+
+    {/* Not in AnimatePresence: it leaves at once, so the command it runs gets the focus. */}
+    {paletteOpen && <CommandPalette commands={commands.filter(entry => entry.id !== 'palette')} onClose={() => setPaletteOpen(false)}
+      onRun={id => window.setTimeout(() => runCommand.current(id, 'palette'), 0)} />}
 
     <AnimatePresence>
       {notice && <motion.div key={notice.message} className="fixed right-4 bottom-4 z-60 w-max max-w-[min(29rem,calc(100%-2rem))]"

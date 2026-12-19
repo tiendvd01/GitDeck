@@ -14,7 +14,7 @@ import { keys, overlayTitleBar } from '@/lib/platform'
 import { pickTheme, resolveColors, themeModes, type Appearance, type ThemeMode, type ThemeState } from '@/lib/theme'
 import { cn } from '@/lib/utils'
 
-const pages = {
+export const pages = {
   appearance: { group: 'App', title: 'Appearance', icon: Palette, description: 'Themes, fonts and zoom, saved on this device.', terms: 'theme dark light system color custom palette json font typeface monospace code size zoom scale' },
   shortcuts: { group: 'App', title: 'Shortcuts', icon: Keyboard, description: 'Keys that work in the main window.', terms: 'keyboard keys shortcut j k archive snooze pin' },
   github: { group: 'Sources', title: 'GitHub', icon: CircleUser, description: 'GitDeck uses the account signed in to the GitHub CLI before a token saved for a repository.', terms: 'account login gh cli token sign in' },
@@ -55,6 +55,7 @@ const shortcutGroups: { title: string; rows: [string, string[]][] }[] = [
     ['Open the selected item in the detail panel', ['↩']],
     ['Inbox / Board', [keys('⌘', '1'), 'or', keys('⌘', '2')]],
     ['Filter the current view', [keys('⌘', 'F')]],
+    ['Command palette', [keys('⌘', 'K')]],
     ['Go to All, Assigned, Created, Pull requests, Issues, Snoozed', ['g', 'then', 'a · m · c · p · i · s']],
     ['Settings', [keys('⌘', ',')]],
   ] },
@@ -63,6 +64,7 @@ const shortcutGroups: { title: string; rows: [string, string[]][] }[] = [
     ['Snooze…', ['s']],
     ['Pin to the top of its group', ['p']],
     ['Mark as read / unread', ['u']],
+    ['Undo the last archive or snooze', [keys('⌘', 'Z')]],
     ['Open on GitHub', ['o']],
     ['Post the comment you are writing', [keys('⌘', '↩')]],
     ['Sync now (and reload the project board)', [keys('⌘', 'R')]],
@@ -98,7 +100,7 @@ function ThemeChoices({ state, appearance }: { state: ThemeState; appearance: Ap
         const selected = set.id === value
         return <button key={set.id} type="button" role="radio" aria-checked={selected} title={set.custom ? `${set.name} · ${set.id.slice(7)}.json` : set.name}
           onClick={() => setTheme({ [appearance]: set.id })}
-          className="flex min-w-0 flex-col gap-2 rounded-[10px] border-2 border-transparent bg-muted p-2 text-left outline-none hover:bg-accent focus-visible:ring-[3px] focus-visible:ring-ring/40 aria-checked:border-primary">
+          className="flex min-w-0 flex-col gap-2 rounded-[10px] border-2 border-transparent bg-muted p-2 text-left outline-none hover:bg-accent focus-visible:ring-2 focus-visible:ring-ring aria-checked:border-primary">
           <span aria-hidden="true" className="flex h-14 w-full flex-col gap-2 overflow-hidden rounded-md border p-2" style={{ backgroundColor: colors.background, borderColor: colors.border }}>
             <span className="h-1 w-1/2 rounded-full" style={{ backgroundColor: colors.foreground }} />
             <span className="flex gap-1">{previewColors.map(key => <span key={key} className="size-2.5 rounded-full" style={{ backgroundColor: colors[key] }} />)}</span>
@@ -139,7 +141,7 @@ function FontPicker({ kind, value, onChange }: { kind: FontKind; value: string; 
         {shown.map(family => {
           const selected = family === value
           return <button key={family || 'default'} type="button" role="option" aria-selected={selected} onClick={() => pick(family)}
-            className="flex h-7 w-full items-center gap-2 rounded-md px-2 text-left text-[13px] outline-none hover:bg-accent focus-visible:bg-accent">
+            className="flex h-7 w-full items-center gap-2 rounded-md px-2 text-left text-[13px] outline-none hover:bg-accent focus-visible:bg-accent focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring">
             <span className="min-w-0 flex-1 truncate" style={family ? { fontFamily: `'${family}', ${generic}` } : undefined}>{family || defaultFontLabel[kind]}</span>
             {!family && <span className="text-[11px] text-muted-foreground">Default</span>}
             {selected ? <Check size={13} aria-hidden="true" className="shrink-0 text-primary" /> : <span className="w-[13px] shrink-0" />}
@@ -257,10 +259,10 @@ export function Settings({ page, onPage, onBack, appearance, cli, checkingCli, o
       <div data-tauri-drag-region className="flex h-[52px] shrink-0 items-center pl-1.5">
         {!overlayTitleBar && <span data-tauri-drag-region className="text-[13px] font-semibold">Settings</span>}
       </div>
-      <button type="button" onClick={onBack} className="flex h-7 w-full items-center gap-2 rounded-md px-2 text-[12.5px] text-subtle-foreground outline-none hover:bg-accent focus-visible:ring-2 focus-visible:ring-ring/40">
+      <button type="button" onClick={onBack} className="flex h-7 w-full items-center gap-2 rounded-md px-2 text-[12.5px] text-subtle-foreground outline-none hover:bg-accent focus-visible:ring-2 focus-visible:ring-ring">
         <ArrowLeft size={14} aria-hidden="true" /><span className="flex-1 text-left">Back to Inbox</span><kbd className="kbd">esc</kbd>
       </button>
-      <div className="relative mt-2 flex h-[30px] items-center rounded-[7px] bg-secondary text-[12.5px] focus-within:ring-[3px] focus-within:ring-ring/30">
+      <div className="relative mt-2 flex h-[30px] items-center rounded-[7px] bg-secondary text-[12.5px] focus-within:ring-2 focus-within:ring-ring">
         <Search size={13} aria-hidden="true" className="pointer-events-none absolute left-[9px] text-muted-foreground" />
         <input ref={search} type="search" aria-label="Search settings" placeholder="Search settings" value={query} onChange={event => setQuery(event.target.value)}
           onKeyDown={event => {
@@ -278,7 +280,7 @@ export function Settings({ page, onPage, onBack, appearance, cli, checkingCli, o
               const { title, icon: Icon } = pages[key]
               const selected = key === page
               return <button key={key} type="button" aria-current={selected ? 'page' : undefined} onClick={() => onPage(key)}
-                className={cn('flex h-[30px] w-full items-center gap-[9px] rounded-md px-2 text-left text-[13px] outline-none hover:bg-accent focus-visible:ring-2 focus-visible:ring-ring/40',
+                className={cn('flex h-[30px] w-full items-center gap-[9px] rounded-md px-2 text-left text-[13px] outline-none hover:bg-accent focus-visible:ring-2 focus-visible:ring-ring',
                   selected && 'bg-selection font-medium hover:bg-selection')}>
                 <Icon size={16} strokeWidth={1.8} aria-hidden="true" className={selected ? 'text-primary' : 'text-subtle-foreground'} />
                 <span className="min-w-0 flex-1 truncate">{title}</span>

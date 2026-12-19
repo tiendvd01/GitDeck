@@ -55,7 +55,7 @@ export function SnoozeMenu({ info, open, onOpenChange, onSnooze, compact, trigge
         if (custom && time.getTime() > Date.now()) { onSnooze(time.toISOString()); onOpenChange(false) }
       }}>
         <input type="datetime-local" aria-label="Custom snooze time" value={custom} min={localInputValue(new Date())} onChange={event => setCustom(event.target.value)}
-          className="h-[26px] min-w-0 flex-1 rounded-md border border-input bg-background px-1.5 text-xs outline-none focus-visible:border-ring" />
+          className="h-[26px] min-w-0 flex-1 rounded-md border border-input bg-background px-1.5 text-xs outline-none focus-visible:border-ring focus-visible:ring-2 focus-visible:ring-ring" />
         <Button type="submit" size="sm" disabled={!custom || new Date(custom).getTime() <= Date.now()}>Set</Button>
       </form>
       {(info.snoozed || info.snoozeEnded) && <MenuItem className="mt-0.5 border-t border-border-subtle" onClick={() => onSnooze(null)}><X />End snooze</MenuItem>}
@@ -142,7 +142,7 @@ function Picker<T extends { id: string }>({ label, icon: Icon, load, name, rende
                 const on = isOn(option)
                 return <button key={option.id} type="button" role="menuitemcheckbox" aria-checked={on} aria-label={name(option)} disabled={on && lockOn}
                   onClick={() => onToggle(option, !on)}
-                  className="flex h-7 w-full items-center gap-2 rounded-md px-2 text-left text-[13px] outline-none hover:bg-accent focus-visible:bg-accent disabled:opacity-60">
+                  className="flex h-7 w-full items-center gap-2 rounded-md px-2 text-left text-[13px] outline-none hover:bg-accent focus-visible:bg-accent focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring disabled:opacity-60">
                   {render(option)}
                   {on && <Check size={13} aria-hidden="true" className="ml-auto shrink-0 text-primary" />}
                 </button>
@@ -484,7 +484,7 @@ export function Inspector({ subject, info, data, compact = false, expanded, onTo
       <div role="tablist" aria-label="Preview sections" className="flex rounded-lg bg-secondary p-0.5">
         {tabs.map(entry => <button key={entry.id} type="button" role="tab" id={`preview-tab-${entry.id}`} aria-selected={tab === entry.id} aria-controls="preview-panel"
           onClick={() => setTab(entry.id)}
-          className="h-6 rounded-md px-2.5 text-xs font-medium text-subtle-foreground outline-none hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/40 aria-selected:bg-background aria-selected:text-foreground aria-selected:shadow-sm">
+          className="h-6 rounded-md px-2.5 text-xs font-medium text-subtle-foreground outline-none hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring aria-selected:bg-background aria-selected:text-foreground aria-selected:shadow-sm">
           {entry.label}
         </button>)}
       </div>
@@ -542,7 +542,7 @@ export function Inspector({ subject, info, data, compact = false, expanded, onTo
           if (event.key === 'Enter' && (event.metaKey || event.ctrlKey)) { event.preventDefault(); void sendComment() }
           if (event.key === 'Escape') { event.stopPropagation(); setComposing(false) }
         }}
-        className="min-h-20 w-full resize-y rounded-md border border-input bg-background px-2.5 py-2 text-[13px] outline-none focus-visible:border-ring focus-visible:ring-[3px] focus-visible:ring-ring/30" />
+        className="min-h-20 w-full resize-y rounded-md border border-input bg-background px-2.5 py-2 text-[13px] outline-none focus-visible:border-ring focus-visible:ring-2 focus-visible:ring-ring" />
       <div className="flex items-center justify-end gap-2">
         <span className="mr-auto text-[11px] text-muted-foreground">Posts on GitHub as your GitHub CLI account</span>
         <Button variant="ghost" onClick={() => setComposing(false)}>Cancel</Button>

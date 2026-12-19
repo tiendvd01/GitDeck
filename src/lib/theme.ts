@@ -79,7 +79,7 @@ export const builtinThemes: ThemeSet[] = [
   } },
   { id: 'paper', name: 'Paper', appearance: 'light', colors: {
     background: '#fbf8f2', foreground: '#2b2822', primary: '#a0480f', sidebar: '#f1ece1', muted: '#f6f2e9',
-    border: '#ddd5c5', 'border-subtle': '#ebe5d8', code: '#f3eee3',
+    'muted-foreground': '#6e6b65', border: '#ddd5c5', 'border-subtle': '#ebe5d8', code: '#f3eee3',
   } },
   { id: 'clear-light', name: 'Clear Light', appearance: 'light', colors: {
     background: '#fdfdfc', foreground: '#16181d', primary: '#1a56b8', sidebar: '#f4f5f7', muted: '#eef0f3',
@@ -107,7 +107,7 @@ export const builtinThemes: ThemeSet[] = [
   } },
   { id: 'one-dark-pro', name: 'One Dark Pro', appearance: 'dark', colors: {
     background: '#282c34', foreground: '#abb2bf', primary: '#61afef', sidebar: '#21252b', popover: '#2c313a',
-    border: '#3e4451', 'border-subtle': '#323842', selection: '#3e4451', code: '#21252b',
+    'muted-foreground': '#9197a3', 'subtle-foreground': '#9ea5b1', border: '#3e4451', 'border-subtle': '#323842', selection: '#3e4451', code: '#21252b',
     success: '#98c379', destructive: '#e06c75', warning: '#e5c07b', violet: '#c678dd', draft: '#7f848e',
   } },
 ]
@@ -152,6 +152,22 @@ export function resolveColors(set: ThemeSet): Record<ColorKey, string> {
   return out
 }
 
+// Text needs 4.5:1 on every surface it is drawn on, the focus ring 3:1 (WCAG 1.4.3 and 1.4.11).
+const surfaces = ['background', 'muted', 'sidebar'] as const
+const contrastPairs: [ColorKey, ColorKey, number][] = [
+  ...(['foreground', 'subtle-foreground', 'muted-foreground'] as const).flatMap(fg => surfaces.map((bg): [ColorKey, ColorKey, number] => [fg, bg, 4.5])),
+  ['foreground', 'selection', 4.5], ['primary', 'background', 4.5], ['primary-foreground', 'primary-solid', 4.5],
+  ...[...surfaces, 'selection' as const].map((bg): [ColorKey, ColorKey, number] => ['ring', bg, 3]),
+]
+
+/** One message for each pair of roles that is too close to read. Built-in themes have none. */
+export function contrastProblems(colors: Record<ColorKey, string>) {
+  return contrastPairs.flatMap(([fg, bg, min]) => {
+    const ratio = contrast(colors[fg], colors[bg])
+    return ratio < min ? [`low contrast ${ratio.toFixed(2)}:1, ${fg} on ${bg} (needs ${min}:1)`] : []
+  })
+}
+
 export type ThemeProblem = { file: string; message: string; skipped: boolean }
 export type ThemeFile = { file: string; text: string | null; error: string | null }
 
@@ -182,12 +198,7 @@ export function parseThemeFile(file: string, text: string): { set?: ThemeSet; pr
   const base = file.replace(/\.json$/i, '')
   const appearance = (o.appearance as Appearance | undefined) ?? (luminance(colors.background!) < 0.5 ? 'dark' : 'light')
   const set: ThemeSet = { id: `custom:${base}`, name: (o.name as string | undefined)?.trim() ?? base, appearance, colors, custom: true }
-  const resolved = resolveColors(set)
-  const pairs: [ColorKey, ColorKey][] = [['foreground', 'background'], ['foreground', 'sidebar'], ['muted-foreground', 'background'], ['primary-foreground', 'primary-solid']]
-  for (const [fg, bg] of pairs) {
-    const ratio = contrast(resolved[fg], resolved[bg])
-    if (ratio < 4.5) problems.push({ file, message: `low contrast ${ratio.toFixed(2)}:1, ${fg} on ${bg} (needs 4.5:1)`, skipped: false })
-  }
+  for (const message of contrastProblems(resolveColors(set))) problems.push({ file, message, skipped: false })
   return { set, problems }
 }
 

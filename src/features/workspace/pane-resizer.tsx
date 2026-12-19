@@ -6,6 +6,9 @@ export type PaneSize = { key: string; cssVar: string; initial: number; min: numb
 /** Sidebar: 232 by default, 180 to 300. Detail panel: 440 by default, 360 to 720. */
 export const SIDEBAR: PaneSize = { key: 'gitdeck.sidebar-width', cssVar: '--sidebar-width', initial: 232, min: 180, max: 300 }
 export const DETAIL: PaneSize = { key: 'gitdeck.detail-width', cssVar: '--detail-width', initial: 440, min: 360, max: 720 }
+/** The project's Assignees panel: 220 by default, 160 to 360. The timeline's item column: 260 by default, 160 to 560. */
+export const ASSIGNEES: PaneSize = { key: 'gitdeck.assignees-width', cssVar: '--assignees-width', initial: 220, min: 160, max: 360 }
+export const TIMELINE_LABEL: PaneSize = { key: 'gitdeck.timeline-label-width', cssVar: '--timeline-label-width', initial: 260, min: 160, max: 560 }
 
 const KEY_STEP = 16
 

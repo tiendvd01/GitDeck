@@ -19,7 +19,7 @@ export function PopoverContent({ className, align = 'center', sideOffset = 6, ..
 export function MenuItem({ className, ...props }: ComponentProps<'button'>) {
   return <PopoverPrimitive.Close asChild>
     <button type="button" className={cn(
-      'flex h-7 w-full items-center gap-2 rounded-md px-2 text-left text-[13px] text-foreground outline-none hover:bg-accent focus-visible:bg-accent disabled:pointer-events-none disabled:opacity-45 [&_svg]:size-[14px] [&_svg]:shrink-0 [&_svg]:text-subtle-foreground [&_.kbd]:ml-auto',
+      'flex h-7 w-full items-center gap-2 rounded-md px-2 text-left text-[13px] text-foreground outline-none hover:bg-accent focus-visible:bg-accent focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring disabled:pointer-events-none disabled:opacity-45 [&_svg]:size-[14px] [&_svg]:shrink-0 [&_svg]:text-subtle-foreground [&_.kbd]:ml-auto',
       className,
     )} {...props} />
   </PopoverPrimitive.Close>

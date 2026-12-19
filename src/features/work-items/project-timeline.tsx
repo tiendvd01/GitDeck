@@ -82,7 +82,10 @@ export function timelineGroups(cards: ProjectCard[], fields: TimelineFields, sel
 
 const DAY = 24
 const ROW = 32
-const LABEL = 260
+// Rows off screen skip style and layout, so resizing a pane costs the visible rows, not every item.
+const rowStyle = { height: ROW, contentVisibility: 'auto' } as const
+/** Width of the item column: the variable is set by its resizer in ProjectBoardView. */
+const LABEL = 'var(--timeline-label-width, 260px)'
 
 const dateText = (day: number, year = false) =>
   new Date(day * DAY_MS).toLocaleDateString(undefined, { month: 'short', day: 'numeric', year: year ? 'numeric' : undefined, timeZone: 'UTC' })
@@ -93,10 +96,10 @@ function RowLabel({ card, selected, onPreview }: { card: ProjectCard; selected: 
   return <button type="button" disabled={draft || !card.url} aria-current={selected || undefined} onClick={() => onPreview(card)}
     title={draft ? 'Draft issue: only in the project' : card.title}
     style={{ width: LABEL }}
-    className="sticky left-0 z-10 flex h-full shrink-0 items-center gap-1.5 border-r bg-background px-3 text-left outline-none hover:bg-accent focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/40 disabled:hover:bg-background aria-[current=true]:bg-selection">
+    className="group sticky left-0 z-10 flex h-full shrink-0 items-center gap-1.5 border-r bg-background px-3 text-left outline-none hover:bg-accent focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring disabled:hover:bg-background aria-[current=true]:bg-selection">
     {draft ? <CircleDashed size={14} className="shrink-0 text-muted-foreground" role="img" aria-label="Draft issue" />
       : <WorkKindIcon item={{ kind: card.kind as 'issue' | 'pull_request', state: card.state }} size={14} />}
-    <span className="shrink-0 font-mono text-[11px] text-muted-foreground">{draft ? 'Draft' : `#${card.number}`}</span>
+    <span className="shrink-0 font-mono text-[11px] text-muted-foreground group-aria-[current=true]:text-foreground">{draft ? 'Draft' : `#${card.number}`}</span>
     <span className="min-w-0 flex-1 truncate text-[12.5px]">{card.title}</span>
   </button>
 }
@@ -190,7 +193,7 @@ export function ProjectTimeline({ board, cards, fields, selectedUrl, onPreview, 
         const color = optionColors[group.color] ?? optionColors.GRAY
         return <section key={group.id || group.name} aria-label={group.name}>
           <GroupHeader name={group.name} color={color} count={group.rows.length} />
-          {group.rows.map(row => <div key={row.card.id} className="flex border-b border-border-subtle" style={{ height: ROW }}>
+          {group.rows.map(row => <div key={row.card.id} className="flex border-b border-border-subtle" style={rowStyle}>
             <RowLabel card={row.card} selected={selected(row.card)} onPreview={onPreview} />
             <div className="relative shrink-0" style={{ width }}>
               <Mark row={row} color={color} origin={origin} selected={selected(row.card)} onPreview={onPreview} />
@@ -200,7 +203,7 @@ export function ProjectTimeline({ board, cards, fields, selectedUrl, onPreview, 
       })}
       {unscheduled.length > 0 && <section aria-label="Not scheduled">
         <GroupHeader name="Not scheduled" color={optionColors.GRAY} count={unscheduled.length} />
-        {unscheduled.map(card => <div key={card.id} className="flex border-b border-border-subtle" style={{ height: ROW }}>
+        {unscheduled.map(card => <div key={card.id} className="flex border-b border-border-subtle" style={rowStyle}>
           <RowLabel card={card} selected={selected(card)} onPreview={onPreview} />
         </div>)}
       </section>}

@@ -11,6 +11,9 @@ function Hint({ keys, label }: { keys: string[]; label: string }) {
   </span>
 }
 
+// Secondary text is too faint on the selection fill, so the selected row draws it in the foreground color.
+const meta = 'text-muted-foreground group-aria-[current=true]:text-foreground'
+
 function WorkRow({ info, selected, onSelect }: {
   info: ItemInfo
   selected: boolean
@@ -18,18 +21,18 @@ function WorkRow({ info, selected, onSelect }: {
 }) {
   const { item, repo, unread, pinned } = info
   return <button type="button" data-item-id={item.id} aria-current={selected || undefined} onClick={onSelect}
-    className="flex w-full gap-[9px] border-b border-border-subtle py-2.5 pr-3.5 pl-2 text-left outline-none hover:bg-accent focus-visible:ring-2 focus-visible:ring-ring/40 focus-visible:ring-inset aria-[current=true]:bg-selection">
+    className="group flex w-full gap-[9px] border-b border-border-subtle py-2.5 pr-3.5 pl-2 text-left outline-none hover:bg-accent focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset aria-[current=true]:bg-selection">
     <span className="w-2 shrink-0 pt-[5px]">{unread && <span className="block size-[7px] rounded-full bg-primary" role="img" aria-label="Unread" />}</span>
     <span className="shrink-0 pt-px"><WorkKindIcon item={item} /></span>
     <span className="flex min-w-0 flex-1 flex-col gap-[5px]">
       <span className="flex items-center gap-1.5">
         <span className={cn('min-w-0 flex-1 truncate text-[13px] leading-[17px]', unread ? 'font-semibold' : 'font-normal')}>{item.title}</span>
-        {pinned && <Pin size={12} className="shrink-0 text-muted-foreground" role="img" aria-label="Pinned" />}
-        <time className="shrink-0 text-[11px] text-muted-foreground" dateTime={item.updatedAt} title={new Date(item.updatedAt).toLocaleString()}>{shortTime(item.updatedAt)}</time>
+        {pinned && <Pin size={12} className={cn('shrink-0', meta)} role="img" aria-label="Pinned" />}
+        <time className={cn('shrink-0 text-[11px]', meta)} dateTime={item.updatedAt} title={new Date(item.updatedAt).toLocaleString()}>{shortTime(item.updatedAt)}</time>
       </span>
       <span className="flex min-w-0 items-center gap-1.5">
         <span className="flex max-w-[45%] shrink-0"><ReasonChip reason={reasonFor(info, untilTime)} /></span>
-        <span className="min-w-0 truncate font-mono text-[11px] text-muted-foreground">{repo?.slug} #{item.number}</span>
+        <span className={cn('min-w-0 truncate font-mono text-[11px]', meta)}>{repo?.slug} #{item.number}</span>
         <span className="ml-auto flex shrink-0">
           {item.state !== 'open' && <WorkStatus item={item} />}
         </span>
@@ -40,7 +43,7 @@ function WorkRow({ info, selected, onSelect }: {
 
 function GroupHeader({ group, collapsed, onToggle }: { group: ItemGroup; collapsed: boolean; onToggle: () => void }) {
   return <button type="button" aria-expanded={!collapsed} onClick={onToggle}
-    className="sticky top-0 z-10 flex h-7 w-full items-center gap-1.5 border-b border-border-subtle bg-muted pr-3.5 pl-2.5 text-muted-foreground outline-none focus-visible:ring-2 focus-visible:ring-ring/40 focus-visible:ring-inset">
+    className="sticky top-0 z-10 flex h-7 w-full items-center gap-1.5 border-b border-border-subtle bg-muted pr-3.5 pl-2.5 text-muted-foreground outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset">
     <ChevronDown size={12} aria-hidden="true" className={cn('transition-transform', collapsed && '-rotate-90')} />
     <span className="section-label text-subtle-foreground">{group.title}</span>
     <span className="text-[11px] tabular-nums">{group.items.length}</span>

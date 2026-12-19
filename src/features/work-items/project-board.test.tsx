@@ -41,12 +41,6 @@ describe('project board', () => {
     expect(screen.getByRole('button', { name: /Widgets flicker/ })).not.toHaveAttribute('aria-current')
   })
 
-  it('switches to the timeline keeping the filter', async () => {
-    const { user, choose } = show(null, { filter: '-status:Done' })
-    await user.click(screen.getByRole('radio', { name: 'Timeline' }))
-    expect(choose).toHaveBeenCalledWith({ ...state.selection, filter: '-status:Done', layout: 'timeline' })
-  })
-
   it('narrows the timeline to the person chosen under Assignees', async () => {
     const { user } = show(null, { layout: 'timeline' })
     expect(screen.getByRole('button', { name: /^Widgets flicker,/ })).toBeInTheDocument()
@@ -63,5 +57,42 @@ describe('project board', () => {
     expect(JSON.parse(localStorage.getItem('gitdeck.timeline-fields')!)).toEqual({ 'acme/1': { group: 'Status' } })
     expect(screen.getByRole('region', { name: 'Todo' })).toBeInTheDocument()
     expect(screen.queryByRole('region', { name: 'Widgets' })).not.toBeInTheDocument()
+  })
+
+  it('resizes the timeline\'s item column from its edge, within its limits, and keeps the width', async () => {
+    const { user } = show(null, { layout: 'timeline' })
+    const edge = screen.getByRole('separator', { name: 'Resize item column' })
+    expect(edge).toHaveAttribute('aria-valuenow', '260')
+    edge.focus()
+    await user.keyboard('{ArrowRight}')
+    expect(edge).toHaveAttribute('aria-valuenow', '276')
+    expect(document.documentElement.style.getPropertyValue('--timeline-label-width')).toBe('276px')
+    expect(localStorage.getItem('gitdeck.timeline-label-width')).toBe('276')
+    await user.keyboard('{Home}')
+    expect(edge).toHaveAttribute('aria-valuenow', '160')
+    await user.keyboard('{ArrowLeft}')
+    expect(edge).toHaveAttribute('aria-valuenow', '160')
+    await user.keyboard('{End}')
+    expect(edge).toHaveAttribute('aria-valuenow', '560')
+    await user.dblClick(edge)
+    expect(edge).toHaveAttribute('aria-valuenow', '260')
+  })
+
+  it('opens the timeline with the item column and Assignees widths saved earlier', () => {
+    localStorage.setItem('gitdeck.timeline-label-width', '400')
+    localStorage.setItem('gitdeck.assignees-width', '300')
+    show(null, { layout: 'timeline' })
+    expect(screen.getByRole('separator', { name: 'Resize item column' })).toHaveAttribute('aria-valuenow', '400')
+    expect(screen.getByRole('separator', { name: 'Resize assignees' })).toHaveAttribute('aria-valuenow', '300')
+  })
+
+  it('resizes the Assignees panel on the board, where the item column has no edge', async () => {
+    const { user } = show()
+    expect(screen.queryByRole('separator', { name: 'Resize item column' })).toBeNull()
+    const edge = screen.getByRole('separator', { name: 'Resize assignees' })
+    edge.focus()
+    await user.keyboard('{ArrowRight}')
+    expect(edge).toHaveAttribute('aria-valuenow', '236')
+    expect(localStorage.getItem('gitdeck.assignees-width')).toBe('236')
   })
 })

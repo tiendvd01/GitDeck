@@ -24,6 +24,7 @@ const api = vi.hoisted(() => ({
   repoLabels: vi.fn(),
   repoPeople: vi.fn(),
   openLink: vi.fn(),
+  onMenu: vi.fn(),
 }))
 vi.mock('@/api', () => ({ desktop: true, api }))
 
@@ -62,6 +63,13 @@ const list = () => screen.getByRole('region', { name: 'Work items' })
 const row = (title: string) => within(list()).getByText(title).closest('button')!
 const press = (key: string, init: KeyboardEventInit = {}) => fireEvent.keyDown(document.body, { key, ...init })
 const togglePanel = () => press('i', { code: 'KeyI', altKey: true, metaKey: true, ctrlKey: true })
+// jsdom is not a Mac, so the command key is Ctrl.
+const mod = (key: string, init: KeyboardEventInit = {}) => press(key, { ctrlKey: true, ...init })
+/** Stands in for the macOS menu bar: calls the app with the id of a menu item. */
+let chooseMenu: (id: string) => void = () => {}
+const sidebar = () => screen.queryByRole('navigation', { name: 'Sidebar' })
+const palette = () => screen.queryByRole('combobox', { name: 'Search commands' })
+const paletteTitles = () => screen.getAllByRole('option').map(option => option.firstChild?.textContent)
 
 async function openItem(title: string) {
   fireEvent.click(row(title))
@@ -87,6 +95,7 @@ beforeEach(() => {
     : url === fakeIssue.url ? fakeIssue : { ...fakeIssue, number: 8, title: 'Picker loses focus', url })
   api.markSeen.mockImplementation(async (itemId: number, value: boolean) => value ? seen(itemId) : { ...seen(itemId), seenAt: null })
   api.archive.mockImplementation(async (itemId: number) => ({ ...seen(itemId), archivedAt: '2026-01-03T00:00:00Z' }))
+  api.onMenu.mockImplementation((handler: (id: string) => void) => { chooseMenu = handler; return () => {} })
 })
 
 afterEach(() => vi.useRealTimers())
@@ -211,14 +220,14 @@ describe('Detail panel layout', () => {
     expect(within(open).getByRole('separator', { name: 'Resize detail panel' })).toBeInTheDocument()
   })
 
-  it('shows the project as a board or a timeline from the sidebar', async () => {
-    localStorage.setItem('gitdeck.project', JSON.stringify({ owner: 'acme', number: 1, title: 'Widgets roadmap', filter: '' }))
+  it('shows the project as a board or a timeline from the sidebar, keeping the filter', async () => {
+    localStorage.setItem('gitdeck.project', JSON.stringify({ owner: 'acme', number: 1, title: 'Widgets roadmap', filter: '-status:Done' }))
     await renderApp()
     const sidebar = screen.getByRole('navigation', { name: 'Sidebar' })
     fireEvent.click(within(sidebar).getByRole('button', { name: 'Timeline' }))
     expect(await screen.findByRole('group', { name: 'Widgets roadmap timeline' })).toBeInTheDocument()
     expect(within(sidebar).getByRole('button', { name: 'Timeline' })).toHaveAttribute('aria-current', 'page')
-    expect(JSON.parse(localStorage.getItem('gitdeck.project')!).layout).toBe('timeline')
+    expect(JSON.parse(localStorage.getItem('gitdeck.project')!)).toMatchObject({ layout: 'timeline', filter: '-status:Done' })
     fireEvent.click(within(sidebar).getByRole('button', { name: 'Board' }))
     expect(await screen.findByRole('region', { name: 'In Progress' })).toBeInTheDocument()
     expect(within(sidebar).getByRole('button', { name: 'Board' })).toHaveAttribute('aria-current', 'page')
@@ -239,5 +248,189 @@ describe('Detail panel layout', () => {
     await renderApp()
     const open = await openItem('Widgets flicker')
     expect(await within(open).findByRole('heading', { name: 'Widgets flicker' })).toHaveClass(size)
+  })
+})
+
+describe('Selected row', () => {
+  it('draws its time and repository in the foreground color', async () => {
+    await renderApp()
+    press('j')
+    await waitFor(() => expect(row('Widgets flicker')).toHaveAttribute('aria-current', 'true'))
+    const selected = row('Widgets flicker')
+    expect(selected).toHaveClass('group')
+    expect(selected.querySelector('time')).toHaveClass('group-aria-[current=true]:text-foreground')
+    expect(within(selected).getByText('acme/widgets #7')).toHaveClass('group-aria-[current=true]:text-foreground')
+  })
+})
+
+describe('Undo with ⌘Z', () => {
+  const listed = (title: string) => within(list()).queryByText(title)
+  beforeEach(() => {
+    api.archive.mockImplementation(async (itemId: number, archived: boolean) => ({ ...seen(itemId), archivedAt: archived ? '2026-01-03T00:00:00Z' : null }))
+    api.snooze.mockImplementation(async (itemId: number, until: string | null) => ({ ...seen(itemId), snoozedUntil: until }))
+  })
+  async function archiveFirst() {
+    await renderApp()
+    press('j')
+    await waitFor(() => expect(row('Widgets flicker')).toHaveAttribute('aria-current', 'true'))
+    press('e')
+    await waitFor(() => expect(listed('Widgets flicker')).toBeNull())
+  }
+
+  it('puts an archived item back and selects it, after the notice has gone', async () => {
+    await archiveFirst()
+    fireEvent.click(screen.getByRole('button', { name: 'Dismiss' }))
+    await waitFor(() => expect(screen.queryByRole('button', { name: 'Undo' })).toBeNull())
+    mod('z')
+    await waitFor(() => expect(listed('Widgets flicker')).toBeInTheDocument())
+    expect(api.archive).toHaveBeenLastCalledWith(1, false)
+    expect(row('Widgets flicker')).toHaveAttribute('aria-current', 'true')
+  })
+
+  it('does nothing with nothing to undo, and undoes an action only once', async () => {
+    await renderApp()
+    mod('z')
+    expect(api.archive).not.toHaveBeenCalled()
+    press('j')
+    await waitFor(() => expect(row('Widgets flicker')).toHaveAttribute('aria-current', 'true'))
+    press('e')
+    await waitFor(() => expect(listed('Widgets flicker')).toBeNull())
+    mod('z')
+    await waitFor(() => expect(listed('Widgets flicker')).toBeInTheDocument())
+    const calls = api.archive.mock.calls.length
+    mod('z')
+    await act(async () => {})
+    expect(api.archive).toHaveBeenCalledTimes(calls)
+    expect(listed('Widgets flicker')).toBeInTheDocument()
+  })
+
+  it('is spent by the Undo button on the notice', async () => {
+    await archiveFirst()
+    fireEvent.click(screen.getByRole('button', { name: 'Undo' }))
+    await waitFor(() => expect(listed('Widgets flicker')).toBeInTheDocument())
+    const calls = api.archive.mock.calls.length
+    mod('z')
+    await act(async () => {})
+    expect(api.archive).toHaveBeenCalledTimes(calls)
+  })
+
+  it('stays the text field\'s own undo while typing', async () => {
+    await archiveFirst()
+    fireEvent.keyDown(screen.getByRole('searchbox'), { key: 'z', ctrlKey: true })
+    await act(async () => {})
+    expect(api.archive).toHaveBeenCalledTimes(1)
+    expect(listed('Widgets flicker')).toBeNull()
+  })
+})
+
+describe('Command palette', () => {
+  it('opens on ⌘K with the search focused, and closes on Esc without running a command', async () => {
+    await renderApp()
+    mod('k')
+    expect(palette()).toHaveFocus()
+    expect(screen.getByRole('listbox', { name: 'Commands' })).toBeInTheDocument()
+    fireEvent.keyDown(palette()!, { key: 'Escape' })
+    await waitFor(() => expect(palette()).toBeNull())
+    expect(screen.getByText('Widgets flicker')).toBeInTheDocument()
+    expect(api.sync).toHaveBeenCalledTimes(1) // the sync at startup only
+  })
+
+  it('opens from a text field and from Settings', async () => {
+    await renderApp()
+    fireEvent.keyDown(screen.getByRole('searchbox'), { key: 'k', ctrlKey: true })
+    expect(palette()).toBeInTheDocument()
+    fireEvent.keyDown(palette()!, { key: 'Escape' })
+    await waitFor(() => expect(palette()).toBeNull())
+    mod(',')
+    await screen.findByRole('heading', { name: 'Appearance' })
+    mod('k')
+    expect(palette()).toBeInTheDocument()
+  })
+
+  it('runs the command that is typed and entered', async () => {
+    await renderApp()
+    mod('k')
+    fireEvent.change(palette()!, { target: { value: 'snoozed' } })
+    fireEvent.keyDown(palette()!, { key: 'Enter' })
+    expect(await screen.findByText('Nothing snoozed')).toBeInTheDocument()
+    expect(palette()).toBeNull()
+  })
+
+  it('opens a Settings page, and leaves Settings for a view', async () => {
+    await renderApp()
+    mod('k')
+    fireEvent.change(palette()!, { target: { value: 'settings shortcuts' } })
+    fireEvent.keyDown(palette()!, { key: 'Enter' })
+    expect(await screen.findByRole('heading', { name: 'Shortcuts' })).toBeInTheDocument()
+    expect(screen.getByText('Command palette')).toBeInTheDocument()
+    expect(screen.getByText('Undo the last archive or snooze')).toBeInTheDocument()
+    mod('k')
+    fireEvent.change(palette()!, { target: { value: 'archived' } })
+    fireEvent.keyDown(palette()!, { key: 'Enter' })
+    expect(await screen.findByText('Nothing archived')).toBeInTheDocument()
+  })
+
+  it('has no item commands without a selection, and shows each command\'s keys', async () => {
+    await renderApp()
+    mod('k')
+    const titles = paletteTitles()
+    for (const title of ['Archive', 'Unarchive', 'Snooze…', 'Pin', 'Mark as read', 'Open on GitHub', 'Undo the last archive or snooze']) expect(titles).not.toContain(title)
+    for (const title of ['Go to Inbox', 'Go to Board', 'Go to Snoozed', 'Sync now', 'Hide sidebar', 'Settings: Appearance', 'Settings: Repositories']) expect(titles).toContain(title)
+    expect(screen.getByText('Sync now').closest('[role=option]')).toHaveTextContent('Ctrl+R')
+  })
+
+  it('offers the commands for the selected item, and Unarchive once it is archived', async () => {
+    const archived = { ...fakeDashboard, triage: [{ ...seen(1), archivedAt: '2026-01-03T00:00:00Z' }, seen(2), seen(3)] }
+    api.dashboard.mockResolvedValue(archived)
+    api.sync.mockResolvedValue(archived)
+    render(<App />)
+    await screen.findByText('Add the widget picker')
+    press('j')
+    await waitFor(() => expect(list().querySelector('[aria-current=true]')).toBeInTheDocument())
+    mod('k')
+    for (const title of ['Archive', 'Snooze…', 'Pin', 'Open on GitHub', 'Show detail panel']) expect(paletteTitles()).toContain(title)
+    expect(paletteTitles().some(title => /^Mark as (un)?read$/.test(title ?? ''))).toBe(true)
+    fireEvent.keyDown(palette()!, { key: 'Escape' })
+    await waitFor(() => expect(palette()).toBeNull())
+
+    press('g')
+    press('e')
+    press('j')
+    await waitFor(() => expect(row('Widgets flicker')).toHaveAttribute('aria-current', 'true'))
+    mod('k')
+    expect(paletteTitles()).toContain('Unarchive')
+    expect(paletteTitles()).not.toContain('Archive')
+  })
+})
+
+describe('macOS menu bar', () => {
+  it('runs the command of the chosen menu item', async () => {
+    localStorage.setItem('gitdeck.project', JSON.stringify({ owner: 'acme', number: 1, title: 'Widgets roadmap', filter: '' }))
+    await renderApp()
+    act(() => chooseMenu('go-board'))
+    expect(await screen.findByRole('region', { name: 'In Progress' })).toBeInTheDocument()
+    act(() => chooseMenu('go-inbox'))
+    expect(await screen.findByText('Widgets flicker')).toBeInTheDocument()
+    act(() => chooseMenu('palette'))
+    expect(palette()).toBeInTheDocument()
+  })
+
+  it('toggles the sidebar once when a shortcut reaches both the key handler and the menu', async () => {
+    await renderApp()
+    expect(sidebar()).toBeInTheDocument()
+    mod('s', { code: 'KeyS' })
+    act(() => chooseMenu('toggle-sidebar'))
+    expect(sidebar()).toBeNull()
+    mod('s', { code: 'KeyS' })
+    expect(sidebar()).toBeInTheDocument()
+  })
+
+  it('ignores the menu while a dialog is open, and ids it does not know', async () => {
+    await renderApp()
+    mod('k')
+    act(() => chooseMenu('toggle-sidebar'))
+    act(() => chooseMenu('quit'))
+    // The open dialog hides the rest of the window from role queries.
+    expect(document.querySelector('nav[aria-label=Sidebar]')).toBeInTheDocument()
   })
 })

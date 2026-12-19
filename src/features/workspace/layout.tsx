@@ -24,7 +24,7 @@ function SidebarItem({ icon: Icon, label, selected, onClick, title, children }: 
   children?: ReactNode
 }) {
   return <button type="button" aria-current={selected ? 'page' : undefined} title={title} onClick={onClick}
-    className={cn('flex h-7 w-full shrink-0 items-center gap-2 rounded-md px-2 text-left text-[13px] text-foreground outline-none transition-colors hover:bg-accent focus-visible:ring-2 focus-visible:ring-ring/40',
+    className={cn('group flex h-7 w-full shrink-0 items-center gap-2 rounded-md px-2 text-left text-[13px] text-foreground outline-none transition-colors hover:bg-accent focus-visible:ring-2 focus-visible:ring-ring',
       selected && 'bg-selection font-medium hover:bg-selection')}>
     <Icon size={16} strokeWidth={1.8} aria-hidden="true" className={selected ? 'text-primary' : 'text-subtle-foreground'} />
     <span className="min-w-0 flex-1 truncate">{label}</span>
@@ -34,7 +34,7 @@ function SidebarItem({ icon: Icon, label, selected, onClick, title, children }: 
 
 function Count({ count }: { count: ViewCount }) {
   if (count.unread) return <Badge variant="count" aria-label={`${count.unread} unread`}>{count.unread}</Badge>
-  return <span className="text-xs text-muted-foreground tabular-nums">{count.total || ''}</span>
+  return <span className="text-xs text-muted-foreground tabular-nums group-aria-[current=page]:text-foreground">{count.total || ''}</span>
 }
 
 function GitHint({ status }: { status?: GitStatus }) {
@@ -107,7 +107,7 @@ export function WorkspaceSidebar({ view, onView, board, onBoard, counts, reposit
           selected={selectedRepository === repo.id} onClick={() => onSelectRepository(selectedRepository === repo.id ? null : repo.id)}>
           <GitHint status={gitStatuses[repo.id]} />
           {repo.syncError && <span className="size-1.5 shrink-0 rounded-full bg-destructive" role="img" aria-label="Sync error" />}
-          <span className="text-xs text-muted-foreground tabular-nums">{repoCounts.get(repo.id) || ''}</span>
+          <span className="text-xs text-muted-foreground tabular-nums group-aria-[current=page]:text-foreground">{repoCounts.get(repo.id) || ''}</span>
         </SidebarItem>)}
         {!repositories.length && <SidebarItem icon={FolderPlus} label="Add folder" selected={false} onClick={onAddFolder} />}
       </div>

@@ -643,8 +643,57 @@ fn open_link(app: AppHandle, url: String) -> CommandResult<()> {
         .map_err(|error| error.to_string())
 }
 
+/// The macOS menu bar: the default menu plus GitDeck's commands. An item's id is the id of
+/// a command in `src/App.tsx`, which runs it when the `menu` event arrives.
+#[cfg(target_os = "macos")]
+fn app_menu(app: &AppHandle) -> tauri::Result<tauri::menu::Menu<tauri::Wry>> {
+    use tauri::menu::{Menu, MenuItem, PredefinedMenuItem, Submenu};
+    let item = |id: &str, text: &str, keys: &str| MenuItem::with_id(app, id, text, true, Some(keys));
+    let menu = Menu::default(app)?;
+    let items = menu.items()?;
+    // The first submenu is the app's own: Settings… goes under About, as in other Mac apps.
+    if let Some(app_menu) = items.first().and_then(|entry| entry.as_submenu()) {
+        app_menu.insert_items(
+            &[&PredefinedMenuItem::separator(app)?, &item("settings", "Settings…", "Cmd+,")?],
+            1,
+        )?;
+    }
+    let view = items
+        .iter()
+        .filter_map(|entry| entry.as_submenu())
+        .find(|entry| entry.text().is_ok_and(|text| text == "View"));
+    if let Some(view) = view {
+        view.prepend_items(&[
+            &item("toggle-sidebar", "Toggle Sidebar", "Ctrl+Cmd+S")?,
+            &item("toggle-panel", "Toggle Detail Panel", "Alt+Cmd+I")?,
+            &PredefinedMenuItem::separator(app)?,
+        ])?;
+    }
+    let go = Submenu::with_items(
+        app,
+        "Go",
+        true,
+        &[
+            &item("go-inbox", "Inbox", "Cmd+1")?,
+            &item("go-board", "Board", "Cmd+2")?,
+            &PredefinedMenuItem::separator(app)?,
+            &item("palette", "Command Palette…", "Cmd+K")?,
+            &item("sync", "Sync Now", "Cmd+R")?,
+        ],
+    )?;
+    // Before Window and Help, which close the default menu.
+    menu.insert(&go, items.len().saturating_sub(2))?;
+    Ok(menu)
+}
+
 fn main() {
-    tauri::Builder::default()
+    let builder = tauri::Builder::default();
+    #[cfg(target_os = "macos")]
+    let builder = builder.menu(app_menu).on_menu_event(|app, event| {
+        use tauri::Emitter;
+        let _ = app.emit("menu", event.id().as_ref());
+    });
+    builder
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_opener::init())
         .setup(|app| {
