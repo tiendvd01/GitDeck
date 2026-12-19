@@ -66,8 +66,9 @@ fn token_candidates<'a>(cli: Option<&'a str>, saved: Option<&'a str>) -> Vec<Opt
     candidates
 }
 
-/// Runs `request` with each token until one succeeds. A rate limit stops the
-/// attempts; otherwise the first error is returned when every token fails.
+/// Runs `request` with each token until one succeeds. A rate limit, or
+/// holding back for the quota, stops the attempts; otherwise the first error
+/// is returned when every token fails.
 async fn with_fallback<'a, T, F, Fut>(candidates: &[Option<&'a str>], mut request: F) -> Result<T>
 where
     F: FnMut(Option<&'a str>) -> Fut,
@@ -77,7 +78,11 @@ where
     for token in candidates {
         match request(*token).await {
             Ok(value) => return Ok(value),
-            Err(error) if error.is::<github::RateLimited>() => return Err(error),
+            Err(error)
+                if error.is::<github::RateLimited>() || error.is::<github::QuotaReserved>() =>
+            {
+                return Err(error)
+            }
             Err(error) => {
                 first_error.get_or_insert(error);
             }
@@ -281,7 +286,9 @@ async fn set_checkout(
 async fn sync_repositories(
     state: State<'_, AppState>,
     repo_id: Option<i64>,
+    background: Option<bool>,
 ) -> CommandResult<Dashboard> {
+    let background = background.unwrap_or(false);
     async {
         let _guard = state.sync.lock().await;
         let repos = db::repositories(&state.db).await?;
@@ -305,23 +312,32 @@ async fn sync_repositories(
                 };
                 let candidates = token_candidates(cli.value(), saved.as_deref());
                 with_fallback(&candidates, |token| {
-                    db::sync_repository(&state.db, &repo, provider, token)
+                    db::sync_repository(&state.db, &repo, provider, token, background)
                 })
                 .await
             }
             .await;
             if let Err(error) = result {
-                sqlx::query("UPDATE repositories SET sync_error = ? WHERE id = ?")
-                    .bind(command_error(error))
-                    .bind(repo.id)
-                    .execute(&state.db)
-                    .await?;
+                record_sync_error(&state.db, repo.id, error).await?;
             }
         }
         db::dashboard(&state.db).await
     }
     .await
     .map_err(command_error)
+}
+
+/// Shows a sync failure on its repository. Holding back for the quota is not
+/// a failure.
+async fn record_sync_error(db: &SqlitePool, repo_id: i64, error: anyhow::Error) -> Result<()> {
+    if !error.is::<github::QuotaReserved>() {
+        sqlx::query("UPDATE repositories SET sync_error = ? WHERE id = ?")
+            .bind(command_error(error))
+            .bind(repo_id)
+            .execute(db)
+            .await?;
+    }
+    Ok(())
 }
 
 #[derive(serde::Serialize)]
@@ -736,6 +752,48 @@ mod tests {
         .await;
         assert!(limited.is_err_and(|error| error.is::<github::RateLimited>()));
         assert_eq!(calls, 1);
+
+        // Holding back for one token's quota must not spend the next token's.
+        let mut calls = 0;
+        let held = with_fallback(&tokens, |_| {
+            calls += 1;
+            async {
+                Err::<(), _>(
+                    github::QuotaReserved {
+                        until: chrono::Utc::now(),
+                    }
+                    .into(),
+                )
+            }
+        })
+        .await;
+        assert!(held.is_err_and(|error| error.is::<github::QuotaReserved>()));
+        assert_eq!(calls, 1);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn holding_back_for_the_quota_is_not_shown_as_a_sync_error() -> Result<()> {
+        let path = std::env::temp_dir()
+            .join(format!("gitdeck-sync-error-{}.sqlite3", uuid::Uuid::new_v4()));
+        let db = db::open(&path).await?;
+        let remote = github::RemoteRepo {
+            html_url: "https://github.com/owner/repo".into(),
+            default_branch: "main".into(),
+        };
+        let repo = db::save_repository(&db, "owner/repo", &remote, false).await?;
+        let held = github::QuotaReserved {
+            until: chrono::Utc::now(),
+        };
+        record_sync_error(&db, repo.id, held.into()).await?;
+        assert!(db::repository(&db, repo.id).await?.sync_error.is_none());
+        record_sync_error(&db, repo.id, anyhow::anyhow!("GitHub returned HTTP 500")).await?;
+        assert_eq!(
+            db::repository(&db, repo.id).await?.sync_error.as_deref(),
+            Some("GitHub returned HTTP 500")
+        );
+        db.close().await;
+        std::fs::remove_file(path)?;
         Ok(())
     }
 }
