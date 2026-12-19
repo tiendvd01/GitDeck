@@ -80,7 +80,7 @@ export function WorkspaceSidebar({ view, onView, board, onBoard, counts, reposit
       <div className="flex flex-col gap-px">
         {(Object.keys(inboxViews) as InboxView[]).map(key => {
           const entry = inboxViews[key]
-          const needsLogin = (key === 'assigned' || key === 'created') && !login
+          const needsLogin = (key === 'assigned' || key === 'created' || key === 'reviews') && !login
           return <SidebarItem key={key} icon={entry.icon} label={entry.title} selected={!board.selected && view === key} onClick={() => onView(key)}
             title={needsLogin ? 'Sign in with the GitHub CLI to use this view' : entry.description}>
             <Count count={key === 'snoozed' || key === 'archived' ? { total: counts[key].total, unread: 0 } : counts[key]} />

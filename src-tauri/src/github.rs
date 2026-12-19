@@ -78,7 +78,33 @@ pub trait SourceProvider: Send + Sync {
     fn quota_reserve_until(&self, _token: Option<&str>) -> Option<DateTime<Utc>> {
         None
     }
+
+    /// The state of the repository's open pull requests that their page does
+    /// not carry. A provider without it returns none.
+    async fn pull_statuses(&self, _repo: &Repository, _token: &str) -> Result<Vec<PullStatus>> {
+        Ok(Vec::new())
+    }
 }
+
+/// Review and CI state of one open pull request.
+#[derive(Clone)]
+pub struct PullStatus {
+    pub number: i64,
+    /// `APPROVED`, `CHANGES_REQUESTED` or `REVIEW_REQUIRED`.
+    pub review_decision: Option<String>,
+    /// `success`, `failure` or `pending`, for the last commit.
+    pub checks: Option<&'static str>,
+    pub requested_reviewers: Vec<String>,
+}
+
+// shortcut: only the 100 most recently updated open pull requests are read; page through them if a repository's older ones need a status too.
+const PULL_STATUS_QUERY: &str = "query($owner: String!, $name: String!) {
+  repository(owner: $owner, name: $name) {
+    pullRequests(states: OPEN, first: 100, orderBy: {field: UPDATED_AT, direction: DESC}) { nodes {
+      number reviewDecision
+      reviewRequests(first: 20) { nodes { requestedReviewer { ... on User { login } } } }
+      commits(last: 1) { nodes { commit { statusCheckRollup { state } } } }
+    } } } }";
 
 #[derive(Deserialize)]
 pub struct RemoteRepo {
@@ -96,6 +122,8 @@ pub struct RemoteItem {
     pub author: Option<String>,
     pub labels: Vec<String>,
     pub assignees: Vec<String>,
+    /// Logins asked to review a pull request.
+    pub requested_reviewers: Vec<String>,
     pub url: String,
     pub updated_at: DateTime<Utc>,
     pub base_ref: Option<String>,
@@ -169,6 +197,8 @@ struct GitHubItem {
     labels: Option<Vec<Label>>,
     #[serde(default)]
     assignees: Option<Vec<User>>,
+    #[serde(default)]
+    requested_reviewers: Option<Vec<User>>,
     html_url: String,
     updated_at: DateTime<Utc>,
     pull_request: Option<serde_json::Value>,
@@ -208,6 +238,12 @@ impl GitHubItem {
                 .collect(),
             assignees: self
                 .assignees
+                .unwrap_or_default()
+                .into_iter()
+                .map(|user| user.login)
+                .collect(),
+            requested_reviewers: self
+                .requested_reviewers
                 .unwrap_or_default()
                 .into_iter()
                 .map(|user| user.login)
@@ -603,6 +639,43 @@ impl SourceProvider for GitHub {
         let quota = quotas.get(token.unwrap_or_default())?;
         (quota.remaining < quota.limit / 10 && quota.reset > Utc::now()).then_some(quota.reset)
     }
+
+    async fn pull_statuses(&self, repo: &Repository, token: &str) -> Result<Vec<PullStatus>> {
+        let (owner, name) = repo.slug.split_once('/').context("Repository is not owner/repo")?;
+        let data: serde_json::Value = self
+            .graphql(PULL_STATUS_QUERY, serde_json::json!({ "owner": owner, "name": name }), token)
+            .await?;
+        let pulls = data
+            .pointer("/repository/pullRequests/nodes")
+            .and_then(|nodes| nodes.as_array())
+            .context("GitHub returned no pull requests")?;
+        Ok(pulls
+            .iter()
+            .filter_map(|pull| {
+                Some(PullStatus {
+                    number: pull["number"].as_i64()?,
+                    review_decision: pull["reviewDecision"].as_str().map(str::to_owned),
+                    checks: pull
+                        .pointer("/commits/nodes/0/commit/statusCheckRollup/state")
+                        .and_then(|state| state.as_str())
+                        .and_then(|state| match state {
+                            "SUCCESS" => Some("success"),
+                            "FAILURE" | "ERROR" => Some("failure"),
+                            "PENDING" | "EXPECTED" => Some("pending"),
+                            _ => None,
+                        }),
+                    requested_reviewers: pull
+                        .pointer("/reviewRequests/nodes")
+                        .and_then(|nodes| nodes.as_array())
+                        .into_iter()
+                        .flatten()
+                        .filter_map(|node| node.pointer("/requestedReviewer/login")?.as_str())
+                        .map(str::to_owned)
+                        .collect(),
+                })
+            })
+            .collect())
+    }
 }
 
 #[cfg(test)]
@@ -845,6 +918,51 @@ mod tests {
         assert!(github.quota_reserve_until(None).is_none());
         github.repository("owner/repo", Some("search")).await?;
         assert!(github.quota_reserve_until(Some("search")).is_none());
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn pull_statuses_read_reviewers_the_review_decision_and_the_ci_rollup() -> Result<()> {
+        let rollup = |state: &str| format!(r#"{{"nodes": [{{"commit": {{"statusCheckRollup": {{"state": "{state}"}}}}}}]}}"#);
+        let body = format!(
+            r#"{{"data": {{"repository": {{"pullRequests": {{"nodes": [
+              {{"number": 7, "reviewDecision": "CHANGES_REQUESTED", "commits": {},
+                "reviewRequests": {{"nodes": [{{"requestedReviewer": {{"login": "ann"}}}}, {{"requestedReviewer": {{}}}}, null]}}}},
+              {{"number": 8, "reviewDecision": null, "commits": {}, "reviewRequests": {{"nodes": []}}}},
+              {{"number": 9, "reviewDecision": "APPROVED", "commits": {{"nodes": [{{"commit": {{"statusCheckRollup": null}}}}]}}}},
+              {{"number": 10, "reviewDecision": "REVIEW_REQUIRED", "commits": {}}},
+              null
+            ]}}}}}}}}"#,
+            rollup("ERROR"),
+            rollup("EXPECTED"),
+            rollup("SUCCESS"),
+        );
+        let (base, received) = serve(vec![reply("200 OK", &[], &body)]).await;
+        let statuses = GitHub::at(&base)?.pull_statuses(&synced_repo(), "token").await?;
+        let read: Vec<_> = statuses
+            .iter()
+            .map(|status| (status.number, status.review_decision.as_deref(), status.checks))
+            .collect();
+        assert_eq!(
+            read,
+            vec![
+                (7, Some("CHANGES_REQUESTED"), Some("failure")),
+                (8, None, Some("pending")),
+                (9, Some("APPROVED"), None),
+                (10, Some("REVIEW_REQUIRED"), Some("success")),
+            ]
+        );
+        // A team has no login and is left out.
+        assert_eq!(statuses[0].requested_reviewers, vec!["ann"]);
+        assert_eq!(received.lock().unwrap()[0].path, "/graphql");
+
+        // The REST list of pull requests names the requested reviewers itself.
+        let pull: GitHubItem = serde_json::from_value(serde_json::json!({
+            "id": 7, "number": 7, "title": "Change", "state": "open",
+            "html_url": "https://github.com/owner/repo/pull/7", "updated_at": "2026-01-02T04:00:00Z",
+            "requested_reviewers": [{ "login": "ann" }, { "login": "bob" }]
+        }))?;
+        assert_eq!(pull.into_item(true).requested_reviewers, vec!["ann", "bob"]);
         Ok(())
     }
 

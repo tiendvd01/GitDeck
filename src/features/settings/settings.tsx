@@ -58,7 +58,7 @@ const shortcutGroups: { title: string; rows: [string, string[]][] }[] = [
     ['Inbox / Board', [keys('⌘', '1'), 'or', keys('⌘', '2')]],
     ['Filter the current view', [keys('⌘', 'F')]],
     ['Command palette', [keys('⌘', 'K')]],
-    ['Go to All, Assigned, Created, Pull requests, Issues, Snoozed', ['g', 'then', 'a · m · c · p · i · s']],
+    ['Go to All, Assigned, Created, Review requests, Pull requests, Issues, Snoozed', ['g', 'then', 'a · m · c · r · p · i · s']],
     ['Settings', [keys('⌘', ',')]],
   ] },
   { title: 'Actions', rows: [

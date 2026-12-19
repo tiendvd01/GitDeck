@@ -34,7 +34,7 @@ const layoutKey = 'gitdeck.layout'
 const defaultLayout: Layout = { mode: 'list', view: 'all', sidebar: true, collapsed: [] }
 /** Below this width the detail panel leaves the row and opens over the list. */
 const wideQuery = '(min-width: 1000px)'
-const goKeys: Record<string, InboxView> = { a: 'all', m: 'assigned', c: 'created', p: 'pulls', i: 'issues', s: 'snoozed', e: 'archived' }
+const goKeys: Record<string, InboxView> = { a: 'all', m: 'assigned', c: 'created', r: 'reviews', p: 'pulls', i: 'issues', s: 'snoozed', e: 'archived' }
 const openDialog = '[data-slot=dialog-content],[data-slot=sheet-content]'
 
 // Drop data left by earlier builds: the sample board and the list column's width.
@@ -563,7 +563,7 @@ export function App() {
       ? <EmptyState icon={Archive} title="Nothing archived" description={<>Archive an item with <kbd className="kbd">e</kbd>. It comes back when it changes.</>} />
       : filtering
         ? <EmptyState icon={Search} title="No matching items" description="Nothing in this view matches the filter."><Button onClick={resetFilters}>Reset filters</Button></EmptyState>
-        : (view === 'assigned' || view === 'created') && !login
+        : (view === 'assigned' || view === 'created' || view === 'reviews') && !login
           ? <EmptyState icon={UserRound} title="Sign in to the GitHub CLI" description="This view uses your GitHub account to find your work."><Button onClick={() => openSettings('github')}>GitHub settings</Button></EmptyState>
           : <EmptyState icon={CircleCheckBig} title="Inbox zero" description={`Nothing needs you right now.${counts.snoozed.total ? ` ${counts.snoozed.total} snoozed ${counts.snoozed.total === 1 ? 'item comes' : 'items come'} back later.` : ''}`}>
             {counts.snoozed.total > 0 && <Button onClick={() => setLayout({ view: 'snoozed', mode: 'list' })}>Show snoozed</Button>}

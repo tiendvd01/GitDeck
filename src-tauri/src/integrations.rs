@@ -1020,6 +1020,9 @@ printf '{"run":{"runId":"recovered","title":"Review PR","status":"waiting","deta
                     base_ref: Some("main".into()),
                     base_sha: Some(base.clone()),
                     head_sha: Some(head.clone()),
+                    requested_reviewers: vec![],
+                    review_decision: None,
+                    checks: None,
                 },
             };
             let (commit, prompt) = prepare(&context, &checkout).await?;

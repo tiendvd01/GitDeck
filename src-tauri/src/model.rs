@@ -36,6 +36,13 @@ pub struct WorkItem {
     pub base_ref: Option<String>,
     pub base_sha: Option<String>,
     pub head_sha: Option<String>,
+    /// Logins asked to review a pull request.
+    #[sqlx(json)]
+    pub requested_reviewers: Vec<String>,
+    /// `APPROVED`, `CHANGES_REQUESTED` or `REVIEW_REQUIRED`; None when unknown.
+    pub review_decision: Option<String>,
+    /// `success`, `failure` or `pending` for a pull request's last commit; None when unknown.
+    pub checks: Option<String>,
 }
 
 #[derive(Clone, Debug, FromRow, Serialize)]

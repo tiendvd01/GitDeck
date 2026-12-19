@@ -40,6 +40,7 @@ const repo: Repository = {
 const item = (id: number, kind: WorkItem['kind'], number: number, title: string, url: string): WorkItem => ({
   id, repositoryId: 1, kind, number, title, body: '', state: 'open', author: 'ann', labels: [], assignees: [], url,
   updatedAt: '2026-01-03T00:00:00Z', baseRef: null, baseSha: null, headSha: null,
+  requestedReviewers: [], reviewDecision: null, checks: null,
 })
 const fakeItems = [
   item(1, 'issue', 7, 'Widgets flicker', fakeIssue.url),
@@ -437,6 +438,24 @@ describe('macOS menu bar', () => {
     act(() => chooseMenu('quit'))
     // The open dialog hides the rest of the window from role queries.
     expect(document.querySelector('nav[aria-label=Sidebar]')).toBeInTheDocument()
+  })
+})
+
+describe('Pull request status', () => {
+  it('shows the CI result and review decision on the row, and g r lists the review requests', async () => {
+    const asked: WorkItem = { ...fakeItems[1], author: 'bob', requestedReviewers: ['ann'], reviewDecision: 'REVIEW_REQUIRED', checks: 'failure' }
+    const data = { ...fakeDashboard, items: [fakeItems[0], asked, fakeItems[2]] }
+    api.dashboard.mockResolvedValue(data)
+    api.sync.mockResolvedValue(data)
+    await renderApp()
+    const pull = within(row('Add the widget picker'))
+    expect(pull.getByRole('img', { name: 'Checks failed' })).toBeInTheDocument()
+    expect(pull.getByRole('img', { name: 'Review required' })).toBeInTheDocument()
+    expect(within(row('Widgets flicker')).queryByRole('img', { name: /Checks|Review|Approved/ })).toBeNull()
+    press('g')
+    press('r')
+    await waitFor(() => expect(within(list()).queryByText('Widgets flicker')).toBeNull())
+    expect(row('Add the widget picker')).toBeInTheDocument()
   })
 })
 

@@ -31,6 +31,12 @@ export type WorkItem = {
   baseRef: string | null
   baseSha: string | null
   headSha: string | null
+  /** Logins asked to review a pull request. */
+  requestedReviewers: string[]
+  /** null when GitHub gave none or it was not read yet. */
+  reviewDecision: 'APPROVED' | 'CHANGES_REQUESTED' | 'REVIEW_REQUIRED' | null
+  /** The CI result of a pull request's last commit; null when unknown. */
+  checks: 'success' | 'failure' | 'pending' | null
 }
 /** Local inbox state. Timestamps compare as text with WorkItem.updatedAt. */
 export type ItemTriage = {

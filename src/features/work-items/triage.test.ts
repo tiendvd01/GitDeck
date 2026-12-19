@@ -15,7 +15,7 @@ const repo: Repository = {
 const item = (patch: Partial<WorkItem> = {}): WorkItem => ({
   id: 1, repositoryId: 1, kind: 'issue', number: 7, title: 'Widgets flicker', body: '', state: 'open', author: 'bob',
   labels: [], assignees: [], url: 'https://github.com/acme/widgets/issues/7', updatedAt: '2026-03-10T10:00:00Z',
-  baseRef: null, baseSha: null, headSha: null, ...patch,
+  baseRef: null, baseSha: null, headSha: null, requestedReviewers: [], reviewDecision: null, checks: null, ...patch,
 })
 const triage = (patch: Partial<ItemTriage>): ItemTriage =>
   ({ itemId: 1, pinnedAt: null, archivedAt: null, snoozedUntil: null, seenAt: null, ...patch })
@@ -71,8 +71,17 @@ describe('inView', () => {
     expect(views(info({ author: 'ann' }, archived))).toEqual(['archived'])
     expect(views(info({}, { ...snoozed, ...archived }))).toEqual(['snoozed'])
   })
+  it('lists open pull requests that ask for your review in Review requests', () => {
+    const asked: Partial<WorkItem> = { kind: 'pull_request', requestedReviewers: ['ANN', 'dee'] }
+    expect(views(info(asked))).toEqual(['all', 'reviews', 'pulls'])
+    expect(views(info({ ...asked, state: 'draft' }))).toEqual(['all', 'reviews', 'pulls'])
+    expect(views(info({ ...asked, state: 'merged' }))).toEqual(['all', 'pulls'])
+    expect(views(info({ ...asked, requestedReviewers: ['dee'] }))).toEqual(['all', 'pulls'])
+    expect(views(info(asked, undefined, null))).toEqual(['all', 'pulls'])
+    expect(views(info(asked, snoozed))).toEqual(['snoozed'])
+  })
   it('applies the status filter everywhere but Snoozed and Archived', () => {
-    expect((Object.keys(inboxViews) as InboxView[]).filter(usesStatus)).toEqual(['all', 'assigned', 'created', 'pulls', 'issues'])
+    expect((Object.keys(inboxViews) as InboxView[]).filter(usesStatus)).toEqual(['all', 'assigned', 'created', 'reviews', 'pulls', 'issues'])
   })
 })
 
@@ -125,6 +134,28 @@ describe('groupItems', () => {
     ])
     expect(groupItems([unread], 'all').map(group => group.id)).toEqual(['new'])
     expect(groupItems([], 'all')).toEqual([])
+  })
+  it('groups the Pull requests view by what each pull request waits for', () => {
+    const pull = (id: number, patch: Partial<WorkItem> = {}, triagePatch?: Partial<ItemTriage>) =>
+      info({ id, kind: 'pull_request', author: 'ann', ...patch }, triagePatch)
+    const groups = groupItems([
+      pull(1, { author: 'bob' }),
+      pull(2, { state: 'draft' }),
+      pull(3),
+      pull(4, { reviewDecision: 'REVIEW_REQUIRED', updatedAt: '2026-03-10T11:00:00Z' }),
+      pull(5, { reviewDecision: 'APPROVED' }),
+      pull(6, { reviewDecision: 'CHANGES_REQUESTED', state: 'draft' }),
+      pull(7, { author: 'bob', requestedReviewers: ['ann'] }),
+      // First fit: asked to review your own approved pull request, and a closed one that was approved.
+      pull(8, { reviewDecision: 'APPROVED', requestedReviewers: ['ann'] }, { pinnedAt: '2026-03-01T00:00:00Z' }),
+      pull(9, { reviewDecision: 'APPROVED', state: 'merged', requestedReviewers: ['ann'] }),
+    ], 'pulls')
+    expect(groups.map(group => [group.title, ids(group.items)])).toEqual([
+      ['Needs your review', [8, 7]], ['Returned to you', [6]], ['Approved', [5]],
+      ['Waiting for review', [4, 3]], ['Drafts', [2]], ['Other pull requests', [9, 1]],
+    ])
+    // Other views keep their groups.
+    expect(groupItems([pull(7, { author: 'bob', requestedReviewers: ['ann'] })], 'reviews').map(group => group.id)).toEqual(['new'])
   })
   it('sorts pinned first, then most recently updated, then newest id', () => {
     const older = info({ id: 1, updatedAt: '2026-03-01T00:00:00Z' })

@@ -3,7 +3,7 @@ import { ChevronDown, Pin } from 'lucide-react'
 import { shortTime, untilTime } from '@/lib/format'
 import { cn } from '@/lib/utils'
 import { reasonFor, type ItemGroup, type ItemInfo } from './triage'
-import { ReasonChip, WorkKindIcon, WorkStatus } from './work-item-meta'
+import { PullSignals, ReasonChip, WorkKindIcon, WorkStatus } from './work-item-meta'
 
 function Hint({ keys, label }: { keys: string[]; label: string }) {
   return <span className="inline-flex items-center gap-[3px] whitespace-nowrap">
@@ -33,7 +33,8 @@ function WorkRow({ info, selected, onSelect }: {
       <span className="flex min-w-0 items-center gap-1.5">
         <span className="flex max-w-[45%] shrink-0"><ReasonChip reason={reasonFor(info, untilTime)} /></span>
         <span className={cn('min-w-0 truncate font-mono text-[11px]', meta)}>{repo?.slug} #{item.number}</span>
-        <span className="ml-auto flex shrink-0">
+        <span className="ml-auto flex shrink-0 items-center gap-1.5">
+          <PullSignals item={item} />
           {item.state !== 'open' && <WorkStatus item={item} />}
         </span>
       </span>

@@ -1,5 +1,5 @@
 import type { CSSProperties } from 'react'
-import { AtSign, MessageSquare, CircleCheck, CircleDot, Eye, GitMerge, GitPullRequest, GitPullRequestClosed, GitPullRequestDraft, Moon, PenLine, User, UserCheck, AlarmClock } from 'lucide-react'
+import { AtSign, MessageSquare, CircleCheck, CircleDot, CircleX, Clock, Eye, FileDiff, ThumbsUp, type LucideIcon, GitMerge, GitPullRequest, GitPullRequestClosed, GitPullRequestDraft, Moon, PenLine, User, UserCheck, AlarmClock } from 'lucide-react'
 import type { WorkItem } from '@/api'
 import { Avatar, AvatarFallback, AvatarImage } from '@/components/ui/avatar'
 import { Badge, type BadgeVariant } from '@/components/ui/badge'
@@ -32,6 +32,32 @@ export function WorkKindIcon({ item, size = 16, className }: { item: Pick<WorkIt
 export function WorkStatus({ item }: { item: Pick<WorkItem, 'kind' | 'state'> }) {
   const Icon = kindIcon(item)
   return <Badge variant={stateTone(item).badge}><Icon strokeWidth={2} aria-hidden="true" />{stateLabels[item.state]}</Badge>
+}
+
+type Signal = { icon: LucideIcon; tone: string; label: string }
+const checkSignals: Record<NonNullable<WorkItem['checks']>, Signal> = {
+  success: { icon: CircleCheck, tone: 'text-success', label: 'Checks passed' },
+  failure: { icon: CircleX, tone: 'text-destructive', label: 'Checks failed' },
+  pending: { icon: Clock, tone: 'text-warning', label: 'Checks running' },
+}
+const reviewSignals: Record<NonNullable<WorkItem['reviewDecision']>, Signal> = {
+  APPROVED: { icon: ThumbsUp, tone: 'text-success', label: 'Approved' },
+  CHANGES_REQUESTED: { icon: FileDiff, tone: 'text-destructive', label: 'Changes requested' },
+  REVIEW_REQUIRED: { icon: Eye, tone: 'text-warning', label: 'Review required' },
+}
+
+// The selected row draws the icon in the foreground color, like its text; the shape still tells the state.
+function SignalIcon({ icon: Icon, tone, label }: Signal) {
+  return <Icon size={13} strokeWidth={2} role="img" aria-label={label} className={cn('shrink-0 group-aria-[current=true]:text-foreground', tone)}><title>{label}</title></Icon>
+}
+
+/** CI result and review decision of an open pull request on its list row. A value that is not known draws nothing. */
+export function PullSignals({ item }: { item: Pick<WorkItem, 'kind' | 'state' | 'checks' | 'reviewDecision'> }) {
+  if (item.kind !== 'pull_request' || (item.state !== 'open' && item.state !== 'draft')) return null
+  return <>
+    {item.checks && <SignalIcon {...checkSignals[item.checks]} />}
+    {item.reviewDecision && <SignalIcon {...reviewSignals[item.reviewDecision]} />}
+  </>
 }
 
 const reasonIcons = { 'snooze-ended': AlarmClock, snoozed: Moon, mention: AtSign, 'review-requested': Eye, comment: MessageSquare, assigned: UserCheck, yours: PenLine, author: User }

@@ -9,7 +9,7 @@ use sqlx::{
 };
 
 use crate::{
-    github::{RemoteItem, RemotePage, RemoteRepo, SourceProvider, WorkStream},
+    github::{PullStatus, RemoteItem, RemotePage, RemoteRepo, SourceProvider, WorkStream},
     integrations::{ExternalSession, PreparedLaunch},
     model::{
         ActionOption, Dashboard, IntegrationRequest, IntegrationRun, ItemTriage,
@@ -105,13 +105,13 @@ async fn upsert_items(
     for item in items {
         sqlx::query(
             "INSERT INTO work_items (repository_id, kind, remote_id, number, title, body, state,
-                 author, labels, assignees, url, updated_at, base_ref, base_sha, head_sha)
-             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                 author, labels, assignees, url, updated_at, base_ref, base_sha, head_sha, requested_reviewers)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
              ON CONFLICT(repository_id, kind, remote_id) DO UPDATE SET number = excluded.number,
                  title = excluded.title, body = excluded.body, state = excluded.state, author = excluded.author,
                  labels = excluded.labels, assignees = excluded.assignees, url = excluded.url,
                  updated_at = excluded.updated_at, base_ref = excluded.base_ref, base_sha = excluded.base_sha,
-                 head_sha = excluded.head_sha
+                 head_sha = excluded.head_sha, requested_reviewers = excluded.requested_reviewers
              WHERE excluded.updated_at >= work_items.updated_at",
         )
         .bind(repo_id).bind(item.kind).bind(&item.remote_id).bind(item.number).bind(&item.title)
@@ -119,8 +119,30 @@ async fn upsert_items(
         .bind(Json(&item.assignees)).bind(&item.url)
         .bind(timestamp(item.updated_at))
         .bind(&item.base_ref).bind(&item.base_sha).bind(&item.head_sha)
+        .bind(Json(&item.requested_reviewers))
         .execute(&mut *connection).await?;
     }
+    Ok(())
+}
+
+/// Writes the review and CI state of pull requests. `updated_at` stays as it
+/// is: a CI result alone does not make an item unread.
+async fn save_pull_statuses(db: &SqlitePool, repo_id: i64, statuses: &[PullStatus]) -> Result<()> {
+    let mut transaction = db.begin().await?;
+    for status in statuses {
+        sqlx::query(
+            "UPDATE work_items SET review_decision = ?, checks = ?, requested_reviewers = ?
+             WHERE repository_id = ? AND kind = 'pull_request' AND number = ?",
+        )
+        .bind(&status.review_decision)
+        .bind(status.checks)
+        .bind(Json(&status.requested_reviewers))
+        .bind(repo_id)
+        .bind(status.number)
+        .execute(&mut *transaction)
+        .await?;
+    }
+    transaction.commit().await?;
     Ok(())
 }
 
@@ -282,6 +304,16 @@ pub async fn sync_repository(
             .await?;
     }
     transaction.commit().await?;
+    // A CI result does not change a pull request's updated_at, so this runs on
+    // every sync, also after a 304. It needs a token, a background sync still
+    // holds back for the quota, and its failure is not a failed sync.
+    if let Some(token) =
+        token.filter(|_| !background || provider.quota_reserve_until(token).is_none())
+    {
+        if let Ok(statuses) = provider.pull_statuses(repo, token).await {
+            save_pull_statuses(db, repo.id, &statuses).await?;
+        }
+    }
     Ok(())
 }
 
@@ -457,6 +489,9 @@ mod tests {
         etags: std::sync::Mutex<Vec<Option<String>>>,
         /// Reports a low quota once this many pages were requested.
         reserve_after: Option<usize>,
+        /// What `pull_statuses` answers; None fails the query.
+        statuses: Option<Vec<PullStatus>>,
+        status_calls: std::sync::atomic::AtomicUsize,
     }
 
     fn fixture(replies: Vec<Reply>) -> PageFixture {
@@ -464,6 +499,8 @@ mod tests {
             replies: std::sync::Mutex::new(replies.into()),
             etags: Default::default(),
             reserve_after: None,
+            statuses: None,
+            status_calls: Default::default(),
         }
     }
 
@@ -500,6 +537,11 @@ mod tests {
                 .filter(|after| self.etags.lock().unwrap().len() >= *after)
                 .map(|_| Utc::now() + chrono::TimeDelta::hours(1))
         }
+
+        async fn pull_statuses(&self, _repo: &Repository, _token: &str) -> Result<Vec<PullStatus>> {
+            self.status_calls.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            self.statuses.clone().context("GitHub returned HTTP 502.")
+        }
     }
 
     fn test_item(kind: &'static str, number: i64) -> RemoteItem {
@@ -513,6 +555,7 @@ mod tests {
             author: None,
             labels: vec![],
             assignees: vec![],
+            requested_reviewers: vec![],
             url: String::new(),
             updated_at: Utc::now(),
             base_ref: None,
@@ -692,6 +735,7 @@ mod tests {
                 author: None,
                 labels: Vec::new(),
                 assignees: Vec::new(),
+                requested_reviewers: Vec::new(),
                 url: format!("https://github.com/owner/repo/issues/{number}"),
                 updated_at: now,
                 base_ref: None,
@@ -912,6 +956,93 @@ mod tests {
         assert!(provider.replies.lock().unwrap().is_empty());
         assert_eq!(dashboard(&db).await?.items.len(), 3);
         assert!(repository(&db, repo.id).await?.last_synced_at.is_some());
+        db.close().await;
+        std::fs::remove_file(path)?;
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn pull_statuses_are_saved_on_every_sync_without_touching_updated_at() -> Result<()> {
+        let path =
+            std::env::temp_dir().join(format!("gitdeck-pull-status-{}.sqlite3", uuid::Uuid::new_v4()));
+        let db = open(&path).await?;
+        let repo = test_repo(&db).await?;
+        let calls = |provider: &PageFixture| provider.status_calls.load(std::sync::atomic::Ordering::Relaxed);
+        let status = |decision: &str, checks: &'static str| {
+            Some(vec![PullStatus {
+                number: 2,
+                review_decision: Some(decision.into()),
+                checks: Some(checks),
+                requested_reviewers: vec!["ann".into()],
+            }])
+        };
+        let pages = |pull: Vec<RemoteItem>| {
+            vec![(1, false, remote(vec![], false, None)), (1, true, remote(pull, false, None))]
+        };
+        let pull = |db: SqlitePool| async move {
+            anyhow::Ok(dashboard(&db).await?.items.into_iter().find(|item| item.number == 2).unwrap())
+        };
+
+        // An issue with the same number is not a pull request and stays as it is.
+        upsert_items(&mut *db.acquire().await?, repo.id, &[test_item("issue", 2)]).await?;
+        let mut remote_pull = test_item("pull_request", 2);
+        remote_pull.requested_reviewers = vec!["bob".into()];
+        let mut provider = fixture(pages(vec![remote_pull]));
+        provider.statuses = status("CHANGES_REQUESTED", "failure");
+
+        // Without a token the query is not sent, and the reviewers come from the page.
+        sync_repository(&db, &repo, &provider, None, false).await?;
+        assert_eq!(calls(&provider), 0);
+        let before = pull(db.clone()).await?;
+        assert_eq!(before.requested_reviewers, vec!["bob"]);
+        assert_eq!((before.review_decision.as_deref(), before.checks.as_deref()), (None, None));
+
+        // With one it runs although no page brought anything, and updated_at stays.
+        let repo = repository(&db, repo.id).await?;
+        provider.replies.lock().unwrap().extend(pages(vec![]));
+        sync_repository(&db, &repo, &provider, Some("token"), false).await?;
+        assert_eq!(calls(&provider), 1);
+        let saved = pull(db.clone()).await?;
+        assert_eq!(
+            (saved.review_decision.as_deref(), saved.checks.as_deref()),
+            (Some("CHANGES_REQUESTED"), Some("failure"))
+        );
+        assert_eq!(saved.requested_reviewers, vec!["ann"]);
+        assert_eq!(saved.updated_at, before.updated_at);
+        let issue = dashboard(&db).await?.items.into_iter().find(|item| item.kind == "issue").unwrap();
+        assert!(issue.review_decision.is_none() && issue.requested_reviewers.is_empty());
+
+        // A page that brings the pull request again keeps its review decision and checks.
+        let mut newer = test_item("pull_request", 2);
+        newer.updated_at = Utc::now() + chrono::TimeDelta::minutes(5);
+        upsert_items(&mut *db.acquire().await?, repo.id, &[newer]).await?;
+        let kept = pull(db.clone()).await?;
+        assert!(kept.updated_at > saved.updated_at);
+        assert_eq!(
+            (kept.review_decision.as_deref(), kept.checks.as_deref()),
+            (Some("CHANGES_REQUESTED"), Some("failure"))
+        );
+
+        // A background sync whose quota ran low after its pages does not send the query; the user's sync does.
+        provider.statuses = status("APPROVED", "success");
+        provider.reserve_after = Some(provider.etags.lock().unwrap().len() + 2);
+        provider.replies.lock().unwrap().extend(pages(vec![]));
+        sync_repository(&db, &repo, &provider, Some("token"), true).await?;
+        assert_eq!(calls(&provider), 1);
+        provider.replies.lock().unwrap().extend(pages(vec![]));
+        sync_repository(&db, &repo, &provider, Some("token"), false).await?;
+        assert_eq!(calls(&provider), 2);
+
+        // A failed query leaves the saved state, and the sync still succeeds.
+        provider.reserve_after = None;
+        provider.statuses = None;
+        provider.replies.lock().unwrap().extend(pages(vec![]));
+        let synced_before = repository(&db, repo.id).await?.last_synced_at;
+        sync_repository(&db, &repo, &provider, Some("token"), false).await?;
+        assert_eq!(calls(&provider), 3);
+        let after = repository(&db, repo.id).await?;
+        assert!(after.sync_error.is_none() && after.last_synced_at > synced_before);
+        assert_eq!(pull(db.clone()).await?.review_decision.as_deref(), Some("APPROVED"));
         db.close().await;
         std::fs::remove_file(path)?;
         Ok(())
