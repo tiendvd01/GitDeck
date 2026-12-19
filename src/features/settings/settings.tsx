@@ -266,6 +266,12 @@ function NotificationsSettings({ desktop }: { desktop: boolean }) {
       </Row>
       {notificationEvents.map(([key, label, description]) => <Row key={key} label={label} description={description}>{toggle(key, label, !settings?.enabled)}</Row>)}
     </Group>
+    <Group title="Background">
+      <Row label="Keep running in the background when the window is closed"
+        description={<>GitDeck stays in the menu bar or system tray, so notifications keep arriving. Quit it from there or with {keys('⌘', 'Q')}.</>}>
+        {toggle('keepRunning', 'Keep running in the background when the window is closed')}
+      </Row>
+    </Group>
   </>
 }
 

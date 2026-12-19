@@ -12,7 +12,7 @@ use tauri::{plugin::PermissionState, AppHandle, Emitter, Manager, State};
 use tauri_plugin_notification::NotificationExt;
 
 use crate::{
-    command_error, db, gh_cli, github::NotificationThread, model::NotifiedThread, AppState,
+    command_error, db, gh_cli, github::NotificationThread, model::NotifiedThread, tray, AppState,
     CommandResult,
 };
 
@@ -317,6 +317,7 @@ async fn poll(app: &AppHandle) -> Result<Duration> {
         return Ok(wait);
     }
     notify(app, &raised);
+    tray::set_recent(app, &notified(&state.db, None).await?);
     // Bring the items the events point at up to date, then let the frontend reload them.
     for repo in db::repositories(&state.db).await? {
         if raised.iter().any(|thread| thread.repo == repo.slug) {
@@ -332,6 +333,12 @@ async fn poll(app: &AppHandle) -> Result<Duration> {
 /// whatever the window does, and a failed round (no connection, rate limit,
 /// rejected token) is dropped without telling the user: the next one retries.
 pub fn start(app: &AppHandle) {
+    let state = app.state::<AppState>();
+    let keep_running = tauri::async_runtime::block_on(settings(&state.db))
+        .map_or(true, |settings| settings.keep_running);
+    let recent = tauri::async_runtime::block_on(notified(&state.db, None)).unwrap_or_default();
+    // Without a tray icon (a Linux desktop with no tray) closing the window ends the app as before.
+    let _ = tray::build(app, keep_running, &recent);
 
     // Registered before the first notification: the plugin reports clicks only for those shown after.
     let handle = app.clone();
@@ -369,6 +376,7 @@ pub async fn notification_settings(state: State<'_, AppState>) -> CommandResult<
 
 #[tauri::command]
 pub async fn save_notification_settings(
+    app: AppHandle,
     state: State<'_, AppState>,
     settings: Settings,
 ) -> CommandResult<()> {
@@ -376,6 +384,7 @@ pub async fn save_notification_settings(
         .await
         .context("Could not save the notification settings. Try again, or restart GitDeck if it keeps failing.")
         .map_err(command_error)?;
+    tray::set_keep_running(&app, settings.keep_running);
     Ok(())
 }
 
@@ -386,6 +395,7 @@ pub fn set_badge(app: AppHandle, count: i64) {
         // Not every system has a badge (Windows has none); the tray still shows the count.
         let _ = window.set_badge_count((count > 0).then_some(count));
     }
+    tray::set_count(&app, count);
 }
 
 #[cfg(test)]

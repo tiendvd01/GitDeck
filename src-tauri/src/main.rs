@@ -11,6 +11,7 @@ mod model;
 mod notifications;
 mod projects;
 mod themes;
+mod tray;
 
 use std::{
     future::Future,
@@ -724,6 +725,7 @@ fn main() {
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_notification::init())
+        .on_window_event(tray::on_window_event)
         .setup(|app| {
             let directory = app.path().app_data_dir()?;
             std::fs::create_dir_all(&directory)?;
@@ -780,8 +782,15 @@ fn main() {
             notifications::save_notification_settings,
             notifications::set_badge,
         ])
-        .run(tauri::generate_context!())
-        .expect("Could not start GitDeck");
+        .build(tauri::generate_context!())
+        .expect("Could not start GitDeck")
+        .run(|_app, _event| {
+            // Clicking the Dock icon brings back a window that closing has hidden.
+            #[cfg(target_os = "macos")]
+            if let tauri::RunEvent::Reopen { .. } = _event {
+                notifications::show_window(_app);
+            }
+        });
 }
 
 #[cfg(test)]
