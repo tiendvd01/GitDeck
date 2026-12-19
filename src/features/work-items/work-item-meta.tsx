@@ -1,5 +1,5 @@
 import type { CSSProperties } from 'react'
-import { AtSign, MessageSquare, CircleCheck, CircleDot, CircleX, Clock, Eye, FileDiff, ThumbsUp, type LucideIcon, GitMerge, GitPullRequest, GitPullRequestClosed, GitPullRequestDraft, Moon, PenLine, User, UserCheck, AlarmClock } from 'lucide-react'
+import { AtSign, MessageSquare, CircleCheck, CircleDot, CircleX, Clock, Eye, FileDiff, ThumbsUp, type LucideIcon, GitMerge, GitPullRequest, GitPullRequestClosed, GitPullRequestDraft, Moon, PenLine, UserCheck, AlarmClock } from 'lucide-react'
 import type { WorkItem } from '@/api'
 import { Avatar, AvatarFallback, AvatarImage } from '@/components/ui/avatar'
 import { Badge, type BadgeVariant } from '@/components/ui/badge'
@@ -60,13 +60,14 @@ export function PullSignals({ item }: { item: Pick<WorkItem, 'kind' | 'state' | 
   </>
 }
 
-const reasonIcons = { 'snooze-ended': AlarmClock, snoozed: Moon, mention: AtSign, 'review-requested': Eye, comment: MessageSquare, assigned: UserCheck, yours: PenLine, author: User }
+const reasonIcons = { 'snooze-ended': AlarmClock, snoozed: Moon, mention: AtSign, 'review-requested': Eye, comment: MessageSquare, assigned: UserCheck, yours: PenLine }
 
 /** Why an item is in the inbox. Snooze ended, notification events and your own work use the accent. */
 export function ReasonChip({ reason }: { reason: Reason }) {
-  const Icon = reasonIcons[reason.kind]
+  // The author chip has no icon: the row shows the author's avatar next to it.
+  const Icon = reason.kind !== 'author' && reasonIcons[reason.kind]
   const variant: BadgeVariant = reason.kind === 'snooze-ended' ? 'warning' : reason.kind === 'snoozed' || reason.kind === 'author' ? 'chip' : 'accent'
-  return <Badge variant={variant} className="min-w-0"><Icon strokeWidth={2} aria-hidden="true" /><span className="truncate">{reason.label}</span></Badge>
+  return <Badge variant={variant} className="min-w-0">{Icon && <Icon strokeWidth={2} aria-hidden="true" />}<span className="truncate">{reason.label}</span></Badge>
 }
 
 /** Labels stay neutral, so color only ever means status. */
