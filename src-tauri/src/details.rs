@@ -27,7 +27,7 @@ impl GraphQl for Authed<'_> {
     }
 }
 
-async fn ask<T: DeserializeOwned>(gql: &dyn GraphQl, query: &str, variables: Value) -> Result<T> {
+pub(crate) async fn ask<T: DeserializeOwned>(gql: &dyn GraphQl, query: &str, variables: Value) -> Result<T> {
     serde_json::from_value(gql.run(query, variables).await?).context("Unexpected reply from GitHub")
 }
 

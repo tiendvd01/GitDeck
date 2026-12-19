@@ -102,13 +102,25 @@ export type ProjectCard = {
   repo: string | null
   url: string | null
   assignees: string[]
+  /** Values of the item's date (YYYY-MM-DD), iteration and single-select (option id) fields, by field name. */
+  dates: Record<string, string>
+  iterations: Record<string, ProjectIteration>
+  options: Record<string, string>
 }
-/** A GitHub project read live: its Status options as columns and the cards the filter keeps. */
+export type ProjectOption = { id: string; name: string; color: ProjectColor }
+export type ProjectIteration = { id: string; title: string; startDate: string; duration: number }
+/** A GitHub project read live: its Status options as columns, its fields for the timeline, and the cards the filter keeps. */
 export type ProjectBoard = {
   title: string
   url: string
   field: string
-  columns: { id: string; name: string; color: ProjectColor }[]
+  columns: ProjectOption[]
+  fields: {
+    dates: string[]
+    /** Completed, current and future iterations, by start date. */
+    iterations: { name: string; iterations: ProjectIteration[] }[]
+    selects: { name: string; options: ProjectOption[] }[]
+  }
   cards: ProjectCard[]
   truncated: boolean
 }

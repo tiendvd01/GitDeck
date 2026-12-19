@@ -1,9 +1,12 @@
 //! GitHub Projects (v2) shown as a board, read live through GraphQL with the GitHub CLI token.
 
+use std::collections::BTreeMap;
+
 use anyhow::{bail, Result};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 
+use crate::details::{ask, GraphQl};
 use crate::github::GitHub;
 
 #[derive(Serialize, Debug, PartialEq)]
@@ -37,6 +40,11 @@ pub struct Card {
     repo: Option<String>,
     url: Option<String>,
     assignees: Vec<String>,
+    /// Values of the item's date, iteration and single-select fields, by field name. Iterations come whole; a single
+    /// select gives its option id.
+    dates: BTreeMap<String, String>,
+    iterations: BTreeMap<String, Iteration>,
+    options: BTreeMap<String, String>,
 }
 
 #[derive(Serialize, Debug)]
@@ -47,6 +55,7 @@ pub struct ProjectBoard {
     /// The column field: the project's Status.
     field: String,
     columns: Vec<Column>,
+    fields: Fields,
     cards: Vec<Card>,
     /// More items than GitDeck reads in one go.
     truncated: bool,
@@ -116,18 +125,79 @@ pub async fn list(github: &GitHub, token: &str, owners: &[String], search: &str)
     Ok(out)
 }
 
-/// A single-select field. A Status field of another type comes back as `{}` from the fragment, so both default to empty.
-#[derive(Deserialize, Default)]
+/// A single-select field: the board's columns, or a way to group the timeline.
+#[derive(Serialize, Deserialize, Debug, Default)]
 #[serde(default)]
-struct SelectField {
+pub struct SelectField {
     name: String,
     options: Vec<Column>,
 }
 
-impl SelectField {
-    fn usable(&self) -> bool {
-        !self.name.is_empty()
+#[derive(Serialize, Deserialize, Debug, PartialEq, Clone)]
+#[serde(rename_all = "camelCase")]
+pub struct Iteration {
+    id: String,
+    title: String,
+    /// YYYY-MM-DD.
+    start_date: String,
+    /// Days.
+    duration: i64,
+}
+
+#[derive(Serialize, Debug)]
+pub struct IterationField {
+    name: String,
+    /// Completed, current and future iterations, by start date.
+    iterations: Vec<Iteration>,
+}
+
+/// The fields the timeline can use: dates, iterations and single selects, in the project's order.
+#[derive(Serialize, Debug, Default)]
+pub struct Fields {
+    dates: Vec<String>,
+    iterations: Vec<IterationField>,
+    selects: Vec<SelectField>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct IterationConfig {
+    iterations: Vec<Iteration>,
+    completed_iterations: Vec<Iteration>,
+}
+
+#[derive(Deserialize)]
+#[serde(tag = "__typename")]
+enum FieldNode {
+    ProjectV2Field {
+        name: String,
+        #[serde(rename = "dataType")]
+        data_type: String,
+    },
+    ProjectV2IterationField {
+        name: String,
+        configuration: IterationConfig,
+    },
+    ProjectV2SingleSelectField(SelectField),
+    #[serde(other)]
+    Other,
+}
+
+fn fields(nodes: Vec<FieldNode>) -> Fields {
+    let mut fields = Fields::default();
+    for node in nodes {
+        match node {
+            FieldNode::ProjectV2Field { name, data_type } if data_type == "DATE" => fields.dates.push(name),
+            FieldNode::ProjectV2IterationField { name, configuration } => {
+                let mut iterations = [configuration.completed_iterations, configuration.iterations].concat();
+                iterations.sort_by(|a, b| a.start_date.cmp(&b.start_date));
+                fields.iterations.push(IterationField { name, iterations });
+            }
+            FieldNode::ProjectV2SingleSelectField(select) => fields.selects.push(select),
+            _ => {}
+        }
     }
+    fields
 }
 
 #[derive(Deserialize)]
@@ -170,62 +240,93 @@ struct Repo {
 }
 
 #[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct OptionValue {
-    option_id: Option<String>,
+struct Named {
+    name: String,
+}
+
+/// A field value of an item; values of other kinds (text, number, people…) are skipped.
+#[derive(Deserialize)]
+#[serde(tag = "__typename")]
+enum ValueNode {
+    ProjectV2ItemFieldDateValue {
+        date: Option<String>,
+        field: Named,
+    },
+    #[serde(rename_all = "camelCase")]
+    ProjectV2ItemFieldIterationValue {
+        id: String,
+        title: String,
+        start_date: String,
+        duration: i64,
+        field: Named,
+    },
+    #[serde(rename_all = "camelCase")]
+    ProjectV2ItemFieldSingleSelectValue {
+        option_id: Option<String>,
+        field: Named,
+    },
+    #[serde(other)]
+    Other,
 }
 
 #[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
 struct ItemNode {
     id: String,
-    value: Option<OptionValue>,
+    field_values: Option<Nodes<ValueNode>>,
     content: Option<Content>,
 }
 
-/// A project item as a card. Items whose content the token cannot see are dropped.
-fn card(node: ItemNode) -> Option<Card> {
-    let column = node.value.and_then(|value| value.option_id);
+/// A project item as a card, its column read from `column_field`. Items whose content the token cannot see are dropped.
+fn card(node: ItemNode, column_field: &str) -> Option<Card> {
+    let (mut dates, mut iterations, mut options) = (BTreeMap::new(), BTreeMap::new(), BTreeMap::new());
+    for value in node.field_values.map(Nodes::into_vec).unwrap_or_default() {
+        match value {
+            ValueNode::ProjectV2ItemFieldDateValue { date: Some(date), field } => {
+                dates.insert(field.name, date);
+            }
+            ValueNode::ProjectV2ItemFieldIterationValue { id, title, start_date, duration, field } => {
+                iterations.insert(field.name, Iteration { id, title, start_date, duration });
+            }
+            ValueNode::ProjectV2ItemFieldSingleSelectValue { option_id: Some(option), field } => {
+                options.insert(field.name, option);
+            }
+            _ => {}
+        }
+    }
+    let column = options.get(column_field).cloned();
     let logins = |assignees: Nodes<Login>| assignees.into_vec().into_iter().map(|user| user.login).collect();
-    Some(match node.content? {
-        Content::Issue { number, title, state, url, repository, assignees } => Card {
-            id: node.id,
-            column,
-            kind: "issue",
-            number: Some(number),
-            title,
-            state: state.to_ascii_lowercase(),
-            repo: Some(repository.name_with_owner.to_ascii_lowercase()),
-            url: Some(url),
-            assignees: logins(assignees),
-        },
-        Content::PullRequest { number, title, state, is_draft, url, repository, assignees } => Card {
-            id: node.id,
-            column,
-            kind: "pull_request",
-            number: Some(number),
-            title,
-            state: if state == "OPEN" && is_draft { "draft".into() } else { state.to_ascii_lowercase() },
-            repo: Some(repository.name_with_owner.to_ascii_lowercase()),
-            url: Some(url),
-            assignees: logins(assignees),
-        },
-        Content::DraftIssue { title, assignees } => Card {
-            id: node.id,
-            column,
-            kind: "draft_issue",
-            number: None,
-            title,
-            state: "open".into(),
-            repo: None,
-            url: None,
-            assignees: logins(assignees),
-        },
+    let (kind, number, title, state, repo, url, assignees) = match node.content? {
+        Content::Issue { number, title, state, url, repository, assignees } => {
+            ("issue", Some(number), title, state.to_ascii_lowercase(), Some(repository), Some(url), assignees)
+        }
+        Content::PullRequest { number, title, state, is_draft, url, repository, assignees } => {
+            let state = if state == "OPEN" && is_draft { "draft".into() } else { state.to_ascii_lowercase() };
+            ("pull_request", Some(number), title, state, Some(repository), Some(url), assignees)
+        }
+        Content::DraftIssue { title, assignees } => ("draft_issue", None, title, "open".into(), None, None, assignees),
+    };
+    Some(Card {
+        id: node.id,
+        column,
+        kind,
+        number,
+        title,
+        state,
+        repo: repo.map(|repo| repo.name_with_owner.to_ascii_lowercase()),
+        url,
+        assignees: logins(assignees),
+        dates,
+        iterations,
+        options,
     })
 }
 
-/// A project's board: the options of its Status field as columns, and every item that `filter` keeps.
-/// `filter` is GitHub's project filter syntax (`status:Todo assignee:@me sprint:@current`), applied by GitHub.
-pub async fn board(github: &GitHub, token: &str, owner: &str, number: i64, filter: &str) -> Result<ProjectBoard> {
+const NAMED: &str = "field { ... on ProjectV2FieldCommon { name } }";
+
+/// A project's board: the options of its Status field as columns, its fields for the timeline, and every item that
+/// `filter` keeps. `filter` is GitHub's project filter syntax (`status:Todo assignee:@me sprint:@current`), applied by GitHub.
+pub async fn board(gql: &dyn GraphQl, owner: &str, number: i64, filter: &str) -> Result<ProjectBoard> {
     #[derive(Deserialize)]
     #[serde(rename_all = "camelCase")]
     struct Project<T> {
@@ -235,22 +336,27 @@ pub async fn board(github: &GitHub, token: &str, owner: &str, number: i64, filte
     struct Meta {
         title: String,
         url: String,
-        status: Option<SelectField>,
+        fields: Nodes<FieldNode>,
     }
     const META: &str = "query($owner: String!, $number: Int!) {
       repositoryOwner(login: $owner) { ... on ProjectV2Owner { projectV2(number: $number) {
         title url
-        status: field(name: \"Status\") { ... on ProjectV2SingleSelectField { name options { id name color } } }
+        fields(first: 50) { nodes { __typename
+          ... on ProjectV2Field { name dataType }
+          ... on ProjectV2IterationField { name configuration {
+            iterations { id title startDate duration } completedIterations { id title startDate duration } } }
+          ... on ProjectV2SingleSelectField { name options { id name color } }
+        } }
       } } } }";
-    let reply: Owner<Project<Meta>> = github
-        .graphql(META, json!({ "owner": owner, "number": number }), token)
-        .await?;
+    let reply: Owner<Project<Meta>> = ask(gql, META, json!({ "owner": owner, "number": number })).await?;
     let Some(meta) = reply.repository_owner.and_then(|owner| owner.project_v2) else {
         bail!("GitHub could not find project {owner}/{number}, or this account cannot open it.");
     };
-    let Some(field) = meta.status.filter(SelectField::usable) else {
+    let fields = fields(meta.fields.into_vec());
+    let Some(status) = fields.selects.iter().find(|field| field.name == "Status") else {
         bail!("This project has no single-select Status field to use as columns.");
     };
+    let (field, columns) = (status.name.clone(), status.options.clone());
     let filter = filter.trim();
 
     #[derive(Deserialize)]
@@ -269,18 +375,24 @@ pub async fn board(github: &GitHub, token: &str, owner: &str, number: i64, filte
     struct WithItems {
         items: Items,
     }
-    const ITEMS: &str = "query($owner: String!, $number: Int!, $field: String!, $filter: String!, $after: String) {
-      repositoryOwner(login: $owner) { ... on ProjectV2Owner { projectV2(number: $number) {
-        items(first: 100, after: $after, query: $filter) { pageInfo { hasNextPage endCursor } nodes {
+    let items_query = format!(
+        "query($owner: String!, $number: Int!, $filter: String!, $after: String) {{
+      repositoryOwner(login: $owner) {{ ... on ProjectV2Owner {{ projectV2(number: $number) {{
+        items(first: 100, after: $after, query: $filter) {{ pageInfo {{ hasNextPage endCursor }} nodes {{
           id
-          value: fieldValueByName(name: $field) { ... on ProjectV2ItemFieldSingleSelectValue { optionId } }
-          content { __typename
-            ... on Issue { number title state url repository { nameWithOwner } assignees(first: 10) { nodes { login } } }
-            ... on PullRequest { number title state isDraft url repository { nameWithOwner } assignees(first: 10) { nodes { login } } }
-            ... on DraftIssue { title assignees(first: 10) { nodes { login } } }
-          }
-        } }
-      } } } }";
+          fieldValues(first: 50) {{ nodes {{ __typename
+            ... on ProjectV2ItemFieldDateValue {{ date {NAMED} }}
+            ... on ProjectV2ItemFieldIterationValue {{ id: iterationId title startDate duration {NAMED} }}
+            ... on ProjectV2ItemFieldSingleSelectValue {{ optionId {NAMED} }}
+          }} }}
+          content {{ __typename
+            ... on Issue {{ number title state url repository {{ nameWithOwner }} assignees(first: 10) {{ nodes {{ login }} }} }}
+            ... on PullRequest {{ number title state isDraft url repository {{ nameWithOwner }} assignees(first: 10) {{ nodes {{ login }} }} }}
+            ... on DraftIssue {{ title assignees(first: 10) {{ nodes {{ login }} }} }}
+          }}
+        }} }}
+      }} }} }} }}"
+    );
     let mut cards = Vec::new();
     let mut after: Option<String> = None;
     let mut truncated = false;
@@ -289,53 +401,97 @@ pub async fn board(github: &GitHub, token: &str, owner: &str, number: i64, filte
             truncated = true;
             break;
         }
-        let reply: Owner<Project<WithItems>> = github
-            .graphql(
-                ITEMS,
-                json!({ "owner": owner, "number": number, "field": field.name, "filter": filter, "after": after }),
-                token,
-            )
-            .await?;
+        let reply: Owner<Project<WithItems>> = ask(
+            gql,
+            &items_query,
+            json!({ "owner": owner, "number": number, "filter": filter, "after": after }),
+        )
+        .await?;
         let Some(items) = reply.repository_owner.and_then(|owner| owner.project_v2).map(|project| project.items) else {
             break;
         };
-        cards.extend(items.nodes.into_iter().flatten().filter_map(card));
+        cards.extend(items.nodes.into_iter().flatten().filter_map(|node| card(node, &field)));
         if !items.page_info.has_next_page {
             break;
         }
         after = items.page_info.end_cursor;
     }
 
-    Ok(ProjectBoard {
-        title: meta.title,
-        url: meta.url,
-        field: field.name,
-        columns: field.options,
-        cards,
-        truncated,
-    })
+    Ok(ProjectBoard { title: meta.title, url: meta.url, field, columns, fields, cards, truncated })
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::details::tests::Fake;
+
+    fn named(name: &str) -> serde_json::Value {
+        json!({ "name": name })
+    }
 
     #[test]
     fn items_become_cards_with_work_item_states() {
         let nodes: Vec<Option<ItemNode>> = serde_json::from_value(json!([
-            { "id": "1", "value": { "optionId": "a" }, "content": { "__typename": "PullRequest", "number": 7, "title": "Draft PR",
+            { "id": "1", "fieldValues": { "nodes": [{ "__typename": "ProjectV2ItemFieldSingleSelectValue", "optionId": "a", "field": named("Status") }] },
+              "content": { "__typename": "PullRequest", "number": 7, "title": "Draft PR",
               "state": "OPEN", "isDraft": true, "url": "https://github.com/O/R/pull/7", "repository": { "nameWithOwner": "O/R" },
               "assignees": { "nodes": [{ "login": "ann" }] } } },
-            { "id": "2", "value": {}, "content": { "__typename": "Issue", "number": 8, "title": "Bug", "state": "CLOSED",
+            { "id": "2", "fieldValues": { "nodes": [] }, "content": { "__typename": "Issue", "number": 8, "title": "Bug", "state": "CLOSED",
               "url": "https://github.com/O/R/issues/8", "repository": { "nameWithOwner": "O/R" }, "assignees": { "nodes": [] } } },
-            { "id": "3", "value": null, "content": { "__typename": "DraftIssue", "title": "Idea", "assignees": { "nodes": [] } } },
-            { "id": "4", "value": null, "content": null }
+            { "id": "3", "content": { "__typename": "DraftIssue", "title": "Idea", "assignees": { "nodes": [] } } },
+            { "id": "4", "content": null }
         ]))
         .unwrap();
-        let cards: Vec<Card> = nodes.into_iter().flatten().filter_map(card).collect();
+        let cards: Vec<Card> = nodes.into_iter().flatten().filter_map(|node| card(node, "Status")).collect();
         assert_eq!(cards.len(), 3, "an item the token cannot see is dropped");
         assert_eq!((cards[0].state.as_str(), cards[0].column.as_deref(), cards[0].repo.as_deref()), ("draft", Some("a"), Some("o/r")));
         assert_eq!((cards[1].state.as_str(), cards[1].column.as_deref()), ("closed", None));
         assert_eq!((cards[2].kind, cards[2].url.as_deref()), ("draft_issue", None));
+    }
+
+    #[tokio::test]
+    async fn the_board_reads_date_iteration_and_select_fields_without_writing() {
+        let sprint = |id: &str, title: &str, start: &str| json!({ "id": id, "title": title, "startDate": start, "duration": 12 });
+        let meta = json!({ "repositoryOwner": { "projectV2": { "title": "Team", "url": "https://github.com/orgs/acme/projects/1",
+            "fields": { "nodes": [
+                { "__typename": "ProjectV2Field", "name": "Title", "dataType": "TITLE" },
+                { "__typename": "ProjectV2SingleSelectField", "name": "Status", "options": [{ "id": "todo", "name": "Todo", "color": "GRAY" }] },
+                { "__typename": "ProjectV2Field", "name": "Start date", "dataType": "DATE" },
+                { "__typename": "ProjectV2Field", "name": "Deadline", "dataType": "DATE" },
+                { "__typename": "ProjectV2IterationField", "name": "Sprint", "configuration": {
+                    "iterations": [sprint("s2", "Sprint 2", "2026-12-14")], "completedIterations": [sprint("s1", "Sprint 1", "2026-11-30")] } },
+                { "__typename": "ProjectV2SingleSelectField", "name": "Project", "options": [{ "id": "p1", "name": "Widgets", "color": "BLUE" }] }
+            ] } } } });
+        let items = json!({ "repositoryOwner": { "projectV2": { "items": { "pageInfo": { "hasNextPage": false, "endCursor": null }, "nodes": [
+            { "id": "PI_1", "fieldValues": { "nodes": [
+                { "__typename": "ProjectV2ItemFieldTextValue" },
+                { "__typename": "ProjectV2ItemFieldSingleSelectValue", "optionId": "todo", "field": named("Status") },
+                { "__typename": "ProjectV2ItemFieldDateValue", "date": "2026-12-01", "field": named("Start date") },
+                { "__typename": "ProjectV2ItemFieldIterationValue", "id": "s2", "title": "Sprint 2", "startDate": "2026-12-14", "duration": 12, "field": named("Sprint") },
+                { "__typename": "ProjectV2ItemFieldSingleSelectValue", "optionId": "p1", "field": named("Project") }
+              ] },
+              "content": { "__typename": "Issue", "number": 7, "title": "Widgets flicker", "state": "OPEN",
+                "url": "https://github.com/acme/widgets/issues/7", "repository": { "nameWithOwner": "acme/widgets" }, "assignees": { "nodes": [] } } }
+        ] } } } });
+        let fake = Fake::new(vec![meta, items]);
+        let board = board(&fake, "acme", 1, " -status:Done ").await.unwrap();
+
+        assert_eq!(board.fields.dates, ["Start date", "Deadline"], "only date fields, not Title");
+        let titles: Vec<_> = board.fields.iterations[0].iterations.iter().map(|it| it.title.as_str()).collect();
+        assert_eq!(titles, ["Sprint 1", "Sprint 2"], "completed iterations too, by start date");
+        let selects: Vec<_> = board.fields.selects.iter().map(|field| field.name.as_str()).collect();
+        assert_eq!(selects, ["Status", "Project"]);
+        assert_eq!((board.field.as_str(), board.columns.len()), ("Status", 1));
+
+        let card = &board.cards[0];
+        assert_eq!(card.column.as_deref(), Some("todo"));
+        assert_eq!(card.dates.get("Start date").map(String::as_str), Some("2026-12-01"));
+        assert_eq!(card.iterations["Sprint"].start_date, "2026-12-14");
+        assert_eq!(card.options.get("Project").map(String::as_str), Some("p1"));
+
+        let sent = fake.calls.lock().unwrap().clone();
+        assert_eq!(sent.len(), 2);
+        assert_eq!(sent[1].1["filter"], "-status:Done");
+        assert!(sent.iter().all(|(query, _)| query.trim_start().starts_with("query")), "the board only reads");
     }
 }

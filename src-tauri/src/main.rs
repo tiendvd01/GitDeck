@@ -464,12 +464,7 @@ async fn project_board(
     number: i64,
     filter: String,
 ) -> CommandResult<projects::ProjectBoard> {
-    async {
-        let token = cli_token().await?;
-        projects::board(&state.github, &token, &owner, number, &filter).await
-    }
-    .await
-    .map_err(command_error)
+    async { projects::board(&authed(&state).await?, &owner, number, &filter).await }.await.map_err(command_error)
 }
 
 #[tauri::command]

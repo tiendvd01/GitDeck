@@ -1,0 +1,25 @@
+# Tasks
+
+## 1. Backend: đọc field và giá trị field của project
+
+- [x] 1.1 Trong `src-tauri/src/projects.rs`, cho `board()` nhận `&dyn GraphQl` như `details::item`, và sửa `project_board` trong `src-tauri/src/main.rs` cho gọi qua `authed(&state)`. Kiểm tra: `cargo test --locked --manifest-path src-tauri/Cargo.toml` vẫn qua và Board chạy như cũ.
+- [x] 1.2 Thêm `fields(first: 50)` vào `META` (date, iteration kèm `iterations` và `completedIterations`, single-select kèm `options`), và thêm `fields` vào `ProjectBoard`. Kiểm tra bằng test mới chạy `board()` với `Fake` của `details`: reply giả có field `Start date` (DATE), `Deadline` (DATE), `Title` (TITLE), `Sprint` (iteration gồm một iteration đã xong và một iteration hiện tại) và `Project` (single-select). `fields.dates` là `["Start date", "Deadline"]`, `fields.iterations[0].iterations` có đủ hai iteration, và `Title` không có trong `fields`.
+- [x] 1.3 Thêm `fieldValues(first: 50)` vào `ITEMS` với fragment date, iteration và single-select, và thêm `dates`, `iterations`, `options` vào `Card`. Kiểm tra trong cùng test: một item có `dates["Start date"] == "2026-12-01"`, `iterations["Sprint"].start_date` đúng ngày, `options["Project"]` là option id, một giá trị kiểu text bị bỏ qua mà không lỗi, và mọi truy vấn đã gửi đều bắt đầu bằng `query` (không có `mutation`).
+
+## 2. Hàm tính Timeline
+
+- [x] 2.1 Thêm `src/api.ts` type cho `fields` của `ProjectBoard` và `dates`, `iterations`, `options` của `ProjectCard`, và cập nhật `fakeBoard` trong `src/test/fixtures.ts` (thêm field `Start date`, `Deadline`, `Sprint`, `Project` và giá trị cho từng card). Kiểm tra: `pnpm test` và `npx tsc --noEmit` qua.
+- [x] 2.2 Tạo `src/features/work-items/project-timeline.tsx` với `pickFields`, đổi ngày `YYYY-MM-DD` thành số ngày UTC, và `placeCard`. Kiểm tra bằng `project-timeline.test.tsx`: tự chọn `Start date`, `Deadline`, `Sprint`, `Project`. Field không khớp tên thì trống. Lựa chọn đã lưu đè lựa chọn tự động, `null` thành trống, field đã lưu không còn thì quay về tự chọn. `placeCard` cho thanh khi có hai ngày (cả khi ngày kết thúc trước ngày bắt đầu), mốc khi có một ngày, khoảng iteration 2026-12-14 dài 12 ngày thành 2026-12-14 → 2026-12-25, và `null` khi không có gì.
+- [x] 2.3 Thêm `timelineGroups`. Kiểm tra trong `project-timeline.test.tsx`: nhóm theo thứ tự option, nhóm rỗng bị ẩn, nhóm "No Project" nằm sau các option, dòng xếp theo ngày đầu rồi theo số, không có field nhóm thì chỉ có một nhóm, và item chưa lên lịch nằm trong "Not scheduled" ở cuối.
+
+## 3. Giao diện Timeline
+
+- [x] 3.1 Thêm component `ProjectTimeline` trong `project-timeline.tsx`: cột tiêu đề dòng dính bên trái, header dính với tháng và tên iteration, dải iteration, vạch hôm nay, thanh, thanh iteration nhạt hơn, mốc, tiêu đề nhóm kèm số item, và thông báo khi project không có field date hay iteration. Thanh, mốc và tiêu đề dòng là `button`, gọi `onPreview`, bị vô hiệu với draft issue, và có `aria-current` cho item đang xem. Kiểm tra bằng `project-timeline.test.tsx` với `fakeBoard`: click thanh của issue gọi `onPreview` với card đó, draft bị vô hiệu, `selectedUrl` đánh dấu đúng dòng, có dải mang tên iteration, có nhóm "Not scheduled", và project không có field date hay iteration thì hiện thông báo.
+- [x] 3.2 Trong `project-board.tsx`, thêm `layout` vào `ProjectSelection` (đọc thiếu thì là `'board'`, chọn project khác thì giữ layout), thêm `ToggleGroup` Board / Timeline cuối filter bar, và nút "Fields" với `Popover` gồm bốn `NativeSelect` khi ở Timeline. Lưu field đã chọn trong `gitdeck.timeline-fields` theo `owner/number`. `ProjectBoardView` vẽ `ProjectTimeline` thay cho các cột, vẫn giữ filter bar, `AssigneeSlice` và cảnh báo `truncated`. Kiểm tra trong `project-board.test.tsx`: chọn Timeline thì gọi `choose` với `layout: 'timeline'` và filter giữ nguyên, chọn một người trong Assignees thì Timeline chỉ còn item của người đó, đổi Group by thì lưu vào `gitdeck.timeline-fields` dưới khoá của project.
+- [x] 3.3 Khi mở Timeline hoặc khi project đổi, cuộn ngang để vạch hôm nay nằm giữa vùng nhìn thấy (`scrollIntoView` với `inline: center`). Kiểm tra bằng `playwright-cli` ở task 4.2 (jsdom không tính layout).
+- [x] 3.4 Sửa bước 4 trong `README.md`: nút Board / Timeline, cách vẽ thanh, mốc, khoảng iteration và "Not scheduled", nút Fields và việc tự chọn field, Timeline chỉ đọc. Kiểm tra: diff README khớp các quy tắc trong spec.
+
+## 4. Kiểm tra tích hợp
+
+- [x] 4.1 Chạy `pnpm test`, `npm run build` và `cargo test --locked --manifest-path src-tauri/Cargo.toml`, kiểm tra cả ba đều qua.
+- [x] 4.2 Kiểm tra giao diện bằng `playwright-cli` trên `pnpm dev`, chỉ với cầu nối Tauri giả trả về một project giả (init script ở scratchpad, không chạm GitHub). Chuyển Board ↔ Timeline, đổi field trong Fields, click một thanh để mở panel chi tiết, reload để thấy Timeline và field còn được nhớ, thử theme sáng và tối. Chụp ảnh từng trạng thái. Kiểm tra: ảnh chụp đúng với spec (thanh, mốc, thanh iteration nhạt, dải iteration, vạch hôm nay nằm trong vùng nhìn thấy, nhóm "Not scheduled" ở cuối).

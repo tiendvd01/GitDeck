@@ -1,25 +1,40 @@
-import { useCallback, useEffect, useRef, useState, type ReactNode, type RefObject } from 'react'
-import { Check, ChevronDown, CircleDashed, ExternalLink, KanbanSquare, TriangleAlert } from 'lucide-react'
-import { api, desktop, type ProjectBoard, type ProjectCard, type ProjectColor, type ProjectRef } from '@/api'
+import { Fragment, useCallback, useEffect, useRef, useState, type ReactNode, type RefObject } from 'react'
+import { ChartGantt, Check, ChevronDown, CircleDashed, ExternalLink, KanbanSquare, SlidersHorizontal, TriangleAlert } from 'lucide-react'
+import { api, desktop, type ProjectBoard, type ProjectCard, type ProjectRef } from '@/api'
 import { EmptyState } from '@/components/shared/empty-state'
 import { SearchInput } from '@/components/shared/search-input'
 import { Button, IconButton } from '@/components/ui/button'
+import { NativeSelect } from '@/components/ui/native-select'
 import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover'
+import { ToggleGroup, ToggleGroupItem } from '@/components/ui/toggle-group'
 import { errorText } from '@/lib/format'
 import { cn } from '@/lib/utils'
+import { optionColors, pickFields, ProjectTimeline, type SavedFields, type TimelineFields } from './project-timeline'
 import { UserAvatar, WorkKindIcon, WorkStatus } from './work-item-meta'
 
-/* The board shows one GitHub project (v2), read live: columns are its Status options, items those GitHub's filter keeps. */
+/* The board shows one GitHub project (v2), read live: columns are its Status options, items those GitHub's filter keeps.
+   The same items can be shown on a timeline instead. */
 
-export type ProjectSelection = { owner: string; number: number; title: string; filter: string }
+export type ProjectSelection = { owner: string; number: number; title: string; filter: string; layout: 'board' | 'timeline' }
 
 const selectionKey = 'gitdeck.project'
+const fieldsKey = 'gitdeck.timeline-fields'
+
+/** Timeline fields the user chose, by `owner/number`. */
+function loadSavedFields(): Record<string, SavedFields> {
+  try {
+    const saved = JSON.parse(localStorage.getItem(fieldsKey) || '{}')
+    return saved && typeof saved === 'object' ? saved : {}
+  } catch {
+    return {}
+  }
+}
 
 function loadSelection(): ProjectSelection | null {
   try {
     const saved = JSON.parse(localStorage.getItem(selectionKey) || 'null')
     if (typeof saved?.owner !== 'string' || !Number.isInteger(saved.number)) return null
-    return { owner: saved.owner, number: saved.number, title: typeof saved.title === 'string' ? saved.title : `#${saved.number}`, filter: typeof saved.filter === 'string' ? saved.filter : '' }
+    return { owner: saved.owner, number: saved.number, title: typeof saved.title === 'string' ? saved.title : `#${saved.number}`, filter: typeof saved.filter === 'string' ? saved.filter : '', layout: saved.layout === 'timeline' ? 'timeline' : 'board' }
   } catch {
     return null
   }
@@ -105,16 +120,11 @@ export function ProjectBoardControls({ state }: { state: ProjectBoardState }) {
   const { selection, board, choose } = state
   if (!selection) return null
   return <>
-    <ProjectPicker selection={selection} onChoose={project => choose({ ...project, filter: '' })}>
+    <ProjectPicker selection={selection} onChoose={project => choose({ ...project, filter: '', layout: selection.layout })}>
       <Button className="max-w-52"><KanbanSquare size={13} /><span className="truncate">{selection.title}</span><ChevronDown size={13} /></Button>
     </ProjectPicker>
     {board && <IconButton label="Open the project on GitHub" onClick={() => void api.openLink(board.url)}><ExternalLink size={15} /></IconButton>}
   </>
-}
-
-const optionColors: Record<ProjectColor, string> = {
-  GRAY: 'var(--draft)', BLUE: 'var(--primary)', GREEN: 'var(--success)', YELLOW: 'var(--warning)',
-  ORANGE: '#e8833a', RED: 'var(--destructive)', PINK: '#e0559f', PURPLE: 'var(--violet)',
 }
 
 function Card({ card, selected, onPreview }: {
@@ -171,7 +181,9 @@ function AssigneeSlice({ cards, value, onChange }: { cards: ProjectCard[]; value
 }
 
 /** GitHub's project filter bar. GitHub applies it when ↩ is pressed, since a half-typed qualifier matches nothing; esc puts back the applied one. */
-function FilterBar({ value, count, inputRef, onApply }: { value: string; count: number; inputRef: RefObject<HTMLInputElement>; onApply: (filter: string) => void }) {
+function FilterBar({ value, count, inputRef, onApply, children }: {
+  value: string; count: number; inputRef: RefObject<HTMLInputElement>; onApply: (filter: string) => void; children?: ReactNode
+}) {
   const [draft, setDraft] = useState(value)
   useEffect(() => setDraft(value), [value])
   const changed = draft.trim() !== value
@@ -187,7 +199,31 @@ function FilterBar({ value, count, inputRef, onApply }: { value: string; count: 
     {changed ? <span className="text-[11px] text-muted-foreground">Press ↩ to apply</span>
       : <span className="text-[11px] text-muted-foreground tabular-nums">{count} items</span>}
     {value && <Button variant="ghost" size="sm" onClick={() => onApply('')}>Clear</Button>}
+    <div className="ml-auto flex shrink-0 items-center gap-2">{children}</div>
   </div>
+}
+
+const fieldRows: [keyof TimelineFields, string, (fields: ProjectBoard['fields']) => string[]][] = [
+  ['start', 'Start', fields => fields.dates],
+  ['end', 'End', fields => fields.dates],
+  ['iteration', 'Iteration', fields => fields.iterations.map(field => field.name)],
+  ['group', 'Group by', fields => fields.selects.map(field => field.name)],
+]
+
+/** The fields the timeline reads, each limited to fields of the right type. */
+function TimelineFieldsMenu({ board, fields, onChange }: { board: ProjectBoard; fields: TimelineFields; onChange: (key: keyof TimelineFields, value: string | null) => void }) {
+  return <Popover>
+    <PopoverTrigger asChild><Button size="sm"><SlidersHorizontal size={13} aria-hidden="true" />Fields</Button></PopoverTrigger>
+    <PopoverContent align="end" aria-label="Timeline fields" className="grid w-[260px] grid-cols-[auto_1fr] items-center gap-x-3 gap-y-2 p-3">
+      {fieldRows.map(([key, label, names]) => <Fragment key={key}>
+        <span className="text-xs text-muted-foreground">{label}</span>
+        <NativeSelect aria-label={label} value={fields[key] ?? ''} onChange={event => onChange(key, event.target.value || null)}>
+          <option value="">None</option>
+          {names(board.fields).map(name => <option key={name} value={name}>{name}</option>)}
+        </NativeSelect>
+      </Fragment>)}
+    </PopoverContent>
+  </Popover>
 }
 
 export function ProjectBoardView({ state, filterRef, selectedUrl, onPreview }: {
@@ -202,6 +238,8 @@ export function ProjectBoardView({ state, filterRef, selectedUrl, onPreview }: {
   const { selection, board, loading, error, choose, reload } = state
   const scroller = useRef<HTMLDivElement>(null)
   const [assignee, setAssignee] = useState<Slice>(undefined)
+  const [savedFields, setSavedFields] = useState(loadSavedFields)
+  const projectKey = `${selection?.owner}/${selection?.number}`
   useEffect(() => setAssignee(undefined), [selection?.owner, selection?.number])
   useEffect(() => {
     if (selectedUrl) scroller.current?.querySelector('[aria-current="true"]')?.scrollIntoView({ block: 'nearest', inline: 'nearest' })
@@ -209,7 +247,7 @@ export function ProjectBoardView({ state, filterRef, selectedUrl, onPreview }: {
 
   if (!desktop) return <EmptyState icon={KanbanSquare} title="Desktop app only" description="Open the GitDeck desktop app to show a GitHub project." />
   if (!selection) return <EmptyState icon={KanbanSquare} title="Choose a GitHub project" description="The board shows a project's items in columns by Status, filtered as on GitHub.">
-    <ProjectPicker selection={null} onChoose={project => choose({ ...project, filter: '' })}><Button variant="default">Choose project</Button></ProjectPicker>
+    <ProjectPicker selection={null} onChoose={project => choose({ ...project, filter: '', layout: 'board' })}><Button variant="default">Choose project</Button></ProjectPicker>
   </EmptyState>
   if (error && !board) return <EmptyState icon={TriangleAlert} title="Could not load the project" description={error}>
     <Button onClick={reload} disabled={loading}>Try again</Button>
@@ -222,16 +260,30 @@ export function ProjectBoardView({ state, filterRef, selectedUrl, onPreview }: {
   const columns = board.columns.map(column => ({ ...column, cards: sliced.filter(card => card.column === column.id) }))
   const loose = sliced.filter(card => !card.column)
   if (loose.length) columns.unshift({ id: '', name: `No ${board.field}`, color: 'GRAY', cards: loose })
+  const timeline = selection.layout === 'timeline'
+  const fields = pickFields(board.fields, savedFields[projectKey])
+  const setField = (key: keyof TimelineFields, value: string | null) => setSavedFields(current => {
+    const next = { ...current, [projectKey]: { ...current[projectKey], [key]: value } }
+    localStorage.setItem(fieldsKey, JSON.stringify(next))
+    return next
+  })
 
   return <div className="flex min-h-0 min-w-0 flex-1 flex-col">
-    <FilterBar value={selection.filter} count={cards.length} inputRef={filterRef} onApply={filter => choose({ ...selection, filter })} />
+    <FilterBar value={selection.filter} count={cards.length} inputRef={filterRef} onApply={filter => choose({ ...selection, filter })}>
+      {timeline && <TimelineFieldsMenu board={board} fields={fields} onChange={setField} />}
+      <ToggleGroup type="single" aria-label="Layout" value={selection.layout} onValueChange={value => value && choose({ ...selection, layout: value as ProjectSelection['layout'] })}>
+        <ToggleGroupItem value="board"><KanbanSquare aria-hidden="true" />Board</ToggleGroupItem>
+        <ToggleGroupItem value="timeline"><ChartGantt aria-hidden="true" />Timeline</ToggleGroupItem>
+      </ToggleGroup>
+    </FilterBar>
     <div className="flex min-h-0 min-w-0 flex-1">
       <AssigneeSlice cards={cards} value={assignee} onChange={setAssignee} />
       <div ref={scroller} className={cn('min-h-0 min-w-0 flex-1 overflow-auto bg-background transition-opacity', loading && 'opacity-60')}>
         {(error || board.truncated) && <p className="mx-3.5 mt-3 flex items-center gap-1.5 text-xs text-warning">
           <TriangleAlert size={13} aria-hidden="true" />{error ?? 'Showing the first 2,000 items. Narrow the filter to see the rest.'}
         </p>}
-        <section aria-label={board.title} className="flex min-h-full w-max items-start gap-2.5 p-3.5">
+        {timeline ? <ProjectTimeline board={board} cards={sliced} fields={fields} selectedUrl={selectedUrl} onPreview={onPreview} />
+        : <section aria-label={board.title} className="flex min-h-full w-max items-start gap-2.5 p-3.5">
           {columns.map(column => <section key={column.id} aria-label={column.name}
             className="flex w-[236px] shrink-0 flex-col gap-1.5 rounded-[10px] border border-border-subtle bg-muted p-2">
             <header className="flex h-6 items-center gap-1.5 px-1">
@@ -242,7 +294,7 @@ export function ProjectBoardView({ state, filterRef, selectedUrl, onPreview }: {
             {column.cards.map(card => <Card key={card.id} card={card} selected={!!card.url && card.url === selectedUrl} onPreview={onPreview} />)}
             {!column.cards.length && <div className="rounded-[7px] border border-dashed px-2 py-4 text-center text-[11px] text-muted-foreground">No items</div>}
           </section>)}
-        </section>
+        </section>}
       </div>
     </div>
   </div>

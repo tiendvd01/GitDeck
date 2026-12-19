@@ -63,15 +63,31 @@ export const subjectOf = (details: ItemDetails): PreviewSubject =>
 export const fakeLabels: Label[] = [{ id: 'LA_ui', name: 'ui', color: 'a2eeef' }, { id: 'LA_bug', name: 'bug', color: 'd73a4a' }]
 export const fakePeople: Person[] = [{ id: 'U_bob', login: 'bob' }, { id: 'U_dee', login: 'dee' }, { id: 'U_ann', login: 'ann' }]
 
+const sprint1 = { id: 'it1', title: 'Sprint 1', startDate: '2026-11-30', duration: 12 }
+const sprint2 = { id: 'it2', title: 'Sprint 2', startDate: '2026-12-14', duration: 12 }
+
 export const fakeBoard: ProjectBoard = {
   title: 'Widgets roadmap',
   url: 'https://github.com/orgs/acme/projects/1',
   field: 'Status',
   columns: [{ id: 'todo', name: 'Todo', color: 'GRAY' }, { id: 'doing', name: 'In Progress', color: 'YELLOW' }],
+  fields: {
+    dates: ['Start date', 'Deadline'],
+    iterations: [{ name: 'Sprint', iterations: [sprint1, sprint2] }],
+    selects: [
+      { name: 'Status', options: [{ id: 'todo', name: 'Todo', color: 'GRAY' }, { id: 'doing', name: 'In Progress', color: 'YELLOW' }] },
+      { name: 'Project', options: [{ id: 'widgets', name: 'Widgets', color: 'BLUE' }, { id: 'gadgets', name: 'Gadgets', color: 'GREEN' }] },
+    ],
+  },
   cards: [
-    { id: 'PI_1', column: 'todo', kind: 'pull_request', number: 42, title: 'Add the widget picker', state: 'draft', repo: 'acme/widgets', url: fakePull.url, assignees: ['ann'] },
-    { id: 'PI_2', column: 'doing', kind: 'issue', number: 7, title: 'Widgets flicker', state: 'open', repo: 'acme/widgets', url: fakeIssue.url, assignees: [] },
-    { id: 'PI_3', column: 'todo', kind: 'draft_issue', number: null, title: 'Think about themes', state: 'open', repo: null, url: null, assignees: [] },
+    { id: 'PI_1', column: 'todo', kind: 'pull_request', number: 42, title: 'Add the widget picker', state: 'draft', repo: 'acme/widgets', url: fakePull.url, assignees: ['ann'],
+      dates: { 'Start date': '2026-12-01', Deadline: '2026-12-05' }, iterations: { Sprint: sprint1 }, options: { Status: 'todo', Project: 'widgets' } },
+    { id: 'PI_2', column: 'doing', kind: 'issue', number: 7, title: 'Widgets flicker', state: 'open', repo: 'acme/widgets', url: fakeIssue.url, assignees: [],
+      dates: { Deadline: '2026-12-12' }, iterations: {}, options: { Status: 'doing', Project: 'gadgets' } },
+    { id: 'PI_3', column: 'todo', kind: 'draft_issue', number: null, title: 'Think about themes', state: 'open', repo: null, url: null, assignees: [],
+      dates: {}, iterations: { Sprint: sprint2 }, options: { Status: 'todo', Project: 'widgets' } },
+    { id: 'PI_4', column: null, kind: 'issue', number: 9, title: 'Write the docs', state: 'open', repo: 'acme/widgets', url: 'https://github.com/acme/widgets/issues/9', assignees: ['ann'],
+      dates: {}, iterations: {}, options: {} },
   ],
   truncated: false,
 }
