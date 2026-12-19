@@ -498,7 +498,7 @@ export function App() {
     ...itemCommands,
     ...(undoLast.current ? [{ id: 'undo', title: 'Undo the last archive or snooze', keys: keys('⌘', 'Z'), run: undoLast.current }] : []),
     ...(data.repositories.length || mode === 'board' ? [{ id: 'sync', title: 'Sync now', keys: keys('⌘', 'R'), run: syncAll }] : []),
-    ...(settingsPage ? [] : [{ id: 'toggle-sidebar', title: layout.sidebar ? 'Hide sidebar' : 'Show sidebar', keys: keys('⌃', '⌘', 'S'), run: () => setLayout({ sidebar: !layout.sidebar }) }]),
+    ...(settingsPage ? [] : [{ id: 'toggle-sidebar', title: layout.sidebar ? 'Collapse sidebar' : 'Expand sidebar', keys: keys('⌃', '⌘', 'S'), run: () => setLayout({ sidebar: !layout.sidebar }) }]),
     { id: 'palette', title: 'Command palette', keys: keys('⌘', 'K'), run: () => setPaletteOpen(true) },
     ...(Object.keys(settingsPages) as SettingsPage[]).map(name => ({
       id: name === 'appearance' ? 'settings' : `settings-${name}`, title: `Settings: ${settingsPages[name].title}`,
@@ -653,7 +653,7 @@ export function App() {
     onClose={expanded ? () => setExpanded(false) : () => setPanelOpen(false)} onNotice={(message, error) => setNotice({ message, error })}
     onCommands={setItemCommands} onChanged={() => { if (preview.info) void sync(preview.info.item.repositoryId, true) }} />
 
-  return <div className="flex h-full min-h-0">
+  return <div className="flex h-full min-h-0" data-sidebar-collapsed={!layout.sidebar}>
     {settingsPage ? <Settings page={settingsPage} onPage={setSettingsPage} onBack={() => setSettingsPage(null)}
       appearance={appearance} desktop={desktop} cli={cli} checkingCli={checkingCli} onCheckCli={() => void checkCli()}
       repositories={{
@@ -663,7 +663,7 @@ export function App() {
       }}
       t3={{ installing: installingWorkflow, onInstall: () => void installWorkflow(), onConfigure: () => openModal({ type: 't3' }), hasLink: !!t3LinkPrefix }} />
       : <>
-        {layout.sidebar && <WorkspaceSidebar view={view} onView={next => setLayout({ view: next, mode: 'list' })} counts={counts}
+        <WorkspaceSidebar view={view} onView={next => setLayout({ view: next, mode: 'list' })} counts={counts}
           savedViews={savedRows} onSavedView={(saved, action) => action === 'select' ? showSavedView(saved) : action === 'delete' ? deleteSavedView(saved) : openModal({ type: 'save-view', rename: saved.name })}
           board={{ selected: mode === 'board', layout: project.selection?.layout ?? 'board', title: project.selection?.title ?? null }}
           onBoard={showBoard}
@@ -671,7 +671,7 @@ export function App() {
           selectedRepository={mode === 'list' ? repositoryId : null} onSelectRepository={id => { setRepositoryId(id); setLayout({ mode: 'list' }) }} onAddFolder={() => void addFolder()}
           onRemoveRepository={removeRepository}
           login={login} syncing={isSyncing} updated={updated} onSettings={() => openSettings()}
-          width={sidebarWidth} onResize={setSidebarWidth} />}
+          collapsed={!layout.sidebar} width={sidebarWidth} onResize={setSidebarWidth} />
 
         <div className="flex min-w-0 flex-1 flex-col">
           <WorkspaceToolbar title={repoName && mode === 'list' ? `${title} · ${repoName}` : title} subtitle={subtitle}
@@ -680,7 +680,7 @@ export function App() {
               onSaveView={canSaveView ? () => openModal({ type: 'save-view' }) : undefined} />}
             actions={mode === 'board' ? <ProjectBoardControls state={project} /> : undefined}
             syncing={isSyncing} canSync={data.repositories.length > 0 || mode === 'board'} updated={updated} onSync={syncAll}
-            sidebarVisible={layout.sidebar} onShowSidebar={() => setLayout({ sidebar: true })} />
+            sidebarExpanded={layout.sidebar} onToggleSidebar={() => setLayout({ sidebar: !layout.sidebar })} />
           {failed.length > 0 && <SyncBanner failed={failed} syncing={isSyncing} onRetry={() => void sync()} onOpenRepositories={() => openSettings('repositories')} />}
 
           {/* A container, so the panel can keep 320 points for the list or board beside it. */}

@@ -1,6 +1,6 @@
 import type { ReactNode, RefObject } from 'react'
 import * as ContextMenu from '@radix-ui/react-context-menu'
-import { Bookmark, ChartGantt, FolderGit2, FolderPlus, KanbanSquare, PanelLeft, Pencil, RefreshCw, Settings, Trash, type LucideIcon } from 'lucide-react'
+import { Bookmark, ChartGantt, FolderGit2, FolderPlus, KanbanSquare, PanelLeftClose, PanelLeftOpen, Pencil, RefreshCw, Settings, Trash, type LucideIcon } from 'lucide-react'
 import type { GitStatus, Repository } from '@/api'
 import { SearchInput } from '@/components/shared/search-input'
 import { Badge } from '@/components/ui/badge'
@@ -17,20 +17,21 @@ import { PaneResizer, SIDEBAR } from './pane-resizer'
 export type Mode = 'list' | 'board'
 export type ViewCount = { total: number; unread: number }
 
-function SidebarItem({ icon: Icon, label, selected, onClick, title, children }: {
+function SidebarItem({ icon: Icon, label, selected, onClick, title, collapsed, children }: {
   icon: LucideIcon
   label: string
   selected: boolean
   onClick: () => void
   title?: string
+  collapsed: boolean
   children?: ReactNode
 }) {
-  return <button type="button" aria-current={selected ? 'page' : undefined} title={title} onClick={onClick}
+  return <button type="button" aria-current={selected ? 'page' : undefined} title={collapsed ? title ?? label : title} onClick={onClick}
     className={cn('group flex h-7 w-full shrink-0 items-center gap-2 rounded-md px-2 text-left text-[13px] text-foreground outline-none transition-colors hover:bg-accent focus-visible:ring-2 focus-visible:ring-ring',
-      selected && 'bg-selection font-medium hover:bg-selection')}>
+      collapsed && 'w-7 justify-center px-0', selected && 'bg-selection font-medium hover:bg-selection')}>
     <Icon size={16} strokeWidth={1.8} aria-hidden="true" className={selected ? 'text-primary' : 'text-subtle-foreground'} />
-    <span className="min-w-0 flex-1 truncate">{label}</span>
-    {children}
+    <span className={collapsed ? 'sr-only' : 'min-w-0 flex-1 truncate'}>{label}</span>
+    {!collapsed && children}
   </button>
 }
 
@@ -49,7 +50,7 @@ function GitHint({ status }: { status?: GitStatus }) {
 }
 
 export function WorkspaceSidebar({ view, onView, savedViews, onSavedView, board, onBoard, counts, repositories, repoCounts, gitStatuses, selectedRepository, onSelectRepository,
-  onAddFolder, onRemoveRepository, login, syncing, updated, onSettings, width, onResize }: {
+  onAddFolder, onRemoveRepository, login, syncing, updated, onSettings, collapsed, width, onResize }: {
   view: InboxView
   onView: (view: InboxView) => void
   /** Each saved view with the number of items it lists; `selected` while the list shows exactly that view. */
@@ -70,25 +71,26 @@ export function WorkspaceSidebar({ view, onView, savedViews, onSavedView, board,
   syncing: boolean
   updated?: string | null
   onSettings: () => void
+  collapsed: boolean
   width: number
   onResize: (width: number, commit?: boolean) => number
 }) {
   const sync = syncing ? 'Syncing…' : updated ? `synced ${relativeTime(updated).toLowerCase()}` : 'not synced yet'
   const savedShown = savedViews.some(entry => entry.selected)
-  return <nav aria-label="Sidebar" className="relative flex w-(--sidebar-width) shrink-0 flex-col border-r bg-sidebar px-2.5 pb-2.5">
+  return <nav id="workspace-sidebar" aria-label="Sidebar" className="relative flex w-(--workspace-sidebar-width) shrink-0 flex-col border-r bg-sidebar px-2.5 pb-2.5">
     {/* On macOS the traffic lights take the left of this row, so the name starts after them. */}
-    <div data-tauri-drag-region className={cn('flex h-[52px] shrink-0 items-center', overlayTitleBar ? 'pl-[74px]' : 'pl-2')}>
-      <span data-tauri-drag-region className="flex items-center gap-2 text-[13px] font-semibold">
-        <img src="/icon.png" alt="" className="pointer-events-none size-5 select-none" draggable={false} />GitDeck
-      </span>
+    <div data-tauri-drag-region className="flex h-[52px] shrink-0 items-center overflow-hidden">
+      {(!collapsed || !overlayTitleBar) && <span data-tauri-drag-region className="flex items-center gap-2 text-[13px] font-semibold">
+        <img src="/icon.png" alt="" className={cn('pointer-events-none size-5 shrink-0 select-none', collapsed ? 'ml-1' : overlayTitleBar ? 'ml-[74px]' : 'ml-2')} draggable={false} />{!collapsed && 'GitDeck'}
+      </span>}
     </div>
     <div className="-mx-1 flex min-h-0 flex-1 flex-col overflow-y-auto px-1">
-      <div className="section-label px-2 pt-0.5 pb-1.5">Inbox</div>
+      {!collapsed && <div className="section-label px-2 pt-0.5 pb-1.5">Inbox</div>}
       <div className="flex flex-col gap-px">
         {(Object.keys(inboxViews) as InboxView[]).map(key => {
           const entry = inboxViews[key]
           const needsLogin = (key === 'assigned' || key === 'created' || key === 'reviews') && !login
-          return <SidebarItem key={key} icon={entry.icon} label={entry.title} selected={!board.selected && !savedShown && view === key} onClick={() => onView(key)}
+          return <SidebarItem key={key} icon={entry.icon} label={entry.title} collapsed={collapsed} selected={!board.selected && !savedShown && view === key} onClick={() => onView(key)}
             title={needsLogin ? 'Sign in with the GitHub CLI to use this view' : entry.description}>
             <Count count={key === 'snoozed' || key === 'archived' ? { total: counts[key].total, unread: 0 } : counts[key]} />
           </SidebarItem>
@@ -96,40 +98,40 @@ export function WorkspaceSidebar({ view, onView, savedViews, onSavedView, board,
       </div>
 
       {savedViews.length > 0 && <>
-        <div className="section-label px-2 pt-4 pb-1.5">Saved</div>
-        <div className="flex flex-col gap-px">
+        {!collapsed && <div className="section-label px-2 pt-4 pb-1.5">Saved</div>}
+        <div className={cn('flex flex-col gap-px', collapsed && 'mt-2 border-t pt-2')}>
           {savedViews.map(({ view: saved, count, selected }) => <div key={saved.name} className="group/saved relative">
-            <SidebarItem icon={Bookmark} label={saved.name} selected={selected} onClick={() => onSavedView(saved, 'select')} title={saved.name}>
+            <SidebarItem icon={Bookmark} label={saved.name} collapsed={collapsed} selected={selected} onClick={() => onSavedView(saved, 'select')} title={saved.name}>
               {/* On hover and on focus the count gives its place to the two buttons laid over the row. */}
               <span className="shrink-0 text-right text-xs text-muted-foreground tabular-nums group-aria-[current=page]:text-foreground group-focus-within/saved:invisible group-focus-within/saved:w-11 group-hover/saved:invisible group-hover/saved:w-11">{count || ''}</span>
             </SidebarItem>
             {/* Not hidden, only transparent: the buttons stay in the Tab order and show once one of them has focus. */}
-            <div className="absolute inset-y-0 right-1 flex items-center opacity-0 group-focus-within/saved:opacity-100 group-hover/saved:opacity-100">
+            {!collapsed && <div className="absolute inset-y-0 right-1 flex items-center opacity-0 group-focus-within/saved:opacity-100 group-hover/saved:opacity-100">
               <IconButton size="icon-sm" className="text-foreground" label={`Rename ${saved.name}`} onClick={() => onSavedView(saved, 'rename')}><Pencil size={13} /></IconButton>
               <IconButton size="icon-sm" className="text-foreground" label={`Delete ${saved.name}`} onClick={() => onSavedView(saved, 'delete')}><Trash size={13} /></IconButton>
-            </div>
+            </div>}
           </div>)}
         </div>
       </>}
 
-      <div className="section-label truncate px-2 pt-4 pb-1.5" title={board.title ?? undefined}>{board.title ?? 'GitHub project'}</div>
-      <div className="flex flex-col gap-px">
-        <SidebarItem icon={KanbanSquare} label="Board" selected={board.selected && board.layout === 'board'} onClick={() => onBoard('board')}
+      {!collapsed && <div className="section-label truncate px-2 pt-4 pb-1.5" title={board.title ?? undefined}>{board.title ?? 'GitHub project'}</div>}
+      <div className={cn('flex flex-col gap-px', collapsed && 'mt-2 border-t pt-2')}>
+        <SidebarItem icon={KanbanSquare} label="Board" collapsed={collapsed} selected={board.selected && board.layout === 'board'} onClick={() => onBoard('board')}
           title={`GitHub project board (${keys('⌘', '2')})`} />
         {/* Without a project there is nothing to place on a timeline yet. */}
-        {board.title && <SidebarItem icon={ChartGantt} label="Timeline" selected={board.selected && board.layout === 'timeline'} onClick={() => onBoard('timeline')}
+        {board.title && <SidebarItem icon={ChartGantt} label="Timeline" collapsed={collapsed} selected={board.selected && board.layout === 'timeline'} onClick={() => onBoard('timeline')}
           title="GitHub project timeline" />}
       </div>
 
-      <div className="section-label flex items-center px-2 pt-4 pb-1">
+      {!collapsed && <div className="section-label flex items-center px-2 pt-4 pb-1">
         Repositories
         <IconButton size="icon-sm" className="-mr-1 ml-auto" label="Add folder" onClick={onAddFolder}><FolderPlus size={13} /></IconButton>
-      </div>
-      <div className="flex flex-col gap-px">
+      </div>}
+      <div className={cn('flex flex-col gap-px', collapsed && 'mt-2 border-t pt-2')}>
         {repositories.map(repo => <ContextMenu.Root key={repo.id}>
           <ContextMenu.Trigger asChild>
             <div>
-              <SidebarItem icon={FolderGit2} label={repo.slug.split('/').at(-1) ?? repo.slug}
+              <SidebarItem icon={FolderGit2} label={repo.slug.split('/').at(-1) ?? repo.slug} collapsed={collapsed}
                 title={repo.syncError ? `${repo.slug}: ${repo.syncError}` : repo.slug}
                 selected={selectedRepository === repo.id} onClick={() => onSelectRepository(selectedRepository === repo.id ? null : repo.id)}>
                 <GitHint status={gitStatuses[repo.id]} />
@@ -147,23 +149,23 @@ export function WorkspaceSidebar({ view, onView, savedViews, onSavedView, board,
             </ContextMenu.Content>
           </ContextMenu.Portal>
         </ContextMenu.Root>)}
-        {!repositories.length && <SidebarItem icon={FolderPlus} label="Add folder" selected={false} onClick={onAddFolder} />}
+        {(collapsed || !repositories.length) && <SidebarItem icon={FolderPlus} label="Add folder" collapsed={collapsed} selected={false} onClick={onAddFolder} />}
       </div>
     </div>
-    <div className="mt-2 flex shrink-0 items-center gap-2 border-t pt-2.5 pr-1 pl-1.5">
-      <UserAvatar name={login ?? '?'} size={26} />
+    <div className={cn('mt-2 flex shrink-0 items-center gap-2 border-t pt-2.5', !collapsed && 'pr-1 pl-1.5')}>
+      {!collapsed && <><UserAvatar name={login ?? '?'} size={26} />
       <div className="min-w-0 flex-1">
         <div className="truncate text-xs font-semibold">{login ?? 'Not signed in'}</div>
         <div className="truncate text-[11px] text-muted-foreground">GitHub · {sync}</div>
-      </div>
+      </div></>}
       <IconButton label="Settings" title={`Settings (${keys('⌘', ',')})`} onClick={onSettings}><Settings size={15} /></IconButton>
     </div>
-    <PaneResizer size={SIDEBAR} label="Resize sidebar" width={width} onResize={onResize} />
+    {!collapsed && <PaneResizer size={SIDEBAR} label="Resize sidebar" width={width} onResize={onResize} />}
   </nav>
 }
 
 export function WorkspaceToolbar({ title, subtitle, searchRef, query, onSearch, filterMenu, actions, syncing, canSync, updated, onSync,
-  sidebarVisible, onShowSidebar, compact }: {
+  sidebarExpanded, onToggleSidebar, compact }: {
   title: string
   subtitle: string
   searchRef: RefObject<HTMLInputElement>
@@ -176,13 +178,18 @@ export function WorkspaceToolbar({ title, subtitle, searchRef, query, onSearch, 
   canSync: boolean
   updated?: string | null
   onSync: () => void
-  sidebarVisible: boolean
-  onShowSidebar: () => void
+  sidebarExpanded: boolean
+  onToggleSidebar: () => void
   compact: boolean
 }) {
-  return <header data-tauri-drag-region className={cn('flex h-[52px] shrink-0 items-center gap-2.5 border-b bg-muted pr-3 pl-[18px]',
-    !sidebarVisible && overlayTitleBar && 'pl-[84px]')}>
-    {!sidebarVisible && <IconButton className="-ml-2" label="Show sidebar" title={`Show sidebar (${keys('⌃', '⌘', 'S')})`} onClick={onShowSidebar}><PanelLeft size={15} /></IconButton>}
+  const sidebarLabel = sidebarExpanded ? 'Collapse sidebar' : 'Expand sidebar'
+  const SidebarIcon = sidebarExpanded ? PanelLeftClose : PanelLeftOpen
+  return <header data-tauri-drag-region className={cn('flex h-[52px] shrink-0 items-center gap-2.5 border-b bg-muted pr-3',
+    overlayTitleBar ? 'pl-[max(18px,calc(96px-var(--workspace-sidebar-width)))]' : 'pl-[18px]')}>
+    <IconButton className="-ml-2" label={sidebarLabel} title={`${sidebarLabel} (${keys('⌃', '⌘', 'S')})`}
+      aria-expanded={sidebarExpanded} aria-controls="workspace-sidebar" onClick={onToggleSidebar}>
+      <SidebarIcon size={15} aria-hidden="true" />
+    </IconButton>
     <div data-tauri-drag-region className="min-w-0 flex-1">
       <h1 data-tauri-drag-region className="truncate text-sm leading-[18px] font-semibold">{title}</h1>
       <div data-tauri-drag-region className="mt-px truncate text-[11px] text-muted-foreground" aria-live="polite">{subtitle}</div>

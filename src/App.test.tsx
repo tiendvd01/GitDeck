@@ -420,7 +420,7 @@ describe('Command palette', () => {
     mod('k')
     const titles = paletteTitles()
     for (const title of ['Archive', 'Unarchive', 'Snooze…', 'Pin', 'Mark as read', 'Open on GitHub', 'Undo the last archive or snooze']) expect(titles).not.toContain(title)
-    for (const title of ['Go to Inbox', 'Go to Board', 'Go to Snoozed', 'Sync now', 'Hide sidebar', 'Settings: Appearance', 'Settings: Repositories']) expect(titles).toContain(title)
+    for (const title of ['Go to Inbox', 'Go to Board', 'Go to Snoozed', 'Sync now', 'Collapse sidebar', 'Settings: Appearance', 'Settings: Repositories']) expect(titles).toContain(title)
     expect(screen.getByText('Sync now').closest('[role=option]')).toHaveTextContent('Ctrl+R')
   })
 
@@ -465,6 +465,26 @@ describe('Command palette', () => {
   })
 })
 
+it('collapses the sidebar to usable icons and keeps focus on the toggle', async () => {
+  await renderApp()
+  const nav = sidebar()!
+  const toggle = screen.getByRole('button', { name: 'Collapse sidebar', expanded: true })
+  toggle.focus()
+  fireEvent.click(toggle)
+  expect(sidebar()).toBe(nav)
+  expect(within(nav).queryByText('Repositories')).toBeNull()
+  expect(within(nav).getByRole('button', { name: 'widgets' })).toBeVisible()
+  expect(screen.getByRole('button', { name: 'Expand sidebar', expanded: false })).toHaveFocus()
+  const issues = within(nav).getByRole('button', { name: 'Issues' })
+  fireEvent.click(issues)
+  expect(issues).toHaveAttribute('aria-current', 'page')
+
+  toggle.focus()
+  fireEvent.click(toggle)
+  expect(within(nav).getByText('Repositories')).toBeVisible()
+  expect(screen.getByRole('button', { name: 'Collapse sidebar', expanded: true })).toHaveFocus()
+})
+
 describe('macOS menu bar', () => {
   it('runs the command of the chosen menu item', async () => {
     localStorage.setItem('gitdeck.project', JSON.stringify({ owner: 'acme', number: 1, title: 'Widgets roadmap', filter: '' }))
@@ -482,9 +502,9 @@ describe('macOS menu bar', () => {
     expect(sidebar()).toBeInTheDocument()
     mod('s', { code: 'KeyS' })
     act(() => chooseMenu('toggle-sidebar'))
-    expect(sidebar()).toBeNull()
+    expect(screen.getByRole('button', { name: 'Expand sidebar', expanded: false })).toBeInTheDocument()
     mod('s', { code: 'KeyS' })
-    expect(sidebar()).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Collapse sidebar', expanded: true })).toBeInTheDocument()
   })
 
   it('ignores the menu while a dialog is open, and ids it does not know', async () => {

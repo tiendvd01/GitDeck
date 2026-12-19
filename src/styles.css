@@ -3,6 +3,23 @@
 
 @custom-variant dark (&:where(.dark, .dark *));
 
+@property --sidebar-expansion {
+  syntax: "<number>";
+  inherits: true;
+  initial-value: 1;
+}
+
+/* Animate the expansion so changing the saved width during a drag stays immediate. */
+[data-sidebar-collapsed] {
+  --sidebar-expansion: 1;
+  --workspace-sidebar-width: calc(48px + (var(--sidebar-width, 232px) - 48px) * var(--sidebar-expansion));
+  transition: --sidebar-expansion 220ms cubic-bezier(0.2, 0.8, 0.2, 1);
+}
+
+[data-sidebar-collapsed="true"] {
+  --sidebar-expansion: 0;
+}
+
 /*
  * Colors come from the theme in src/lib/theme.ts, which sets every --<role> on <html>.
  * Color carries status only: success (open, approved), destructive (closed PR, failing),
