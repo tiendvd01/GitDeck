@@ -1,5 +1,5 @@
 import type { ReactNode, RefObject } from 'react'
-import { Columns3, FolderGit2, FolderPlus, KanbanSquare, PanelLeft, RefreshCw, Settings, type LucideIcon } from 'lucide-react'
+import { FolderGit2, FolderPlus, KanbanSquare, PanelLeft, RefreshCw, Settings, type LucideIcon } from 'lucide-react'
 import type { GitStatus, Repository } from '@/api'
 import { SearchInput } from '@/components/shared/search-input'
 import { Badge } from '@/components/ui/badge'
@@ -69,10 +69,11 @@ export function WorkspaceSidebar({ view, onView, board, onBoard, counts, reposit
 }) {
   const sync = syncing ? 'Syncing…' : updated ? `synced ${relativeTime(updated).toLowerCase()}` : 'not synced yet'
   return <nav aria-label="Sidebar" className="relative flex w-(--sidebar-width) shrink-0 flex-col border-r bg-sidebar px-2.5 pb-2.5">
-    <div data-tauri-drag-region className="flex h-[52px] shrink-0 items-center pl-2">
-      {!overlayTitleBar && <span data-tauri-drag-region className="flex items-center gap-2 text-[13px] font-semibold">
-        <span className="grid size-5 place-items-center rounded-[5px] bg-primary-solid text-primary-foreground"><Columns3 size={12} aria-hidden="true" /></span>GitDeck
-      </span>}
+    {/* On macOS the traffic lights take the left of this row, so the name starts after them. */}
+    <div data-tauri-drag-region className={cn('flex h-[52px] shrink-0 items-center', overlayTitleBar ? 'pl-[74px]' : 'pl-2')}>
+      <span data-tauri-drag-region className="flex items-center gap-2 text-[13px] font-semibold">
+        <img src="/icon.png" alt="" className="pointer-events-none size-5 select-none" draggable={false} />GitDeck
+      </span>
     </div>
     <div className="-mx-1 flex min-h-0 flex-1 flex-col overflow-y-auto px-1">
       <div className="section-label px-2 pt-0.5 pb-1.5">Inbox</div>

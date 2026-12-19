@@ -1,4 +1,4 @@
-import { Columns3, RefreshCw, TriangleAlert } from 'lucide-react'
+import { RefreshCw, TriangleAlert } from 'lucide-react'
 import type { GitHubCliStatus, Repository } from '@/api'
 import { Button } from '@/components/ui/button'
 import { AddRepositoryButtons } from '@/features/repositories/repositories'
@@ -33,7 +33,7 @@ export function Welcome({ cli, adding, onAddFolder, onConnect, onOpenGitHub }: {
   const steps = ['Add a repository', 'Sync its issues and pull requests', 'Archive, snooze and pin as you go']
   return <div className="flex min-h-0 flex-1 items-center justify-center overflow-y-auto bg-background p-8">
     <div className="flex w-full max-w-[440px] flex-col items-center text-center">
-      <span className="mb-5 grid size-12 place-items-center rounded-xl bg-primary-solid text-primary-foreground shadow-sm"><Columns3 size={24} aria-hidden="true" /></span>
+      <img src="/icon.png" alt="" className="mb-5 size-14 select-none" draggable={false} />
       <h2 className="text-[22px] font-semibold tracking-[-0.01em]">Welcome to GitDeck</h2>
       <p className="mt-2 text-[13px] leading-[19px] text-subtle-foreground">Issues and pull requests from every repository you work in, in one inbox and one board.</p>
       <div className="mt-6"><AddRepositoryButtons size="lg" adding={adding} onAddFolder={onAddFolder} onConnect={onConnect} /></div>
