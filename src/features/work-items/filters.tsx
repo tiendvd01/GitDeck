@@ -3,7 +3,6 @@ import { BookmarkPlus, ChevronDown, ListFilter } from 'lucide-react'
 import { FormDialog, type FormDialogState } from '@/components/shared/form-dialog'
 import { FormField } from '@/components/shared/form-field'
 import { SearchInput } from '@/components/shared/search-input'
-import type { WorkItem } from '@/api'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
@@ -38,7 +37,7 @@ export function activeFilterCount(filters: WorkFilters) {
   return (Object.keys(defaultFilters) as (keyof WorkFilters)[]).filter(key => isActiveFilter(filters, key)).length
 }
 
-export function FilterBar({ searchRef, query, onSearch, busy, filters, onChange, items, labels, assignees, statusApplies,
+export function FilterBar({ searchRef, query, onSearch, busy, filters, onChange, labels, assignees, statusApplies,
   repoSlug, onSaveView, onSearchGitHub, onApplyQuery }: {
   searchRef: RefObject<HTMLInputElement>
   query: string
@@ -46,7 +45,6 @@ export function FilterBar({ searchRef, query, onSearch, busy, filters, onChange,
   busy: boolean
   filters: WorkFilters
   onChange: (filters: WorkFilters) => void
-  items: WorkItem[]
   labels: string[]
   assignees: string[]
   statusApplies: boolean
@@ -91,8 +89,7 @@ export function FilterBar({ searchRef, query, onSearch, busy, filters, onChange,
         </Button>
       </div>
     </div>
-    {expanded && <AdvancedFilters id={advancedId} items={items} filters={filters} onChange={onChange}
-      statusApplies={statusApplies} onSearchGitHub={onSearchGitHub} onApplyQuery={onApplyQuery}
+    {expanded && <AdvancedFilters id={advancedId} filters={filters} onSearchGitHub={onSearchGitHub} onApplyQuery={onApplyQuery}
       serializedQuery={filterQuery(query, filters, statusApplies, repoSlug)} />}
   </div>
 }

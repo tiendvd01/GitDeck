@@ -755,7 +755,7 @@ export function App() {
             sidebarExpanded={layout.sidebar} onToggleSidebar={() => setLayout({ sidebar: !layout.sidebar })} />
           {failed.length > 0 && <SyncBanner failed={failed} syncing={isSyncing} onRetry={() => void sync()} onOpenRepositories={() => openSettings('repositories')} />}
           {mode === 'list' && <FilterBar searchRef={search} query={query} onSearch={setQuery} busy={filteringItems}
-            filters={filters} onChange={setFilters} items={data.items} labels={labels} assignees={assignees} statusApplies={usesStatus(view)}
+            filters={filters} onChange={setFilters} labels={labels} assignees={assignees} statusApplies={usesStatus(view)}
             repoSlug={repoSlug} onApplyQuery={applyFilterQuery}
             onSearchGitHub={custom => openLink(githubSearchUrl(custom, query, filters, view, repoSlug))}
             onSaveView={canSaveView ? () => openModal({ type: 'save-view' }) : undefined} />}
