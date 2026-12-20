@@ -15,9 +15,44 @@ export const inboxViews = {
 
 export type InboxView = keyof typeof inboxViews
 
-export type StatusScope = 'open' | 'closed' | 'all'
-export type WorkFilters = { status: StatusScope; label: string; assignee: string }
-export const defaultFilters: WorkFilters = { status: 'open', label: '', assignee: '' }
+export type StatusScope = 'open' | 'closed' | 'all' | 'draft' | 'merged' | 'unmerged'
+export type WorkSort = 'updated-desc' | 'updated-asc' | 'created-desc' | 'created-asc'
+export type WorkFilters = {
+  status: StatusScope
+  label: string
+  additionalLabels: string[]
+  excludeLabel: string
+  assignee: string
+  author: string
+  kind: '' | WorkItem['kind']
+  issueType: string
+  milestone: string
+  missingLabel: boolean
+  missingAssignee: boolean
+  missingMilestone: boolean
+  locked: '' | 'locked' | 'unlocked'
+  reason: '' | 'completed' | 'not_planned' | 'duplicate'
+  reviewer: string
+  review: '' | NonNullable<WorkItem['reviewDecision']>
+  checks: '' | NonNullable<WorkItem['checks']>
+  base: string
+  head: string
+  dateBy: 'created' | 'updated' | 'closed' | 'merged'
+  from: string
+  to: string
+  sort: WorkSort
+}
+export const defaultFilters: WorkFilters = {
+  status: 'open', kind: '', issueType: '', label: '', additionalLabels: [], excludeLabel: '', assignee: '', author: '', milestone: '',
+  missingLabel: false, missingAssignee: false, missingMilestone: false, locked: '', reason: '',
+  reviewer: '', review: '', checks: '', base: '', head: '', dateBy: 'updated', from: '', to: '', sort: 'updated-desc',
+}
+
+export function isActiveFilter(filters: WorkFilters, key: keyof WorkFilters) {
+  if (key === 'dateBy') return false // The date field only matters when a bound is set.
+  if (key === 'additionalLabels') return filters.additionalLabels.length > 0
+  return filters[key] !== defaultFilters[key]
+}
 
 export type TriageMap = Map<number, ItemTriage>
 
@@ -76,13 +111,46 @@ export function inView(info: ItemInfo, view: InboxView) {
 /** Snoozed and Archived list every status; the other views use the status filter. */
 export const usesStatus = (view: InboxView) => view !== 'snoozed' && view !== 'archived'
 
+function matchesStatus(item: WorkItem, status: StatusScope) {
+  switch (status) {
+    case 'all': return true
+    case 'open': return isOpen(item)
+    case 'closed': return !isOpen(item)
+    case 'unmerged': return item.kind === 'pull_request' && item.state === 'closed'
+    default: return item.kind === 'pull_request' && item.state === status
+  }
+}
+
+const includesName = (names: string[], name: string) => names.some(value => value.toLowerCase() === name.toLowerCase())
+
 /** The sidebar repository, the toolbar's text filter and the filter menu. */
 export function matchesFilters(info: ItemInfo, query: string, filters: WorkFilters, repositoryId: number | null, withStatus: boolean) {
   const { item } = info
+  const metadata = item.filterMetadata
   if (repositoryId !== null && item.repositoryId !== repositoryId) return false
-  if (withStatus && filters.status !== 'all' && isOpen(item) !== (filters.status === 'open')) return false
-  if (filters.label && !item.labels.includes(filters.label)) return false
-  if (filters.assignee && !item.assignees.includes(filters.assignee)) return false
+  if (withStatus && !matchesStatus(item, filters.status)) return false
+  if (filters.kind && item.kind !== filters.kind) return false
+  if (filters.issueType && (item.kind !== 'issue' || metadata?.issueType?.toLowerCase() !== filters.issueType.toLowerCase())) return false
+  if (filters.label && !includesName(item.labels, filters.label)) return false
+  if (!filters.additionalLabels.every(label => includesName(item.labels, label))) return false
+  if (filters.excludeLabel && includesName(item.labels, filters.excludeLabel)) return false
+  if (filters.missingLabel && item.labels.length) return false
+  if (filters.assignee && !includesName(item.assignees, filters.assignee)) return false
+  if (filters.missingAssignee && item.assignees.length) return false
+  if (filters.author && item.author?.toLowerCase() !== filters.author.toLowerCase()) return false
+  if (filters.milestone && metadata?.milestone !== filters.milestone) return false
+  if (filters.missingMilestone && (!metadata || metadata.milestone !== null)) return false
+  if (filters.locked && metadata?.locked !== (filters.locked === 'locked')) return false
+  if (filters.reason && (item.kind !== 'issue' || item.state !== 'closed' || metadata?.stateReason !== filters.reason)) return false
+  if (filters.reviewer && !includesName(item.requestedReviewers, filters.reviewer)) return false
+  if (filters.review && item.reviewDecision !== filters.review) return false
+  if (filters.checks && item.checks !== filters.checks) return false
+  if (filters.base && item.baseRef !== filters.base) return false
+  if (filters.head && metadata?.headRef !== filters.head) return false
+  if (filters.from || filters.to) {
+    const date = (filters.dateBy === 'updated' ? item.updatedAt : metadata?.[`${filters.dateBy}At`])?.slice(0, 10)
+    if (!date || (filters.from && date < filters.from) || (filters.to && date > filters.to)) return false
+  }
   const terms = query.trim().replace(/^#(?=\d)/, '').toLowerCase()
   if (!terms) return true
   return `${item.title} ${item.number} ${info.repo?.slug ?? ''} ${item.author ?? ''} ${item.labels.join(' ')}`.toLowerCase().includes(terms)
@@ -92,6 +160,19 @@ export type ItemGroup = { id: string; title: string; hint?: string; items: ItemI
 
 const byPinThenRecent = (a: ItemInfo, b: ItemInfo) =>
   Number(b.pinned) - Number(a.pinned) || b.item.updatedAt.localeCompare(a.item.updatedAt) || b.item.id - a.item.id
+
+function workOrder(sort: WorkSort) {
+  if (sort === defaultFilters.sort) return byPinThenRecent
+  const date = (item: WorkItem) => sort.startsWith('created') ? item.filterMetadata?.createdAt : item.updatedAt
+  const sign = sort.endsWith('asc') ? 1 : -1
+  return (a: ItemInfo, b: ItemInfo) => {
+    const left = date(a.item)
+    const right = date(b.item)
+    // Items waiting for metadata sort after the dated items in either direction.
+    const order = left && right ? sign * left.localeCompare(right) : Number(!!right) - Number(!!left)
+    return Number(b.pinned) - Number(a.pinned) || order || byPinThenRecent(a, b)
+  }
+}
 
 const pullSections = [
   ['needs-review', 'Needs your review'], ['returned', 'Returned to you'], ['approved', 'Approved'],
@@ -114,16 +195,17 @@ function pullSection({ item, mine, reviewRequested }: ItemInfo) {
  * Within a group, pinned items come first, then the most recently updated.
  * The Pull requests view groups by what each pull request waits for instead.
  */
-export function groupItems(items: ItemInfo[], view: InboxView): ItemGroup[] {
+export function groupItems(items: ItemInfo[], view: InboxView, sort: WorkSort = defaultFilters.sort): ItemGroup[] {
+  const order = workOrder(sort)
   if (view === 'snoozed') {
-    return [{ id: 'snoozed', title: 'Snoozed', hint: 'ending soonest first', items: [...items].sort((a, b) =>
-      (a.triage?.snoozedUntil ?? '').localeCompare(b.triage?.snoozedUntil ?? '') || byPinThenRecent(a, b)) }]
+    return [{ id: 'snoozed', title: 'Snoozed', hint: sort === defaultFilters.sort ? 'ending soonest first' : undefined, items: [...items].sort((a, b) =>
+      (sort === defaultFilters.sort ? (a.triage?.snoozedUntil ?? '').localeCompare(b.triage?.snoozedUntil ?? '') : 0) || order(a, b)) }]
   }
-  if (view === 'archived') return [{ id: 'archived', title: 'Archived', items: [...items].sort(byPinThenRecent) }]
+  if (view === 'archived') return [{ id: 'archived', title: 'Archived', items: [...items].sort(order) }]
   if (view === 'pulls') {
     const sections: ItemGroup[] = pullSections.map(([id, title]) => ({ id, title, items: [] }))
     for (const info of items) sections[pullSection(info)].items.push(info)
-    for (const section of sections) section.items.sort(byPinThenRecent)
+    for (const section of sections) section.items.sort(order)
     return sections.filter(section => section.items.length)
   }
   const groups: ItemGroup[] = [
@@ -137,7 +219,7 @@ export function groupItems(items: ItemInfo[], view: InboxView): ItemGroup[] {
     const index = info.snoozeEnded || info.event || (info.unread && yours) ? 0 : info.unread ? 1 : yours ? 2 : 3
     groups[index].items.push(info)
   }
-  for (const group of groups) group.items.sort(byPinThenRecent)
+  for (const group of groups) group.items.sort(order)
   return groups.filter(group => group.items.length)
 }
 

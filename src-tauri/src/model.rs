@@ -1,4 +1,4 @@
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use sqlx::FromRow;
 
 #[derive(Clone, Debug, FromRow, Serialize)]
@@ -43,6 +43,21 @@ pub struct WorkItem {
     pub review_decision: Option<String>,
     /// `success`, `failure` or `pending` for a pull request's last commit; None when unknown.
     pub checks: Option<String>,
+    #[sqlx(json)]
+    pub filter_metadata: Option<WorkItemFilterMetadata>,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WorkItemFilterMetadata {
+    pub created_at: Option<String>,
+    pub closed_at: Option<String>,
+    pub merged_at: Option<String>,
+    pub milestone: Option<String>,
+    pub issue_type: Option<String>,
+    pub head_ref: Option<String>,
+    pub locked: Option<bool>,
+    pub state_reason: Option<String>,
 }
 
 #[derive(Clone, Debug, FromRow, Serialize)]

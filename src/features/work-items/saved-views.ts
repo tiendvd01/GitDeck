@@ -27,6 +27,8 @@ function readFilters(stored: unknown): WorkFilters {
   for (const [key, value] of Object.entries(defaultFilters)) {
     if (typeof filters[key] !== typeof value || Array.isArray(filters[key]) !== Array.isArray(value)) filters[key] = value
   }
+  const labels = Array.isArray(filters.additionalLabels) ? filters.additionalLabels : []
+  filters.additionalLabels = [...new Set(labels.filter((label): label is string => typeof label === 'string' && !!label))].sort()
   return filters as WorkFilters
 }
 

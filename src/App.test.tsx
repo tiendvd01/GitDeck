@@ -710,6 +710,48 @@ it('shows working filters as soon as the Pull requests view opens', async () => 
   expect(row('Add the widget picker')).toBeVisible()
 })
 
+it('applies the expanded filter query locally and sends unsupported qualifiers to GitHub', async () => {
+  const issue: WorkItem = {
+    ...fakeItems[0], labels: ['bug', 'needs triage'],
+    filterMetadata: {
+      createdAt: '2026-01-01T00:00:00Z', closedAt: null, mergedAt: null,
+      milestone: 'Release 1', issueType: 'Bug', headRef: null, locked: false, stateReason: null,
+    },
+  }
+  const dashboard = { ...fakeDashboard, items: [issue, ...fakeItems.slice(1)] }
+  api.dashboard.mockResolvedValue(dashboard)
+  api.sync.mockResolvedValue(dashboard)
+  api.openLink.mockResolvedValue(undefined)
+  await renderApp()
+
+  const more = screen.getByRole('button', { name: 'More filters', expanded: false })
+  expect(screen.queryByLabelText('Filter query')).not.toBeInTheDocument()
+  fireEvent.click(more)
+  const advanced = within(screen.getByRole('group', { name: 'Advanced filters' }))
+  const input = advanced.getByRole('textbox', { name: 'Filter query' })
+  expect(input).toHaveValue('is:open sort:updated-desc')
+  fireEvent.change(input, { target: { value: 'sort:created-asc is:issue state:open type:Bug label:bug label:"needs triage" milestone:"Release 1" created:2026-01-01..2026-01-01' } })
+  fireEvent.click(advanced.getByRole('button', { name: 'Apply' }))
+  expect(advanced.getByRole('combobox', { name: 'Milestone' })).toHaveValue('Release 1')
+  expect(row('Widgets flicker')).toBeVisible()
+  expect(within(list()).queryByText('Add the widget picker')).toBeNull()
+  expect(within(list()).queryByText('Picker loses focus')).toBeNull()
+
+  fireEvent.change(input, { target: { value: 'is:issue linked:pr OR mentions:@me' } })
+  fireEvent.click(advanced.getByRole('button', { name: 'Apply' }))
+  expect(advanced.getByRole('alert')).toHaveTextContent('linked:pr')
+  expect(row('Widgets flicker')).toBeVisible()
+  fireEvent.click(advanced.getByRole('button', { name: 'Search on GitHub' }))
+  const searchUrl = new URL(api.openLink.mock.calls[0][0])
+  expect(searchUrl.origin).toBe('https://github.com')
+  expect(searchUrl.searchParams.get('q')).toBe('is:issue linked:pr OR mentions:@me')
+  fireEvent.click(more)
+  expect(row('Widgets flicker')).toBeVisible()
+  expect(within(list()).queryByText('Add the widget picker')).toBeNull()
+  fireEvent.click(screen.getByRole('button', { name: 'Reset filter options' }))
+  expect(row('Add the widget picker')).toBeVisible()
+})
+
 describe('Saved views', () => {
   const listed = (title: string) => within(list()).queryByText(title)
   const savedRow = (name: string) => within(sidebar()!).queryByRole('button', { name: new RegExp(`^${name}`) })

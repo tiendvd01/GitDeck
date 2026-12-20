@@ -11,6 +11,7 @@ import { useGitStatus } from '@/features/repositories/use-git-status'
 import { T3LinkDialog } from '@/features/sessions/session-dialogs'
 import { Settings, pages as settingsPages, type SettingsPage } from '@/features/settings/settings'
 import { activeFilterCount, FilterBar, SavedViewDialog } from '@/features/work-items/filters'
+import { githubSearchUrl, parseFilterQuery } from '@/features/work-items/github-search'
 import { Inspector, type PreviewSubject, type TriageAction } from '@/features/work-items/inspector'
 import { WorkList } from '@/features/work-items/list'
 import { ProjectBoardControls, ProjectBoardView, useProjectBoard } from '@/features/work-items/project-board'
@@ -172,7 +173,7 @@ export function App() {
   const filteringItems = query !== appliedQuery || filters !== appliedFilters || repositoryId !== appliedRepository
   const listed = useMemo(() => infos.filter(info => inView(info, view) && matchesFilters(info, appliedQuery, appliedFilters, appliedRepository, usesStatus(view))),
     [infos, view, appliedQuery, appliedFilters, appliedRepository])
-  const groups = useMemo(() => groupItems(listed, view), [listed, view])
+  const groups = useMemo(() => groupItems(listed, view, appliedFilters.sort), [listed, view, appliedFilters.sort])
   const savedCounts = useMemo(() => savedViews.map(saved => {
     const target = savedViewState(saved, data.repositories)
     return {
@@ -661,11 +662,23 @@ export function App() {
   }
   const connect = (repo?: Repository) => openModal({ type: 'connect', repo })
   const removeRepository = (repo: Repository) => openModal({ type: 'remove-repository', repo })
-  const repoName = repositoryId === null ? null : repositories.get(repositoryId)?.slug.split('/').at(-1)
+  const repoSlug = repositoryId === null ? undefined : repositories.get(repositoryId)?.slug
+  const repoName = repoSlug?.split('/').at(-1)
   const labels = useMemo(() => [...new Set(data.items.flatMap(item => item.labels))].sort(), [data.items])
   const assignees = useMemo(() => [...new Set(data.items.flatMap(item => item.assignees))].sort(), [data.items])
   const filtering = !!appliedQuery.trim() || activeFilterCount(appliedFilters) > 0
   const resetFilters = () => { setQuery(''); setFilters(defaultFilters) }
+  const applyFilterQuery = (source: string) => {
+    const parsed = parseFilterQuery(source, login)
+    if ('error' in parsed) return parsed.error
+    if (source.trim() && !usesStatus(view) && parsed.filters.status !== 'all') return 'This view includes every item state.'
+    const repository = parsed.repo && data.repositories.find(repo => repo.slug.toLowerCase() === parsed.repo?.toLowerCase())
+    if (parsed.repo && !repository) return 'This repository is not connected. Use Search on GitHub to search it.'
+    setQuery(parsed.query)
+    setFilters(parsed.filters)
+    setRepositoryId(repository ? repository.id : null)
+    return null
+  }
 
   const listCount = listed.length
   const listUnread = useMemo(() => listed.reduce((total, info) => total + Number(info.unread), 0), [listed])
@@ -676,13 +689,13 @@ export function App() {
       : view === 'snoozed' ? `${listCount} snoozed` : view === 'archived' ? `${listCount} archived`
         : `${listCount} ${filters.status === 'open' ? 'open ' : ''}items · ${listUnread} unread`
 
-  const emptyList = view === 'snoozed'
+  const emptyList = filtering
+    ? <EmptyState icon={Search} title="No matching items" description="Nothing in this view matches the filter."><Button onClick={resetFilters}>Reset filters</Button></EmptyState>
+    : view === 'snoozed'
     ? <EmptyState icon={Moon} title="Nothing snoozed" description={<>Snooze an item with <kbd className="kbd">s</kbd> to hide it until later.</>} />
     : view === 'archived'
       ? <EmptyState icon={Archive} title="Nothing archived" description={<>Archive an item with <kbd className="kbd">e</kbd>. It comes back when it changes.</>} />
-      : filtering
-        ? <EmptyState icon={Search} title="No matching items" description="Nothing in this view matches the filter."><Button onClick={resetFilters}>Reset filters</Button></EmptyState>
-        : (view === 'assigned' || view === 'created' || view === 'reviews') && !login
+      : (view === 'assigned' || view === 'created' || view === 'reviews') && !login
           ? <EmptyState icon={UserRound} title="Sign in to the GitHub CLI" description="This view uses your GitHub account to find your work."><Button onClick={() => openSettings('accounts')}>Account settings</Button></EmptyState>
           : <EmptyState icon={CircleCheckBig} title="Inbox zero" description={`Nothing needs you right now.${counts.snoozed.total ? ` ${counts.snoozed.total} snoozed ${counts.snoozed.total === 1 ? 'item comes' : 'items come'} back later.` : ''}`}>
             {counts.snoozed.total > 0 && <Button onClick={() => setLayout({ view: 'snoozed', mode: 'list' })}>Show snoozed</Button>}
@@ -742,7 +755,9 @@ export function App() {
             sidebarExpanded={layout.sidebar} onToggleSidebar={() => setLayout({ sidebar: !layout.sidebar })} />
           {failed.length > 0 && <SyncBanner failed={failed} syncing={isSyncing} onRetry={() => void sync()} onOpenRepositories={() => openSettings('repositories')} />}
           {mode === 'list' && <FilterBar searchRef={search} query={query} onSearch={setQuery} busy={filteringItems}
-            filters={filters} onChange={setFilters} labels={labels} assignees={assignees} statusApplies={usesStatus(view)}
+            filters={filters} onChange={setFilters} items={data.items} labels={labels} assignees={assignees} statusApplies={usesStatus(view)}
+            repoSlug={repoSlug} onApplyQuery={applyFilterQuery}
+            onSearchGitHub={custom => openLink(githubSearchUrl(custom, query, filters, view, repoSlug))}
             onSaveView={canSaveView ? () => openModal({ type: 'save-view' }) : undefined} />}
 
           <div className="relative isolate flex min-h-0 flex-1 overflow-hidden">

@@ -1143,6 +1143,7 @@ printf '{"run":{"runId":"recovered","title":"Review PR","status":"waiting","deta
                     requested_reviewers: vec![],
                     review_decision: None,
                     checks: None,
+                    filter_metadata: None,
                 },
             };
             let (commit, prompt) = prepare(&context, &checkout).await?;

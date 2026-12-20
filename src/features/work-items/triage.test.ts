@@ -108,6 +108,21 @@ describe('matchesFilters', () => {
     expect(match(entry, '', { label: 'ui' })).toBe(false)
     expect(match(entry, '', { assignee: 'ann' })).toBe(false)
   })
+  it('combines pull request review, branch and date filters and distinguishes unknown metadata', () => {
+    const filterMetadata = {
+      createdAt: '2026-03-09T00:00:00Z', closedAt: null, mergedAt: null,
+      milestone: null, issueType: null, headRef: 'feature/picker', locked: false, stateReason: null,
+    }
+    const pull = info({ kind: 'pull_request', state: 'draft', checks: 'pending', requestedReviewers: ['dee'], baseRef: 'main', filterMetadata })
+    expect(match(pull, '', {
+      status: 'draft', reviewer: 'DEE', checks: 'pending', head: 'feature/picker', base: 'main',
+      missingMilestone: true, locked: 'unlocked', dateBy: 'created', from: '2026-03-09', to: '2026-03-09',
+    })).toBe(true)
+    expect(match(pull, '', { review: 'APPROVED' })).toBe(false)
+    expect(match(pull, '', { dateBy: 'created', from: '2026-03-10' })).toBe(false)
+    expect(match(info(), '', { missingMilestone: true })).toBe(false)
+    expect(match(info(), '', { locked: 'unlocked' })).toBe(false)
+  })
   it('finds the query in title, number, repository, author and labels, ignoring case', () => {
     const entry = info({ labels: ['regression'] })
     for (const query of ['FLICKER', '7', '#7', 'acme/widgets', 'Bob', 'regress', '  ']) expect(match(entry, query), query).toBe(true)
@@ -117,7 +132,7 @@ describe('matchesFilters', () => {
   it('counts the filters that differ from the defaults', () => {
     expect(activeFilterCount(defaultFilters)).toBe(0)
     expect(activeFilterCount({ ...defaultFilters, label: 'bug' })).toBe(1)
-    expect(activeFilterCount({ status: 'all', label: 'bug', assignee: 'dee' })).toBe(3)
+    expect(activeFilterCount({ ...defaultFilters, status: 'all', label: 'bug', assignee: 'dee' })).toBe(3)
   })
 })
 

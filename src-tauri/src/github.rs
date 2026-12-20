@@ -6,7 +6,7 @@ use chrono::{DateTime, Utc};
 use reqwest::{header::HeaderMap, Client, RequestBuilder, Response, StatusCode, Url};
 use serde::{de::DeserializeOwned, Deserialize, Serialize};
 
-use crate::model::Repository;
+use crate::model::{Repository, WorkItemFilterMetadata};
 
 #[derive(Clone, Copy)]
 pub enum WorkStream {
@@ -129,6 +129,7 @@ pub struct RemoteItem {
     pub base_ref: Option<String>,
     pub base_sha: Option<String>,
     pub head_sha: Option<String>,
+    pub filter_metadata: Option<WorkItemFilterMetadata>,
 }
 
 #[derive(Deserialize)]
@@ -179,6 +180,16 @@ struct Label {
 }
 
 #[derive(Deserialize)]
+struct Milestone {
+    title: String,
+}
+
+#[derive(Deserialize)]
+struct IssueType {
+    name: String,
+}
+
+#[derive(Deserialize)]
 struct Ref {
     #[serde(rename = "ref")]
     name: String,
@@ -201,6 +212,13 @@ struct GitHubItem {
     requested_reviewers: Option<Vec<User>>,
     html_url: String,
     updated_at: DateTime<Utc>,
+    created_at: Option<DateTime<Utc>>,
+    closed_at: Option<DateTime<Utc>>,
+    milestone: Option<Milestone>,
+    #[serde(rename = "type")]
+    issue_type: Option<IssueType>,
+    locked: Option<bool>,
+    state_reason: Option<String>,
     pull_request: Option<serde_json::Value>,
     #[serde(default)]
     draft: Option<bool>,
@@ -252,6 +270,16 @@ impl GitHubItem {
             updated_at: self.updated_at,
             base_ref,
             base_sha,
+            filter_metadata: Some(WorkItemFilterMetadata {
+                created_at: self.created_at.map(crate::db::timestamp),
+                closed_at: self.closed_at.map(crate::db::timestamp),
+                merged_at: self.merged_at.map(crate::db::timestamp),
+                milestone: self.milestone.map(|milestone| milestone.title),
+                issue_type: self.issue_type.map(|issue_type| issue_type.name),
+                head_ref: self.head.as_ref().map(|head| head.name.clone()),
+                locked: self.locked,
+                state_reason: self.state_reason,
+            }),
             head_sha: self.head.map(|head| head.sha),
         }
     }
@@ -790,6 +818,30 @@ mod tests {
         assert_eq!(received[0].method, "GET");
         assert_eq!(received[0].path, "/repos/owner/repo");
         assert_eq!(received[0].headers["authorization"], "Bearer token");
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn reads_filter_metadata_on_repository_pages() -> Result<()> {
+        let issue = r#"[{"id":1,"number":1,"title":"Issue","state":"closed","html_url":"https://github.com/owner/repo/issues/1",
+          "created_at":"2026-01-01T00:00:00Z","closed_at":"2026-01-02T03:30:00Z","updated_at":"2026-01-02T03:30:00Z",
+          "milestone":{"title":"Release 1"},"type":{"name":"Bug"},"locked":false,"state_reason":"completed"}]"#;
+        let pull = r#"[{"id":2,"number":2,"title":"Pull","state":"closed","html_url":"https://github.com/owner/repo/pull/2",
+          "updated_at":"2026-01-02T03:30:00Z","merged_at":"2026-01-02T03:30:00Z","head":{"ref":"fix/issue","sha":"abc"}}]"#;
+        let (base, _) = serve(vec![reply("200 OK", &[], issue), reply("200 OK", &[], pull)]).await;
+        let github = GitHub::at(&base)?;
+        let repo = synced_repo();
+        let items = github.page(&repo, WorkStream::Issues, 1, None, None).await?.items;
+        let metadata = items[0].filter_metadata.as_ref().unwrap();
+        assert_eq!(metadata.issue_type.as_deref(), Some("Bug"));
+        assert_eq!(metadata.milestone.as_deref(), Some("Release 1"));
+        assert_eq!(metadata.state_reason.as_deref(), Some("completed"));
+        assert_eq!(metadata.locked, Some(false));
+        assert_eq!(metadata.created_at.as_deref(), Some("2026-01-01T00:00:00.000Z"));
+        let items = github.page(&repo, WorkStream::PullRequests, 1, None, None).await?.items;
+        let metadata = items[0].filter_metadata.as_ref().unwrap();
+        assert_eq!(metadata.head_ref.as_deref(), Some("fix/issue"));
+        assert_eq!(metadata.merged_at.as_deref(), Some("2026-01-02T03:30:00.000Z"));
         Ok(())
     }
 

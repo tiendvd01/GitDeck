@@ -34,6 +34,13 @@ describe('loadSavedViews', () => {
     store([{ name: 'Old', filters: { label: 'bug' } }, { name: 'Odd', filters: { status: 4, label: ['bug'], assignee: 'ann' } }])
     expect(loadSavedViews().map(saved => saved.filters)).toEqual([{ ...defaultFilters, label: 'bug' }, { ...defaultFilters, assignee: 'ann' }])
   })
+
+  it('restores advanced filters and keeps additional labels canonical', () => {
+    store([{ name: 'Release', filters: { ...defaultFilters, milestone: 'Release 1', additionalLabels: ['needs triage', 3, 'bug', 'bug'], review: 'APPROVED' } }])
+    const [saved] = loadSavedViews()
+    expect(saved.filters).toEqual({ ...defaultFilters, milestone: 'Release 1', additionalLabels: ['bug', 'needs triage'], review: 'APPROVED' })
+    expect(isSavedViewShown(saved, savedViewState(saved, repositories), repositories)).toBe(true)
+  })
 })
 
 describe('savedViewNameProblem', () => {

@@ -37,6 +37,17 @@ export type WorkItem = {
   reviewDecision: 'APPROVED' | 'CHANGES_REQUESTED' | 'REVIEW_REQUIRED' | null
   /** The CI result of a pull request's last commit; null when unknown. */
   checks: 'success' | 'failure' | 'pending' | null
+  /** Available after the item has synced with filter metadata. */
+  filterMetadata?: {
+    createdAt: string | null
+    closedAt: string | null
+    mergedAt: string | null
+    milestone: string | null
+    issueType: string | null
+    headRef: string | null
+    locked: boolean | null
+    stateReason: string | null
+  } | null
 }
 /** Local inbox state. Timestamps compare as text with WorkItem.updatedAt. */
 export type ItemTriage = {

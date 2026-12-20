@@ -109,13 +109,14 @@ async fn upsert_items(
     for item in items {
         sqlx::query(
             "INSERT INTO work_items (repository_id, kind, remote_id, number, title, body, state,
-                 author, labels, assignees, url, updated_at, base_ref, base_sha, head_sha, requested_reviewers)
-             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                 author, labels, assignees, url, updated_at, base_ref, base_sha, head_sha, requested_reviewers, filter_metadata)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
              ON CONFLICT(repository_id, kind, remote_id) DO UPDATE SET number = excluded.number,
                  title = excluded.title, body = excluded.body, state = excluded.state, author = excluded.author,
                  labels = excluded.labels, assignees = excluded.assignees, url = excluded.url,
                  updated_at = excluded.updated_at, base_ref = excluded.base_ref, base_sha = excluded.base_sha,
-                 head_sha = excluded.head_sha, requested_reviewers = excluded.requested_reviewers
+                 head_sha = excluded.head_sha, requested_reviewers = excluded.requested_reviewers,
+                 filter_metadata = excluded.filter_metadata
              WHERE excluded.updated_at >= work_items.updated_at",
         )
         .bind(repo_id).bind(item.kind).bind(&item.remote_id).bind(item.number).bind(&item.title)
@@ -124,6 +125,7 @@ async fn upsert_items(
         .bind(timestamp(item.updated_at))
         .bind(&item.base_ref).bind(&item.base_sha).bind(&item.head_sha)
         .bind(Json(&item.requested_reviewers))
+        .bind(Json(&item.filter_metadata))
         .execute(&mut *connection).await?;
     }
     Ok(())
@@ -156,13 +158,14 @@ pub struct SyncProgress {
     issue_page: Option<u32>,
     pull_page: Option<u32>,
     retry_at: Option<String>,
+    filter_backfill: bool,
 }
 
 async fn sync_progress(db: &SqlitePool, repo_id: i64) -> Result<SyncProgress> {
     Ok(sqlx::query_as(
         "INSERT INTO repository_sync_progress (repository_id, started_at, issue_page, pull_page)
          VALUES (?, ?, 1, 1) ON CONFLICT(repository_id) DO UPDATE SET repository_id = excluded.repository_id
-         RETURNING started_at, issue_page, pull_page, retry_at",
+         RETURNING started_at, issue_page, pull_page, retry_at, filter_backfill",
     ).bind(repo_id).bind(Utc::now().to_rfc3339()).fetch_one(db).await?)
 }
 
@@ -196,7 +199,7 @@ async fn save_sync_page(
         changed == 1,
         "Sync progress changed in another GitDeck window"
     );
-    if let Some(etag) = data.etag.as_deref().filter(|_| page == 1 && !initial) {
+    if let Some(etag) = data.etag.as_deref().filter(|_| page == 1 && !initial && !progress.filter_backfill) {
         sqlx::query(
             "INSERT INTO repository_etags (repository_id, stream, etag) VALUES (?, ?, ?)
              ON CONFLICT(repository_id, stream) DO UPDATE SET etag = excluded.etag",
@@ -241,6 +244,10 @@ pub async fn sync_repository(
 ) -> Result<()> {
     let initial = repo.last_synced_at.is_none();
     let mut progress = sync_progress(db, repo.id).await?;
+    let mut request_repo = repo.clone();
+    if progress.filter_backfill {
+        request_repo.last_synced_at = None;
+    }
     if let Some(deadline) = progress
         .retry_at
         .as_deref()
@@ -261,7 +268,7 @@ pub async fn sync_repository(
                 return Err(crate::github::QuotaReserved { until }.into());
             }
             // Only the first page of an incremental sync is conditional.
-            let etag: Option<String> = if page == 1 && !initial {
+            let etag: Option<String> = if page == 1 && !initial && !progress.filter_backfill {
                 sqlx::query_scalar(
                     "SELECT etag FROM repository_etags WHERE repository_id = ? AND stream = ?",
                 )
@@ -272,7 +279,7 @@ pub async fn sync_repository(
             } else {
                 None
             };
-            let data = match provider.page(repo, stream, page, token, etag.as_deref()).await {
+            let data = match provider.page(&request_repo, stream, page, token, etag.as_deref()).await {
                 Ok(data) => data,
                 Err(error) => {
                     if let Some(limit) = error.downcast_ref::<crate::github::RateLimited>() {
@@ -491,6 +498,7 @@ mod tests {
         replies: std::sync::Mutex<std::collections::VecDeque<Reply>>,
         /// The ETag sent with each request.
         etags: std::sync::Mutex<Vec<Option<String>>>,
+        incremental: std::sync::Mutex<Vec<bool>>,
         /// Reports a low quota once this many pages were requested.
         reserve_after: Option<usize>,
         /// What `pull_statuses` answers; None fails the query.
@@ -502,6 +510,7 @@ mod tests {
         PageFixture {
             replies: std::sync::Mutex::new(replies.into()),
             etags: Default::default(),
+            incremental: Default::default(),
             reserve_after: None,
             statuses: None,
             status_calls: Default::default(),
@@ -516,13 +525,14 @@ mod tests {
     impl SourceProvider for PageFixture {
         async fn page(
             &self,
-            _repo: &Repository,
+            repo: &Repository,
             stream: WorkStream,
             page: u32,
             _token: Option<&str>,
             etag: Option<&str>,
         ) -> Result<RemotePage> {
             self.etags.lock().unwrap().push(etag.map(str::to_owned));
+            self.incremental.lock().unwrap().push(repo.last_synced_at.is_some());
             let (expected_page, expected_pull, reply) = self
                 .replies
                 .lock()
@@ -565,6 +575,7 @@ mod tests {
             base_ref: None,
             base_sha: None,
             head_sha: None,
+            filter_metadata: None,
         }
     }
 
@@ -745,6 +756,7 @@ mod tests {
                 base_ref: None,
                 base_sha: None,
                 head_sha: None,
+                filter_metadata: None,
             })
             .collect();
         upsert_items(&mut *db.acquire().await?, repo.id, &items).await?;
@@ -920,6 +932,51 @@ mod tests {
             .await
             .is_err());
         assert_eq!(etag_of(&db, repo.id, "issues").await?, tag("i2"));
+        db.close().await;
+        std::fs::remove_file(path)?;
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn filter_metadata_backfill_resumes_without_marking_new_items_seen() -> Result<()> {
+        let path = std::env::temp_dir().join(format!("gitdeck-filter-backfill-{}.sqlite3", uuid::Uuid::new_v4()));
+        let db = open(&path).await?;
+        let repo = test_repo(&db).await?;
+        let mut old = test_item("issue", 1);
+        let original = vec![
+            (1, false, remote(vec![test_item("issue", 1)], false, None)),
+            (1, true, remote(vec![], false, None)),
+        ];
+        sync_repository(&db, &repo, &fixture(original), None, false).await?;
+        let repo = repository(&db, repo.id).await?;
+        let before = dashboard(&db).await?;
+        sqlx::query("INSERT INTO repository_sync_progress (repository_id, started_at, issue_page, pull_page, filter_backfill)
+                     VALUES (?, ?, 1, 1, 1)")
+            .bind(repo.id).bind(timestamp(Utc::now())).execute(&db).await?;
+        old.filter_metadata = Some(crate::model::WorkItemFilterMetadata {
+            created_at: Some("2026-01-01T00:00:00.000Z".into()),
+            closed_at: None, merged_at: None, milestone: Some("Release 1".into()), issue_type: None,
+            head_ref: None, locked: Some(false), state_reason: None,
+        });
+        old.updated_at = DateTime::parse_from_rfc3339(&before.items[0].updated_at)?.with_timezone(&Utc);
+        let mut first_page = fixture(vec![(1, false, remote(vec![old], true, Some("bootstrap")))]);
+        first_page.reserve_after = Some(1);
+        assert!(sync_repository(&db, &repo, &first_page, None, true).await.is_err());
+        assert_eq!(*first_page.incremental.lock().unwrap(), [false]);
+        assert_eq!(etag_of(&db, repo.id, "issues").await?, None);
+        let after = fixture(vec![
+            (2, false, remote(vec![test_item("issue", 2)], false, None)),
+            (1, true, remote(vec![], false, None)),
+        ]);
+        sync_repository(&db, &repo, &after, None, false).await?;
+        assert_eq!(*after.incremental.lock().unwrap(), [false, false]);
+        let after = dashboard(&db).await?;
+        assert_eq!(after.triage.len(), 1);
+        assert_eq!(after.triage[0].item_id, before.triage[0].item_id);
+        assert_eq!(after.triage[0].seen_at, before.triage[0].seen_at);
+        let saved = after.items.iter().find(|item| item.number == 1).unwrap();
+        assert_eq!(saved.updated_at, before.items[0].updated_at);
+        assert_eq!(saved.filter_metadata.as_ref().and_then(|meta| meta.milestone.as_deref()), Some("Release 1"));
         db.close().await;
         std::fs::remove_file(path)?;
         Ok(())
