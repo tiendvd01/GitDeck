@@ -86,12 +86,13 @@ describe('inView', () => {
 })
 
 describe('matchesFilters', () => {
-  const match = (entry: ItemInfo, query = '', filters: Partial<WorkFilters> = {}, repositoryId: number | null = null, withStatus = true) =>
-    matchesFilters(entry, query, { ...defaultFilters, ...filters }, repositoryId, withStatus)
+  const match = (entry: ItemInfo, query = '', filters: Partial<WorkFilters> = {}, repositoryIds: number[] = [], withStatus = true) =>
+    matchesFilters(entry, query, { ...defaultFilters, ...filters }, new Set(repositoryIds), withStatus)
 
-  it('keeps the chosen repository only', () => {
-    expect(match(info(), '', {}, 1)).toBe(true)
-    expect(match(info(), '', {}, 2)).toBe(false)
+  it('keeps work from any of the chosen repositories', () => {
+    expect(match(info(), '', {}, [1, 2])).toBe(true)
+    expect(match(info({ repositoryId: 2 }), '', {}, [1, 2])).toBe(true)
+    expect(match(info({ repositoryId: 3 }), '', {}, [1, 2])).toBe(false)
   })
   it('filters by status, counting drafts as open, unless status does not apply', () => {
     expect(match(info())).toBe(true)
@@ -100,7 +101,7 @@ describe('matchesFilters', () => {
     expect(match(info({ state: 'closed' }), '', { status: 'closed' })).toBe(true)
     expect(match(info(), '', { status: 'closed' })).toBe(false)
     expect(match(info({ state: 'closed' }), '', { status: 'all' })).toBe(true)
-    expect(match(info({ state: 'closed' }), '', {}, null, false)).toBe(true)
+    expect(match(info({ state: 'closed' }), '', {}, [], false)).toBe(true)
   })
   it('filters by label and assignee', () => {
     const entry = info({ labels: ['bug'], assignees: ['dee'] })

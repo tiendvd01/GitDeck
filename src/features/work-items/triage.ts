@@ -124,10 +124,10 @@ function matchesStatus(item: WorkItem, status: StatusScope) {
 const includesName = (names: string[], name: string) => names.some(value => value.toLowerCase() === name.toLowerCase())
 
 /** The sidebar repository, the toolbar's text filter and the filter menu. */
-export function matchesFilters(info: ItemInfo, query: string, filters: WorkFilters, repositoryId: number | null, withStatus: boolean) {
+export function matchesFilters(info: ItemInfo, query: string, filters: WorkFilters, repositoryIds: ReadonlySet<number>, withStatus: boolean) {
   const { item } = info
   const metadata = item.filterMetadata
-  if (repositoryId !== null && item.repositoryId !== repositoryId) return false
+  if (repositoryIds.size && !repositoryIds.has(item.repositoryId)) return false
   if (withStatus && !matchesStatus(item, filters.status)) return false
   if (filters.kind && item.kind !== filters.kind) return false
   if (filters.issueType && (item.kind !== 'issue' || metadata?.issueType?.toLowerCase() !== filters.issueType.toLowerCase())) return false

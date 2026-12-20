@@ -38,7 +38,7 @@ export function activeFilterCount(filters: WorkFilters) {
 }
 
 export function FilterBar({ searchRef, query, onSearch, busy, filters, onChange, labels, assignees, statusApplies,
-  repoSlug, onSaveView, onSearchGitHub, onApplyQuery }: {
+  repoSlugs, onSaveView, onSearchGitHub, onApplyQuery }: {
   searchRef: RefObject<HTMLInputElement>
   query: string
   onSearch: (query: string) => void
@@ -48,7 +48,7 @@ export function FilterBar({ searchRef, query, onSearch, busy, filters, onChange,
   labels: string[]
   assignees: string[]
   statusApplies: boolean
-  repoSlug?: string
+  repoSlugs: readonly string[]
   /** Saves what the list shows as a named view; without it there is nothing to save. */
   onSaveView?: () => void
   onSearchGitHub: (query: string) => void
@@ -90,7 +90,7 @@ export function FilterBar({ searchRef, query, onSearch, busy, filters, onChange,
       </div>
     </div>
     {expanded && <AdvancedFilters id={advancedId} filters={filters} onSearchGitHub={onSearchGitHub} onApplyQuery={onApplyQuery}
-      serializedQuery={filterQuery(query, filters, statusApplies, repoSlug)} />}
+      serializedQuery={filterQuery(query, filters, statusApplies, repoSlugs)} />}
   </div>
 }
 
@@ -100,6 +100,6 @@ export function SavedViewDialog({ rename, ...form }: FormDialogState & { rename?
     <FormField label="Name">
       <Input data-initial-focus="" name="name" defaultValue={rename} maxLength={60} autoComplete="off" />
     </FormField>
-    {!rename && <p className="text-xs leading-relaxed text-muted-foreground">The view keeps the current Inbox view, text filter, filter options and repository, and appears under Saved in the sidebar.</p>}
+    {!rename && <p className="text-xs leading-relaxed text-muted-foreground">The view keeps the current Inbox view, text filter, filter options and repository selection, and appears under Saved in the sidebar.</p>}
   </FormDialog>
 }

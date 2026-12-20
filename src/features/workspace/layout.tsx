@@ -1,6 +1,6 @@
 import type { ReactNode } from 'react'
 import * as ContextMenu from '@radix-ui/react-context-menu'
-import { Bookmark, ChartGantt, FolderGit2, FolderPlus, KanbanSquare, PanelLeftClose, PanelLeftOpen, Pencil, RefreshCw, Trash, type LucideIcon } from 'lucide-react'
+import { Bookmark, ChartGantt, Check, FolderGit2, FolderPlus, KanbanSquare, PanelLeftClose, PanelLeftOpen, Pencil, RefreshCw, Trash, X, type LucideIcon } from 'lucide-react'
 import type { GitStatus, Repository } from '@/api'
 import { Badge } from '@/components/ui/badge'
 import { IconButton } from '@/components/ui/button'
@@ -17,7 +17,7 @@ import { GitHubAccountMenu, type GitHubAccountList } from './github-account-menu
 export type Mode = 'list' | 'board'
 export type ViewCount = { total: number; unread: number }
 
-function SidebarItem({ icon: Icon, label, selected, onClick, title, collapsed, children }: {
+function SidebarItem({ icon: Icon, label, selected, onClick, title, collapsed, children, toggle }: {
   icon: LucideIcon
   label: string
   selected: boolean
@@ -25,8 +25,10 @@ function SidebarItem({ icon: Icon, label, selected, onClick, title, collapsed, c
   title?: string
   collapsed: boolean
   children?: ReactNode
+  toggle?: boolean
 }) {
-  return <button type="button" aria-current={selected ? 'page' : undefined} title={collapsed ? title ?? label : title} onClick={onClick}
+  return <button type="button" aria-current={!toggle && selected ? 'page' : undefined} aria-pressed={toggle ? selected : undefined}
+    title={collapsed ? title ?? label : title} onClick={onClick}
     className={cn('group flex h-7 w-full shrink-0 items-center gap-2 rounded-md px-2 text-left text-[13px] text-foreground outline-none transition-colors hover:bg-accent focus-visible:ring-2 focus-visible:ring-ring',
       collapsed && 'w-7 justify-center px-0', selected && 'bg-selection font-medium hover:bg-selection')}>
     <Icon size={16} strokeWidth={1.8} aria-hidden="true" className={selected ? 'text-primary' : 'text-subtle-foreground'} />
@@ -49,7 +51,8 @@ function GitHint({ status }: { status?: GitStatus }) {
   return <span className={cn('size-1.5 shrink-0 rounded-full', status.conflicted > 0 ? 'bg-destructive' : 'bg-warning')} title={label} role="img" aria-label={label} />
 }
 
-export function WorkspaceSidebar({ view, onView, savedViews, onSavedView, board, onBoard, counts, repositories, repoCounts, gitStatuses, selectedRepository, onSelectRepository,
+export function WorkspaceSidebar({ view, onView, savedViews, onSavedView, board, onBoard, counts, repositories, repoCounts, gitStatuses,
+  selectedRepositories, onToggleRepository, onClearRepositories,
   onAddFolder, onRemoveRepository, login, syncing, updated, onSettings, onAccountSettings, onSwitchAccount, onAccountsChanged, accountList, accountBusy, collapsed, width, onResize }: {
   view: InboxView
   onView: (view: InboxView) => void
@@ -63,8 +66,9 @@ export function WorkspaceSidebar({ view, onView, savedViews, onSavedView, board,
   repositories: Repository[]
   repoCounts: Map<number, number>
   gitStatuses: Record<number, GitStatus>
-  selectedRepository: number | null
-  onSelectRepository: (id: number | null) => void
+  selectedRepositories: ReadonlySet<number>
+  onToggleRepository: (id: number) => void
+  onClearRepositories: () => void
   onAddFolder: () => void
   onRemoveRepository: (repo: Repository) => void
   login: string | null
@@ -82,6 +86,8 @@ export function WorkspaceSidebar({ view, onView, savedViews, onSavedView, board,
 }) {
   const sync = syncing ? 'Syncing…' : updated ? `synced ${relativeTime(updated).toLowerCase()}` : 'not synced yet'
   const savedShown = savedViews.some(entry => entry.selected)
+  const clearRepositories = selectedRepositories.size > 0 && <IconButton size="icon-sm" label="Clear repository filter"
+    title="Show all repositories" onClick={onClearRepositories}><X size={13} /></IconButton>
   return <nav id="workspace-sidebar" aria-label="Sidebar" className="relative flex w-(--workspace-sidebar-width) shrink-0 flex-col border-r bg-sidebar px-2.5 pb-2.5">
     {/* On macOS the traffic lights take the left of this row, so the name starts after them. */}
     <div data-tauri-drag-region className="flex h-[52px] shrink-0 items-center overflow-hidden">
@@ -130,18 +136,23 @@ export function WorkspaceSidebar({ view, onView, savedViews, onSavedView, board,
 
       {!collapsed && <div className="section-label flex items-center px-2 pt-4 pb-1">
         Repositories
-        <IconButton size="icon-sm" className="-mr-1 ml-auto" label="Add folder" onClick={onAddFolder}><FolderPlus size={13} /></IconButton>
+        <div className="-mr-1 ml-auto flex items-center">
+          {clearRepositories}
+          <IconButton size="icon-sm" label="Add folder" onClick={onAddFolder}><FolderPlus size={13} /></IconButton>
+        </div>
       </div>}
       <div className={cn('flex flex-col gap-px', collapsed && 'mt-2 border-t pt-2')}>
+        {collapsed && clearRepositories}
         {repositories.map(repo => <ContextMenu.Root key={repo.id}>
           <ContextMenu.Trigger asChild>
             <div>
-              <SidebarItem icon={FolderGit2} label={repo.slug.split('/').at(-1) ?? repo.slug} collapsed={collapsed}
+              <SidebarItem icon={FolderGit2} label={repo.slug.split('/').at(-1) ?? repo.slug} collapsed={collapsed} toggle
                 title={repo.syncError ? `${repo.slug}: ${repo.syncError}` : repo.slug}
-                selected={selectedRepository === repo.id} onClick={() => onSelectRepository(selectedRepository === repo.id ? null : repo.id)}>
+                selected={selectedRepositories.has(repo.id)} onClick={() => onToggleRepository(repo.id)}>
                 <GitHint status={gitStatuses[repo.id]} />
                 {repo.syncError && <span className="size-1.5 shrink-0 rounded-full bg-destructive" role="img" aria-label="Sync error" />}
-                <span className="text-xs text-muted-foreground tabular-nums group-aria-[current=page]:text-foreground">{repoCounts.get(repo.id) || ''}</span>
+                {selectedRepositories.has(repo.id) && <Check size={13} aria-hidden="true" className="shrink-0 text-primary" />}
+                <span className="text-xs text-muted-foreground tabular-nums group-aria-pressed:text-foreground">{repoCounts.get(repo.id) || ''}</span>
               </SidebarItem>
             </div>
           </ContextMenu.Trigger>

@@ -38,6 +38,7 @@ type Layout = { mode: Mode; view: InboxView; sidebar: boolean; collapsed: string
 const empty: Dashboard = { repositories: [], items: [], runs: [], pendingRuns: [], triage: [], notifications: [] }
 const layoutKey = 'gitdeck.layout'
 const defaultLayout: Layout = { mode: 'list', view: 'all', sidebar: true, collapsed: [] }
+const allRepositories: ReadonlySet<number> = new Set()
 /** Wide windows keep more of the workspace visible beside the detail overlay. */
 const wideQuery = '(min-width: 1000px)'
 const goKeys: Record<string, InboxView> = { a: 'all', m: 'assigned', c: 'created', r: 'reviews', p: 'pulls', i: 'issues', s: 'snoozed', e: 'archived' }
@@ -83,7 +84,7 @@ export function App() {
   const [accountList, setAccountList] = useState<GitHubAccountList>({ accounts: null, error: null })
   const accountCheck = useRef(0)
   const [cliRepositories, setCliRepositories] = useState<string[]>([])
-  const [repositoryId, setRepositoryId] = useState<number | null>(null)
+  const [pickedRepositoryIds, setRepositoryIds] = useState(allRepositories)
   const [selected, setSelected] = useState<number | null>(null)
   /** Whether the detail panel shows the selection; it is not saved, as the selection is not. */
   const [panelOpen, setPanelOpen] = useState(false)
@@ -138,6 +139,11 @@ export function App() {
 
   const login = cli?.login ?? null
   const repositories = useMemo(() => new Map(data.repositories.map(repo => [repo.id, repo])), [data.repositories])
+  const repositoryIds = useMemo(() => {
+    const connected = [...pickedRepositoryIds].filter(id => repositories.has(id))
+    return connected.length === pickedRepositoryIds.size ? pickedRepositoryIds : new Set(connected)
+  }, [pickedRepositoryIds, repositories])
+  const appliedRepositoryIds = useDeferredValue(repositoryIds)
   const infos = useMemo(() => {
     const triage = new Map(data.triage.map(entry => [entry.itemId, entry]))
     const notified = new Map(data.notifications.map(thread => [thread.url, thread]))
@@ -153,6 +159,7 @@ export function App() {
   const counts = useMemo(() => {
     const result = Object.fromEntries(Object.keys(inboxViews).map(key => [key, { total: 0, unread: 0 }])) as Record<InboxView, ViewCount>
     for (const info of infos) {
+      if (mode === 'list' && appliedRepositoryIds.size && !appliedRepositoryIds.has(info.item.repositoryId)) continue
       for (const key of Object.keys(inboxViews) as InboxView[]) {
         if (!inView(info, key) || (usesStatus(key) && !isOpen(info.item))) continue
         result[key].total += 1
@@ -160,7 +167,7 @@ export function App() {
       }
     }
     return result
-  }, [infos])
+  }, [infos, mode, appliedRepositoryIds])
   const repoCounts = useMemo(() => {
     const result = new Map<number, number>()
     for (const info of infos) if (inView(info, 'all') && isOpen(info.item)) result.set(info.item.repositoryId, (result.get(info.item.repositoryId) ?? 0) + 1)
@@ -169,21 +176,20 @@ export function App() {
 
   const appliedQuery = useDeferredValue(query)
   const appliedFilters = useDeferredValue(filters)
-  const appliedRepository = useDeferredValue(repositoryId)
-  const filteringItems = query !== appliedQuery || filters !== appliedFilters || repositoryId !== appliedRepository
-  const listed = useMemo(() => infos.filter(info => inView(info, view) && matchesFilters(info, appliedQuery, appliedFilters, appliedRepository, usesStatus(view))),
-    [infos, view, appliedQuery, appliedFilters, appliedRepository])
+  const filteringItems = query !== appliedQuery || filters !== appliedFilters || repositoryIds !== appliedRepositoryIds
+  const listed = useMemo(() => infos.filter(info => inView(info, view) && matchesFilters(info, appliedQuery, appliedFilters, appliedRepositoryIds, usesStatus(view))),
+    [infos, view, appliedQuery, appliedFilters, appliedRepositoryIds])
   const groups = useMemo(() => groupItems(listed, view, appliedFilters.sort), [listed, view, appliedFilters.sort])
   const savedCounts = useMemo(() => savedViews.map(saved => {
     const target = savedViewState(saved, data.repositories)
     return {
       view: saved,
-      count: infos.filter(info => inView(info, target.view) && matchesFilters(info, target.query, target.filters, target.repositoryId, usesStatus(target.view))).length,
+      count: infos.filter(info => inView(info, target.view) && matchesFilters(info, target.query, target.filters, target.repositoryIds, usesStatus(target.view))).length,
     }
   }), [savedViews, data.repositories, infos])
   const savedRows = savedCounts.map(row => ({
     ...row,
-    selected: mode === 'list' && isSavedViewShown(row.view, { view, query, filters, repositoryId }, data.repositories),
+    selected: mode === 'list' && isSavedViewShown(row.view, { view, query, filters, repositoryIds }, data.repositories),
   }))
   const shownSaved = savedRows.find(row => row.selected)?.view
   const collapsed = useMemo(() => new Set(layout.collapsed), [layout.collapsed])
@@ -428,7 +434,7 @@ export function App() {
         const result = await api.removeRepository(repo.id)
         removalVersion.current++
         setData(result)
-        setRepositoryId(id => id === repo.id ? null : id)
+        setRepositoryIds(ids => ids.has(repo.id) ? new Set([...ids].filter(id => id !== repo.id)) : ids)
         if (current?.item.repositoryId === repo.id) {
           setSelected(null)
           setExpanded(false)
@@ -443,7 +449,7 @@ export function App() {
         if (problem) throw new Error(problem)
         updateSavedViews(current => rename
           ? current.map(entry => entry.name === rename ? { ...entry, name: name.trim() } : entry)
-          : [...current, toSavedView(name, { view, query, filters, repositoryId }, data.repositories)])
+          : [...current, toSavedView(name, { view, query, filters, repositoryIds }, data.repositories)])
         setModal(null)
       }
     } catch (error) { setFormError(errorText(error)) }
@@ -505,12 +511,12 @@ export function App() {
     go({ mode: 'board' })
     if (project.selection && project.selection.layout !== next) project.choose({ ...project.selection, layout: next })
   }
-  const canSaveView = mode === 'list' && (!!query.trim() || activeFilterCount(filters) > 0 || repositoryId !== null)
+  const canSaveView = mode === 'list' && (!!query.trim() || activeFilterCount(filters) > 0 || repositoryIds.size > 0)
   const showSavedView = (saved: SavedView) => {
     const next = savedViewState(saved, data.repositories)
     setQuery(next.query)
     setFilters(next.filters)
-    setRepositoryId(next.repositoryId)
+    setRepositoryIds(next.repositoryIds)
     go({ view: next.view, mode: 'list' })
   }
   const deleteSavedView = (saved: SavedView) => {
@@ -662,21 +668,33 @@ export function App() {
   }
   const connect = (repo?: Repository) => openModal({ type: 'connect', repo })
   const removeRepository = (repo: Repository) => openModal({ type: 'remove-repository', repo })
-  const repoSlug = repositoryId === null ? undefined : repositories.get(repositoryId)?.slug
-  const repoName = repoSlug?.split('/').at(-1)
+  const repoSlugs = data.repositories.filter(repo => repositoryIds.has(repo.id)).map(repo => repo.slug)
+  const repoScope = repoSlugs.length > 1 ? `${repoSlugs.length} repositories` : repoSlugs[0]?.split('/').at(-1)
   const labels = useMemo(() => [...new Set(data.items.flatMap(item => item.labels))].sort(), [data.items])
   const assignees = useMemo(() => [...new Set(data.items.flatMap(item => item.assignees))].sort(), [data.items])
-  const filtering = !!appliedQuery.trim() || activeFilterCount(appliedFilters) > 0
-  const resetFilters = () => { setQuery(''); setFilters(defaultFilters) }
+  const filtering = !!appliedQuery.trim() || activeFilterCount(appliedFilters) > 0 || appliedRepositoryIds.size > 0
+  const resetFilters = () => { setQuery(''); setFilters(defaultFilters); setRepositoryIds(allRepositories) }
+  const toggleRepository = (id: number) => {
+    setRepositoryIds(current => {
+      const next = new Set(mode === 'list' ? [...current].filter(value => repositories.has(value)) : [])
+      if (!next.delete(id)) next.add(id)
+      return next
+    })
+    if (mode !== 'list') setLayout({ mode: 'list' })
+  }
   const applyFilterQuery = (source: string) => {
     const parsed = parseFilterQuery(source, login)
     if ('error' in parsed) return parsed.error
     if (source.trim() && !usesStatus(view) && parsed.filters.status !== 'all') return 'This view includes every item state.'
-    const repository = parsed.repo && data.repositories.find(repo => repo.slug.toLowerCase() === parsed.repo?.toLowerCase())
-    if (parsed.repo && !repository) return 'This repository is not connected. Use Search on GitHub to search it.'
+    const ids = new Set<number>()
+    for (const slug of parsed.repos) {
+      const repository = data.repositories.find(repo => repo.slug.toLowerCase() === slug)
+      if (!repository) return `${slug} is not connected. Use Search on GitHub to search it.`
+      ids.add(repository.id)
+    }
     setQuery(parsed.query)
     setFilters(parsed.filters)
-    setRepositoryId(repository ? repository.id : null)
+    setRepositoryIds(ids)
     return null
   }
 
@@ -740,7 +758,8 @@ export function App() {
           board={{ selected: mode === 'board', layout: project.selection?.layout ?? 'board', title: project.selection?.title ?? null }}
           onBoard={showBoard}
           repositories={data.repositories} repoCounts={repoCounts} gitStatuses={git.statuses}
-          selectedRepository={mode === 'list' ? repositoryId : null} onSelectRepository={id => { setRepositoryId(id); setLayout({ mode: 'list' }) }} onAddFolder={() => void addFolder()}
+          selectedRepositories={mode === 'list' ? repositoryIds : allRepositories}
+          onToggleRepository={toggleRepository} onClearRepositories={() => setRepositoryIds(allRepositories)} onAddFolder={() => void addFolder()}
           onRemoveRepository={removeRepository}
           login={login} syncing={isSyncing || isBackgroundSyncing} updated={updated} onSettings={() => openSettings()}
           onAccountSettings={() => openSettings('accounts')} accountList={accountList} accountBusy={checkingCli}
@@ -749,15 +768,15 @@ export function App() {
           collapsed={!layout.sidebar} width={sidebarWidth} onResize={setSidebarWidth} />
 
         <div className="flex min-w-0 flex-1 flex-col">
-          <WorkspaceToolbar title={repoName && mode === 'list' ? `${title} · ${repoName}` : title} subtitle={subtitle}
+          <WorkspaceToolbar title={repoScope && mode === 'list' ? `${title} · ${repoScope}` : title} subtitle={subtitle}
             actions={mode === 'board' ? <ProjectBoardControls key={login} state={project} /> : undefined}
             syncing={isSyncing} canSync={data.repositories.length > 0 || mode === 'board'} updated={updated} onSync={syncAll}
             sidebarExpanded={layout.sidebar} onToggleSidebar={() => setLayout({ sidebar: !layout.sidebar })} />
           {failed.length > 0 && <SyncBanner failed={failed} syncing={isSyncing} onRetry={() => void sync()} onOpenRepositories={() => openSettings('repositories')} />}
           {mode === 'list' && <FilterBar searchRef={search} query={query} onSearch={setQuery} busy={filteringItems}
             filters={filters} onChange={setFilters} labels={labels} assignees={assignees} statusApplies={usesStatus(view)}
-            repoSlug={repoSlug} onApplyQuery={applyFilterQuery}
-            onSearchGitHub={custom => openLink(githubSearchUrl(custom, query, filters, view, repoSlug))}
+            repoSlugs={repoSlugs} onApplyQuery={applyFilterQuery}
+            onSearchGitHub={custom => openLink(githubSearchUrl(custom, query, filters, view, repoSlugs))}
             onSaveView={canSaveView ? () => openModal({ type: 'save-view' }) : undefined} />}
 
           <div className="relative isolate flex min-h-0 flex-1 overflow-hidden">

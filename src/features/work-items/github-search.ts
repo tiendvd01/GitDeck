@@ -2,7 +2,7 @@ import { defaultFilters, usesStatus, type InboxView, type WorkFilters } from './
 
 const quote = (value: string) => /[\s"\\:]|^(AND|OR|NOT)$/.test(value) ? `"${value.replace(/["\\]/g, '\\$&')}"` : value
 
-export function filterQuery(query: string, filters: WorkFilters, statusApplies: boolean, repo?: string, view?: InboxView) {
+export function filterQuery(query: string, filters: WorkFilters, statusApplies: boolean, repos: readonly string[] = [], view?: InboxView) {
   const qualifier = (name: string, value?: string) => value ? `${name}:${quote(value)}` : ''
   const kind = filters.kind || (view === 'pulls' ? 'pull_request' : view === 'issues' ? 'issue' : '')
   const status = statusApplies ? filters.status : 'all'
@@ -11,7 +11,7 @@ export function filterQuery(query: string, filters: WorkFilters, statusApplies: 
     : filters.from ? `>=${filters.from}` : filters.to ? `<=${filters.to}` : ''
   const terms = [
     quote(query.trim()),
-    qualifier('repo', repo),
+    ...repos.map(repo => qualifier('repo', repo)),
     kind && `is:${kind === 'issue' ? 'issue' : 'pr'}`,
     status !== 'all' && `is:${status}`,
     status === 'unmerged' && 'is:closed',
@@ -42,9 +42,9 @@ export function filterQuery(query: string, filters: WorkFilters, statusApplies: 
 }
 
 /** GitHub executes custom queries as entered. An empty custom query uses the current list filters. */
-export function githubSearchUrl(custom: string, query: string, filters: WorkFilters, view: InboxView, repo?: string) {
+export function githubSearchUrl(custom: string, query: string, filters: WorkFilters, view: InboxView, repos: readonly string[] = []) {
   const url = new URL('https://github.com/search')
-  url.searchParams.set('q', custom.trim() || filterQuery(query, filters, usesStatus(view), repo, view))
+  url.searchParams.set('q', custom.trim() || filterQuery(query, filters, usesStatus(view), repos, view))
   url.searchParams.set('type', 'issues')
   return url.href
 }
@@ -77,12 +77,12 @@ function dateRange(value: string) {
 }
 
 /** Read the qualifiers GitDeck can evaluate from the synced list. */
-export function parseFilterQuery(source: string, login?: string | null): { query: string; filters: WorkFilters; repo?: string } | { error: string } {
+export function parseFilterQuery(source: string, login?: string | null): { query: string; filters: WorkFilters; repos: string[] } | { error: string } {
   const filters: WorkFilters = { ...defaultFilters, status: source.trim() ? 'all' : defaultFilters.status }
   const text: string[] = []
   const labels: string[] = []
   const states = new Set<WorkFilters['status']>()
-  let repo: string | undefined
+  const repos = new Set<string>()
   let end = 0
   for (const match of source.matchAll(/(?:[^"\s]+|"(?:\\.|[^"\\])*")+/g)) {
     if (source.slice(end, match.index).trim()) return { error: 'Close the quoted value before applying the query.' }
@@ -107,8 +107,7 @@ export function parseFilterQuery(source: string, login?: string | null): { query
     } else if (key === 'is' && (normalized === 'locked' || normalized === 'unlocked')) {
       filters.locked = normalized
     } else if (key === 'repo') {
-      if (repo && repo.toLowerCase() !== normalized) return { error: 'Use Search on GitHub for multiple repositories in one query.' }
-      repo = value
+      repos.add(normalized)
     } else if (key === 'label' && (!value.includes(',') || token[separator + 1] === '"')) {
       labels.push(value)
     } else if (owns(names, key) && (!filters[names[key]] || filters[names[key]] === value)) {
@@ -144,5 +143,5 @@ export function parseFilterQuery(source: string, login?: string | null): { query
   if (states.size > 1) return { error: 'Select one item state, or run the query on GitHub.' }
   if (filters.from && filters.to && filters.from > filters.to) return { error: 'Choose an end date on or after the start date.' }
   const [label = '', ...additionalLabels] = [...new Set(labels)]
-  return { query: text.join(' '), filters: { ...filters, status: [...states][0] ?? filters.status, label, additionalLabels: additionalLabels.sort() }, repo }
+  return { query: text.join(' '), filters: { ...filters, status: [...states][0] ?? filters.status, label, additionalLabels: additionalLabels.sort() }, repos: [...repos] }
 }

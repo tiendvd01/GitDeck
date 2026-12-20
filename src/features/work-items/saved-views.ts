@@ -3,13 +3,12 @@ import type { Repository } from '@/api'
 import { defaultFilters, inboxViews, type InboxView, type WorkFilters } from './triage'
 
 /*
- * Saved views: the filters of the list under a name, kept on this device. The repository is stored
- * by slug, as its local id changes when the repository is removed and connected again.
+ * Saved views: the filters of the list under a name, kept on this device. Repositories are stored
+ * by slug, as their local ids change when they are removed and connected again.
  */
 
-export type SavedView = { name: string; view: InboxView; query: string; filters: WorkFilters; repository: string | null }
-/** What the list is showing: the sidebar view, the text filter, the filter menu and the sidebar repository. */
-export type ViewState = { view: InboxView; query: string; filters: WorkFilters; repositoryId: number | null }
+export type SavedView = { name: string; view: InboxView; query: string; filters: WorkFilters; repositories: string[] }
+export type ViewState = { view: InboxView; query: string; filters: WorkFilters; repositoryIds: ReadonlySet<number> }
 
 const storageKey = 'gitdeck.saved-views'
 
@@ -45,12 +44,13 @@ export function loadSavedViews(): SavedView[] {
   for (const entry of stored) {
     const name = typeof entry?.name === 'string' ? entry.name.trim() : ''
     if (savedViewNameProblem(name, views)) continue
+    const slugs: unknown[] = Array.isArray(entry.repositories) ? entry.repositories : [entry.repository]
     views.push({
       name,
       view: typeof entry.view === 'string' && Object.hasOwn(inboxViews, entry.view) ? entry.view : 'all',
       query: typeof entry.query === 'string' ? entry.query : '',
       filters: readFilters(entry.filters),
-      repository: typeof entry.repository === 'string' ? entry.repository : null,
+      repositories: [...new Set(slugs.filter((slug): slug is string => typeof slug === 'string' && !!slug))].sort(),
     })
   }
   return views
@@ -59,20 +59,23 @@ export function loadSavedViews(): SavedView[] {
 export function toSavedView(name: string, state: ViewState, repositories: Repository[]): SavedView {
   return {
     name: name.trim(), view: state.view, query: state.query.trim(), filters: state.filters,
-    repository: repositories.find(repo => repo.id === state.repositoryId)?.slug ?? null,
+    repositories: repositories.filter(repo => state.repositoryIds.has(repo.id)).map(repo => repo.slug).sort(),
   }
 }
 
-/** What selecting a saved view sets. A repository that is no longer connected is left out; the rest still applies. */
+/** What selecting a saved view sets. Only currently connected repositories can be selected. */
 export function savedViewState(saved: SavedView, repositories: Repository[]): ViewState {
-  return { view: saved.view, query: saved.query, filters: saved.filters, repositoryId: repositories.find(repo => repo.slug === saved.repository)?.id ?? null }
+  const slugs = new Set(saved.repositories)
+  const repositoryIds = new Set(repositories.filter(repo => slugs.has(repo.slug)).map(repo => repo.id))
+  return { view: saved.view, query: saved.query, filters: saved.filters, repositoryIds }
 }
 
 /** Whether the list shows exactly what the saved view sets. */
 export function isSavedViewShown(saved: SavedView, state: ViewState, repositories: Repository[]) {
   const target = savedViewState(saved, repositories)
   const keys = Object.keys({ ...target.filters, ...state.filters }) as (keyof WorkFilters)[]
-  return target.view === state.view && target.query.trim() === state.query.trim() && target.repositoryId === state.repositoryId
+  return target.view === state.view && target.query.trim() === state.query.trim()
+    && target.repositoryIds.size === state.repositoryIds.size && [...target.repositoryIds].every(id => state.repositoryIds.has(id))
     && keys.every(key => JSON.stringify(target.filters[key]) === JSON.stringify(state.filters[key]))
 }
 

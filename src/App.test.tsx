@@ -764,6 +764,61 @@ describe('Saved views', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Save view' }))
   }
 
+  it('toggles multiple repositories and restores them together from a saved view', async () => {
+    const dashboard = {
+      ...fakeDashboard,
+      repositories: [repo, { ...repo, id: 2, slug: 'acme/gadgets' }, { ...repo, id: 3, slug: 'acme/tools' }],
+      items: [
+        ...fakeItems,
+        { ...item(4, 'issue', 9, 'Fix gadgets', 'https://github.com/acme/gadgets/issues/9'), repositoryId: 2 },
+        { ...item(5, 'pull_request', 10, 'Update gadgets', 'https://github.com/acme/gadgets/pull/10'), repositoryId: 2 },
+        { ...item(6, 'issue', 11, 'Fix tools', 'https://github.com/acme/tools/issues/11'), repositoryId: 3 },
+      ],
+    }
+    api.dashboard.mockResolvedValue(dashboard)
+    api.sync.mockResolvedValue(dashboard)
+    await renderApp()
+    const nav = within(sidebar()!)
+    const widgets = nav.getByRole('button', { name: /^widgets/, pressed: false })
+    const gadgets = nav.getByRole('button', { name: /^gadgets/, pressed: false })
+
+    fireEvent.click(widgets)
+    expect(listed('Widgets flicker')).toBeVisible()
+    expect(listed('Fix gadgets')).not.toBeInTheDocument()
+    fireEvent.click(gadgets)
+    expect(widgets).toHaveAttribute('aria-pressed', 'true')
+    expect(gadgets).toHaveAttribute('aria-pressed', 'true')
+    expect(screen.getByRole('heading', { name: 'All · 2 repositories' })).toBeVisible()
+    expect(listed('Add the widget picker')).toBeVisible()
+    expect(listed('Fix gadgets')).toBeVisible()
+    expect(listed('Update gadgets')).toBeVisible()
+    expect(listed('Fix tools')).not.toBeInTheDocument()
+
+    fireEvent.click(screen.getByRole('button', { name: 'More filters' }))
+    const query = screen.getByRole<HTMLInputElement>('textbox', { name: 'Filter query' })
+    expect(query.value).toContain('repo:acme/widgets')
+    expect(query.value).toContain('repo:acme/gadgets')
+    await saveAs('My active repositories')
+    await waitFor(() => expect(savedRow('My active repositories')).toHaveAttribute('aria-current', 'page'))
+    expect(JSON.parse(localStorage.getItem('gitdeck.saved-views')!)[0].repositories).toEqual(['acme/gadgets', 'acme/widgets'])
+
+    fireEvent.click(gadgets)
+    expect(widgets).toHaveAttribute('aria-pressed', 'true')
+    expect(listed('Fix gadgets')).not.toBeInTheDocument()
+    fireEvent.click(nav.getByRole('button', { name: 'Clear repository filter' }))
+    expect(listed('Fix tools')).toBeVisible()
+    fireEvent.click(savedRow('My active repositories')!)
+    expect(listed('Update gadgets')).toBeVisible()
+    expect(listed('Fix tools')).not.toBeInTheDocument()
+
+    fireEvent.change(query, { target: { value: 'repo:ACME/tools repo:acme/gadgets is:open' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Apply' }))
+    expect(listed('Fix tools')).toBeVisible()
+    expect(listed('Update gadgets')).toBeVisible()
+    expect(listed('Widgets flicker')).not.toBeInTheDocument()
+    expect(nav.getByRole('button', { name: /^tools/, pressed: true })).toBeVisible()
+  })
+
   it('saves the filters as a view in the sidebar, and selecting it applies them', async () => {
     await renderApp()
     expect(within(sidebar()!).queryByText('Saved')).toBeNull()
@@ -776,7 +831,7 @@ describe('Saved views', () => {
     expect(savedRow('Picker work')).toHaveTextContent('2')
     expect(within(sidebar()!).getByRole('button', { name: /^All/ })).not.toHaveAttribute('aria-current')
     expect(JSON.parse(localStorage.getItem('gitdeck.saved-views')!)).toEqual([
-      { name: 'Picker work', view: 'all', query: 'picker', filters: expect.objectContaining({ status: 'open', label: '', assignee: '' }), repository: null },
+      { name: 'Picker work', view: 'all', query: 'picker', filters: expect.objectContaining({ status: 'open', label: '', assignee: '' }), repositories: [] },
     ])
 
     // Changing the filter leaves the saved view; selecting it puts the filter back.
