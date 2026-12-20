@@ -11,7 +11,7 @@ import { useGitStatus } from '@/features/repositories/use-git-status'
 import { T3LinkDialog } from '@/features/sessions/session-dialogs'
 import { Settings, pages as settingsPages, type SettingsPage } from '@/features/settings/settings'
 import { activeFilterCount, FilterBar, SavedViewDialog } from '@/features/work-items/filters'
-import { githubSearchUrl, parseFilterQuery } from '@/features/work-items/github-search'
+import { filterQuery, githubSearchUrl, parseFilterQuery } from '@/features/work-items/github-search'
 import { Inspector, type PreviewSubject, type TriageAction } from '@/features/work-items/inspector'
 import { WorkList } from '@/features/work-items/list'
 import { ProjectBoardControls, ProjectBoardView, useProjectBoard } from '@/features/work-items/project-board'
@@ -686,18 +686,18 @@ export function App() {
   }
   const applyFilterQuery = (source: string) => {
     const parsed = parseFilterQuery(source, login)
-    if ('error' in parsed) return parsed.error
-    if (source.trim() && !usesStatus(view) && parsed.filters.status !== 'all') return 'This view includes every item state.'
+    if ('error' in parsed) return parsed
+    if (source.trim() && !usesStatus(view) && parsed.filters.status !== 'all') return { error: 'This view includes every item state.' }
     const repositorySlugs: string[] = []
     for (const slug of parsed.repos) {
       const repository = data.repositories.find(repo => repo.slug.toLowerCase() === slug)
-      if (!repository) return `${slug} is not connected. Use Search on GitHub to search it.`
+      if (!repository) return { error: `${slug} is not connected. Use Search on GitHub to search it.` }
       repositorySlugs.push(repository.slug)
     }
     setQuery(parsed.query)
     setFilters(parsed.filters)
     setLayout({ repositorySlugs })
-    return null
+    return { value: filterQuery(parsed.query, parsed.filters, usesStatus(view), repositorySlugs) }
   }
 
   const listCount = listed.length
@@ -777,6 +777,7 @@ export function App() {
           {failed.length > 0 && <SyncBanner failed={failed} syncing={isSyncing} onRetry={() => void sync()} onOpenRepositories={() => openSettings('repositories')} />}
           {mode === 'list' && <FilterBar searchRef={search} query={query} onSearch={setQuery} busy={filteringItems}
             filters={filters} onChange={setFilters} labels={labels} assignees={assignees} statusApplies={usesStatus(view)}
+            items={data.items} repositories={data.repositories} login={login}
             repoSlugs={repoSlugs} onApplyQuery={applyFilterQuery}
             onSearchGitHub={custom => openLink(githubSearchUrl(custom, query, filters, view, repoSlugs))}
             onSaveView={canSaveView ? () => openModal({ type: 'save-view' }) : undefined} />}

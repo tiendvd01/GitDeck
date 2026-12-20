@@ -59,6 +59,12 @@ const sorts = ['updated-desc', 'updated-asc', 'created-desc', 'created-asc'] as 
 const checks = ['success', 'failure', 'pending'] as const
 const reasons = ['completed', 'not_planned', 'duplicate'] as const
 const dates = ['created', 'updated', 'closed', 'merged'] as const
+const states = ['open', 'closed', 'draft', 'merged', 'unmerged'] as const
+export const localFilterValues = {
+  states, sorts, checks, reasons, dates,
+  reviews: Object.keys(reviews),
+  missing: Object.keys(missing),
+}
 const contains = <T extends string>(values: readonly T[], value: string): value is T => values.some(option => option === value)
 const owns = <T extends object>(map: T, key: PropertyKey): key is keyof T => Object.hasOwn(map, key)
 const unquote = (value: string) => value.startsWith('"') ? value.slice(1, -1).replace(/\\(["\\])/g, '$1') : value
@@ -81,7 +87,7 @@ export function parseFilterQuery(source: string, login?: string | null): { query
   const filters: WorkFilters = { ...defaultFilters, status: source.trim() ? 'all' : defaultFilters.status }
   const text: string[] = []
   const labels: string[] = []
-  const states = new Set<WorkFilters['status']>()
+  const selectedStates = new Set<WorkFilters['status']>()
   const repos = new Set<string>()
   let end = 0
   for (const match of source.matchAll(/(?:[^"\s]+|"(?:\\.|[^"\\])*")+/g)) {
@@ -102,8 +108,8 @@ export function parseFilterQuery(source: string, login?: string | null): { query
       const kind = normalized === 'issue' ? 'issue' : 'pull_request'
       if (filters.kind && filters.kind !== kind) return { error: 'Select one item type, or run the query on GitHub.' }
       filters.kind = kind
-    } else if ((key === 'is' || key === 'state') && contains(['open', 'closed', 'draft', 'merged', 'unmerged'], normalized)) {
-      states.add(normalized)
+    } else if ((key === 'is' || key === 'state') && contains(states, normalized)) {
+      selectedStates.add(normalized)
     } else if (key === 'is' && (normalized === 'locked' || normalized === 'unlocked')) {
       filters.locked = normalized
     } else if (key === 'repo') {
@@ -139,9 +145,9 @@ export function parseFilterQuery(source: string, login?: string | null): { query
     }
   }
   if (source.slice(end).trim()) return { error: 'Close the quoted value before applying the query.' }
-  if (states.has('unmerged') || states.has('merged')) states.delete('closed')
-  if (states.size > 1) return { error: 'Select one item state, or run the query on GitHub.' }
+  if (selectedStates.has('unmerged') || selectedStates.has('merged')) selectedStates.delete('closed')
+  if (selectedStates.size > 1) return { error: 'Select one item state, or run the query on GitHub.' }
   if (filters.from && filters.to && filters.from > filters.to) return { error: 'Choose an end date on or after the start date.' }
   const [label = '', ...additionalLabels] = [...new Set(labels)]
-  return { query: text.join(' '), filters: { ...filters, status: [...states][0] ?? filters.status, label, additionalLabels: additionalLabels.sort() }, repos: [...repos] }
+  return { query: text.join(' '), filters: { ...filters, status: [...selectedStates][0] ?? filters.status, label, additionalLabels: additionalLabels.sort() }, repos: [...repos] }
 }

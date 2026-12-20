@@ -1,7 +1,9 @@
-import { useEffect, useState } from 'react'
-import { ExternalLink } from 'lucide-react'
+import { useMemo, useRef } from 'react'
+import { CalendarDays, CircleDot, ExternalLink, GitBranch, ListFilter, Tag, User } from 'lucide-react'
+import type { Repository, WorkItem } from '@/api'
 import { Button } from '@/components/ui/button'
-import { Input } from '@/components/ui/input'
+import { FilterQueryInput, type FilterApplyResult, type FilterField } from './filter-query-input'
+import { localFilterValues } from './github-search'
 import { defaultFilters, isActiveFilter, type WorkFilters } from './triage'
 
 type FilterKey = keyof WorkFilters
@@ -13,41 +15,56 @@ export function advancedFilterCount(filters: WorkFilters) {
   ).length + Number(filters.status !== 'open' && filters.status !== 'closed' && filters.status !== 'all')
 }
 
-export function AdvancedFilters({ id, filters, onSearchGitHub, serializedQuery, onApplyQuery }: {
+function filterFields(items: WorkItem[], repositories: Repository[], login: string | null, statusApplies: boolean): FilterField[] {
+  const values = (entries: (string | null | undefined)[]) => [...new Set(entries.filter((entry): entry is string => !!entry))]
+    .sort((a, b) => a.localeCompare(b))
+  const people = (entries: (string | null | undefined)[]) => [...(login ? ['@me'] : []), ...values(entries)]
+  const today = new Date().toISOString().slice(0, 10)
+  return [
+    { key: 'repo', label: 'Repository', icon: GitBranch, values: values(repositories.map(repo => repo.slug)) },
+    { key: 'is', label: 'Is', icon: CircleDot, values: ['issue', 'pr', ...(statusApplies ? localFilterValues.states : []), 'locked', 'unlocked'] },
+    ...(statusApplies ? [{ key: 'state', label: 'State', icon: CircleDot, values: localFilterValues.states }] : []),
+    { key: 'assignee', label: 'Assignee', icon: User, values: people(items.flatMap(item => item.assignees)) },
+    { key: 'author', label: 'Author', icon: User, values: people(items.map(item => item.author)) },
+    { key: 'label', label: 'Label', icon: Tag, values: values(items.flatMap(item => item.labels)) },
+    { key: 'type', label: 'Issue type', icon: ListFilter, values: values(items.map(item => item.filterMetadata?.issueType)) },
+    { key: 'milestone', label: 'Milestone', icon: Tag, values: values(items.map(item => item.filterMetadata?.milestone)) },
+    { key: 'review-requested', label: 'Requested reviewer', icon: User, values: people(items.flatMap(item => item.requestedReviewers)) },
+    { key: 'review', label: 'Review status', icon: CircleDot, values: localFilterValues.reviews },
+    { key: 'status', label: 'Checks', icon: CircleDot, values: localFilterValues.checks },
+    { key: 'base', label: 'Base branch', icon: GitBranch, values: values(items.map(item => item.baseRef)) },
+    { key: 'head', label: 'Head branch', icon: GitBranch, values: values(items.map(item => item.filterMetadata?.headRef)) },
+    { key: 'no', label: 'Missing field', icon: ListFilter, values: localFilterValues.missing },
+    { key: 'reason', label: 'Issue close reason', icon: ListFilter, values: localFilterValues.reasons },
+    { key: 'sort', label: 'Sort', icon: ListFilter, values: localFilterValues.sorts },
+    ...localFilterValues.dates.map(key => ({ key, label: key[0].toUpperCase() + key.slice(1), icon: CalendarDays, values: [today] })),
+  ]
+}
+
+export function AdvancedFilters({ id, items, repositories, login, statusApplies, filters, onSearchGitHub, serializedQuery, onApplyQuery }: {
   id: string
+  items: WorkItem[]
+  repositories: Repository[]
+  login: string | null
+  statusApplies: boolean
   filters: WorkFilters
   onSearchGitHub: (query: string) => void
   serializedQuery: string
-  onApplyQuery: (query: string) => string | null
+  onApplyQuery: (query: string) => FilterApplyResult
 }) {
-  const [draft, setDraft] = useState(serializedQuery)
-  const [queryError, setQueryError] = useState<string | null>(null)
-  useEffect(() => {
-    setDraft(serializedQuery)
-    setQueryError(null)
-  }, [serializedQuery])
+  const inputRef = useRef<HTMLInputElement>(null)
+  const fields = useMemo(() => filterFields(items, repositories, login, statusApplies), [items, repositories, login, statusApplies])
   const invalidRange = !!filters.from && !!filters.to && filters.from > filters.to
-  const error = queryError ?? (invalidRange && draft === serializedQuery ? 'Choose an end date on or after the start date.' : null)
   return <div id={id} role="group" aria-label="Advanced filters"
     className="flex min-w-0 flex-col gap-1.5 border-t border-border-subtle px-4 py-2.5">
-    <form onSubmit={event => {
-      event.preventDefault()
-      const error = onApplyQuery(draft)
-      setQueryError(error)
-    }} className="flex flex-wrap items-end gap-2">
-      <label className="flex min-w-40 flex-1 flex-col gap-1 text-xs font-medium text-subtle-foreground">
-        Filter query
-        <Input className="h-8 font-mono text-[13px]" value={draft} autoComplete="off" spellCheck={false}
-          aria-invalid={!!error} aria-describedby={error ? `${id}-query-error` : undefined}
-          onChange={event => { setDraft(event.target.value); setQueryError(null) }}
-          placeholder="is:issue state:open sort:updated-desc" />
-      </label>
-      <Button type="submit" variant="default" className="h-8" disabled={draft === serializedQuery}>Apply</Button>
-      <Button className="h-8" disabled={invalidRange && draft === serializedQuery}
-        onClick={() => onSearchGitHub(draft === serializedQuery ? '' : draft)}>
-        <ExternalLink aria-hidden="true" /> Search on GitHub
-      </Button>
-    </form>
-    {error && <p id={`${id}-query-error`} role="alert" className="text-xs text-destructive">{error}</p>}
+    <FilterQueryInput fields={fields} value={serializedQuery} inputRef={inputRef} onApply={onApplyQuery}
+      label="Filter query" clearLabel="Clear filter query" negatedFields={['label']}
+      valueError={invalidRange ? 'Choose an end date on or after the start date.' : null}
+      actions={draft => {
+        const changed = draft.trim() !== serializedQuery
+        return <Button className="h-8" disabled={invalidRange && !changed} onClick={() => onSearchGitHub(changed ? draft : '')}>
+          <ExternalLink aria-hidden="true" /> Search on GitHub
+        </Button>
+      }} />
   </div>
 }

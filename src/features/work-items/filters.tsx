@@ -1,5 +1,6 @@
 import { useId, useState, type RefObject } from 'react'
 import { BookmarkPlus, ChevronDown, ListFilter } from 'lucide-react'
+import type { Repository, WorkItem } from '@/api'
 import { FormDialog, type FormDialogState } from '@/components/shared/form-dialog'
 import { FormField } from '@/components/shared/form-field'
 import { SearchInput } from '@/components/shared/search-input'
@@ -11,6 +12,7 @@ import { ToggleGroup, ToggleGroupItem } from '@/components/ui/toggle-group'
 import { keys } from '@/lib/platform'
 import { cn } from '@/lib/utils'
 import { AdvancedFilters, advancedFilterCount } from './advanced-filters'
+import type { FilterApplyResult } from './filter-query-input'
 import { filterQuery } from './github-search'
 import { defaultFilters, isActiveFilter, type StatusScope, type WorkFilters } from './triage'
 
@@ -37,7 +39,7 @@ export function activeFilterCount(filters: WorkFilters) {
   return (Object.keys(defaultFilters) as (keyof WorkFilters)[]).filter(key => isActiveFilter(filters, key)).length
 }
 
-export function FilterBar({ searchRef, query, onSearch, busy, filters, onChange, labels, assignees, statusApplies,
+export function FilterBar({ searchRef, query, onSearch, busy, filters, onChange, labels, assignees, statusApplies, items, repositories, login,
   repoSlugs, onSaveView, onSearchGitHub, onApplyQuery }: {
   searchRef: RefObject<HTMLInputElement>
   query: string
@@ -48,11 +50,14 @@ export function FilterBar({ searchRef, query, onSearch, busy, filters, onChange,
   labels: string[]
   assignees: string[]
   statusApplies: boolean
+  items: WorkItem[]
+  repositories: Repository[]
+  login: string | null
   repoSlugs: readonly string[]
   /** Saves what the list shows as a named view; without it there is nothing to save. */
   onSaveView?: () => void
   onSearchGitHub: (query: string) => void
-  onApplyQuery: (query: string) => string | null
+  onApplyQuery: (query: string) => FilterApplyResult
 }) {
   const [expanded, setExpanded] = useState(false)
   const advancedId = useId()
@@ -89,7 +94,8 @@ export function FilterBar({ searchRef, query, onSearch, busy, filters, onChange,
         </Button>
       </div>
     </div>
-    {expanded && <AdvancedFilters id={advancedId} filters={filters} onSearchGitHub={onSearchGitHub} onApplyQuery={onApplyQuery}
+    {expanded && <AdvancedFilters id={advancedId} items={items} repositories={repositories} login={login} statusApplies={statusApplies}
+      filters={filters} onSearchGitHub={onSearchGitHub} onApplyQuery={onApplyQuery}
       serializedQuery={filterQuery(query, filters, statusApplies, repoSlugs)} />}
   </div>
 }

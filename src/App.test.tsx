@@ -1,4 +1,5 @@
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
+import userEvent from '@testing-library/user-event'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { Dashboard, ItemDetails, ItemTriage, Repository, WorkItem } from '@/api'
 import { fakeBoard, fakeIssue, fakePull } from '@/test/fixtures'
@@ -768,10 +769,26 @@ it('applies the expanded filter query locally and sends unsupported qualifiers t
   expect(screen.queryByLabelText('Filter query')).not.toBeInTheDocument()
   fireEvent.click(more)
   const advanced = within(screen.getByRole('group', { name: 'Advanced filters' }))
-  const input = advanced.getByRole<HTMLInputElement>('textbox', { name: 'Filter query' })
-  expect(advanced.queryByRole('combobox')).not.toBeInTheDocument()
+  const input = advanced.getByRole<HTMLInputElement>('combobox', { name: 'Filter query' })
   expect(advanced.queryByRole('checkbox')).not.toBeInTheDocument()
   expect(input).toHaveValue('is:open sort:updated-desc')
+
+  const user = userEvent.setup()
+  await user.clear(input)
+  await user.keyboard('mil')
+  expect(advanced.getByRole('option', { name: 'Milestone' })).toBeVisible()
+  await user.keyboard('{ArrowDown}{Enter}')
+  expect(input).toHaveValue('milestone:')
+  expect(advanced.getByRole('option', { name: 'Release 1' })).toBeVisible()
+  await user.keyboard('{ArrowDown}{Enter}')
+  expect(input).toHaveValue('milestone:"Release 1" ')
+  expect(row('Add the widget picker')).toBeVisible()
+  await user.keyboard('{Enter}')
+  expect(within(list()).queryByText('Add the widget picker')).toBeNull()
+  fireEvent.click(advanced.getByRole('button', { name: 'Clear filter query' }))
+  expect(input).toHaveValue('is:open sort:updated-desc')
+  expect(row('Add the widget picker')).toBeVisible()
+
   fireEvent.change(input, { target: { value: 'sort:created-asc is:issue state:open type:Bug label:bug label:"needs triage" milestone:"Release 1" created:2026-01-01..2026-01-01' } })
   fireEvent.click(advanced.getByRole('button', { name: 'Apply' }))
   expect(input.value).toContain('milestone:"Release 1"')
@@ -835,7 +852,7 @@ describe('Saved views', () => {
     expect(listed('Fix tools')).not.toBeInTheDocument()
 
     fireEvent.click(screen.getByRole('button', { name: 'More filters' }))
-    const query = screen.getByRole<HTMLInputElement>('textbox', { name: 'Filter query' })
+    const query = screen.getByRole<HTMLInputElement>('combobox', { name: 'Filter query' })
     expect(query.value).toContain('repo:acme/widgets')
     expect(query.value).toContain('repo:acme/gadgets')
     await saveAs('My active repositories')
