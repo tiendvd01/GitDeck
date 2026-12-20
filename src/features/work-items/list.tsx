@@ -1,5 +1,5 @@
-import { memo, useEffect, useRef, useState, type ChangeEvent, type ReactNode } from 'react'
-import { Archive, ArchiveRestore, ChevronDown, Mail, MailOpen, Moon, Pin, PinOff, X } from 'lucide-react'
+import { memo, useEffect, useRef, useState, type ChangeEvent, type ComponentPropsWithoutRef, type ReactNode } from 'react'
+import { Archive, ArchiveRestore, Check, ChevronDown, Mail, MailOpen, Minus, Moon, Pin, PinOff, X } from 'lucide-react'
 import { Button, IconButton } from '@/components/ui/button'
 import { shortTime, untilTime } from '@/lib/format'
 import { cn } from '@/lib/utils'
@@ -15,6 +15,16 @@ function Hint({ keys, label }: { keys: string[]; label: string }) {
 
 // Secondary text is too faint on the selection fill, so the selected row draws it in the foreground color.
 const meta = 'text-muted-foreground group-aria-[current=true]:text-foreground'
+
+/** A square checkbox: a faint outline until checked, then filled. */
+function Checkbox({ indeterminate, className, ...props }: Omit<ComponentPropsWithoutRef<'input'>, 'type'> & { indeterminate?: boolean }) {
+  return <span className={cn('relative inline-flex size-3.5 shrink-0', className)}>
+    <input type="checkbox" ref={input => { if (input) input.indeterminate = !!indeterminate }} {...props}
+      className="peer size-full cursor-pointer appearance-none rounded-[3px] border border-muted-foreground/35 outline-none transition-colors hover:border-muted-foreground/70 checked:border-primary-solid checked:bg-primary-solid indeterminate:border-primary-solid indeterminate:bg-primary-solid focus-visible:ring-2 focus-visible:ring-ring" />
+    <Check strokeWidth={3.5} aria-hidden="true" className="pointer-events-none absolute inset-0 m-auto hidden size-2.5 text-primary-foreground peer-checked:block" />
+    <Minus strokeWidth={3.5} aria-hidden="true" className="pointer-events-none absolute inset-0 m-auto hidden size-2.5 text-primary-foreground peer-indeterminate:block" />
+  </span>
+}
 
 export type ListTriage = (infos: ItemInfo[], action: TriageAction) => void
 
@@ -55,18 +65,19 @@ function WorkRow({ info, selected, checked, onSelect, onCheck, onTriage }: {
 }) {
   const { item, repo, unread, pinned } = info
   const [snoozeOpen, setSnoozeOpen] = useState(false)
-  // The row always has a fill, so the hover actions can take it and cover the text under them.
+  // The row always has an opaque fill, so the hover actions can take it and cover the text under them.
+  // Unread rows are tinted and bold rather than marked with a dot, so every row lines up the same.
   return <div className={cn('group/row relative flex border-b border-border-subtle',
-    selected ? 'bg-selection' : checked ? 'bg-accent' : 'bg-background hover:bg-accent')}>
+    selected ? 'bg-selection' : checked ? 'bg-accent'
+      : unread ? 'bg-[color-mix(in_oklab,var(--primary)_8%,var(--background))] hover:bg-accent' : 'bg-background hover:bg-accent')}>
     <label className="flex shrink-0 cursor-pointer items-start py-2.5 pr-1 pl-2.5">
-      <input type="checkbox" className="mt-px size-3.5 cursor-pointer accent-primary" aria-label={`Select ${item.title}`} checked={checked} onChange={onCheck} />
+      <Checkbox className="mt-px" aria-label={`Select ${item.title}`} checked={checked} onChange={onCheck} />
     </label>
     <button type="button" data-item-id={item.id} aria-current={selected || undefined} onClick={onSelect}
       className="group flex min-w-0 flex-1 gap-[9px] py-2.5 pr-3.5 pl-1 text-left outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset">
-      <span className="w-2 shrink-0 pt-[5px]">{unread && <span className="block size-[7px] rounded-full bg-primary" role="img" aria-label="Unread" />}</span>
       <span className="shrink-0 pt-px"><WorkKindIcon item={item} /></span>
       <span className="flex min-w-0 flex-1 flex-col gap-[5px]">
-        <span className={cn('truncate text-[13px] leading-[17px]', unread ? 'font-semibold' : 'font-normal')}>{item.title}</span>
+        <span className={cn('truncate text-[13px] leading-[17px]', unread ? 'font-semibold' : 'font-normal')}>{unread && <span className="sr-only">Unread: </span>}{item.title}</span>
         <span className="flex min-w-0 items-center gap-1.5">
           {item.author && <UserAvatar name={item.author} size={16} />}
           <span className="flex max-w-[45%] shrink-0"><ReasonChip reason={reasonFor(info, untilTime)} /></span>
@@ -98,7 +109,7 @@ function GroupHeader({ group, collapsed, onToggle }: { group: ItemGroup; collaps
 function SkeletonRows() {
   return <div aria-hidden="true">
     {Array.from({ length: 9 }, (_, index) => <div key={index} className="flex h-[60px] gap-[9px] border-b border-border-subtle py-2.5 pr-3.5 pl-2">
-      <span className="w-2 shrink-0" />
+      <span className="w-3.5 shrink-0" />
       <span className="size-4 shrink-0 animate-pulse rounded-full bg-secondary" />
       <span className="flex flex-1 flex-col gap-2 pt-0.5">
         <span className="h-3 animate-pulse rounded-sm bg-secondary" style={{ width: `${55 + (index * 17) % 35}%` }} />
@@ -151,8 +162,7 @@ function BatchBar({ groups, checked, onCheckedChange, onTriage }: Pick<WorkGroup
   if (!infos.length) return null
   const every = infos.length === all.length
   return <div role="toolbar" aria-label="Selected items" className="flex h-9 shrink-0 items-center gap-1 overflow-x-auto border-b bg-muted pr-2 pl-2.5">
-    <input type="checkbox" className="mr-1.5 size-3.5 cursor-pointer accent-primary" aria-label="Select all items" checked={every}
-      ref={input => { if (input) input.indeterminate = !every }}
+    <Checkbox className="mr-1.5" aria-label="Select all items" checked={every} indeterminate={!every}
       onChange={() => onCheckedChange(new Set(every ? [] : all.map(info => info.item.id)))} />
     <span className="mr-1 text-xs whitespace-nowrap tabular-nums text-muted-foreground" aria-live="polite">{infos.length} selected</span>
     <TriageButtons infos={infos} onTriage={onTriage} labelled snoozeOpen={snoozeOpen} onSnoozeOpenChange={setSnoozeOpen} />
