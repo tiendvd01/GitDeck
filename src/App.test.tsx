@@ -64,8 +64,9 @@ window.matchMedia = (query: string) => ({
 
 async function renderApp(options: { wide?: boolean } = {}) {
   wide = options.wide ?? true
-  render(<App />)
+  const app = render(<App />)
   await screen.findByText('Widgets flicker')
+  return app
 }
 
 const panel = () => screen.queryByRole('complementary', { name: 'Detail panel' })
@@ -708,6 +709,45 @@ it('shows working filters as soon as the Pull requests view opens', async () => 
   expect(search).toHaveValue('')
   expect(search).toHaveFocus()
   expect(row('Add the widget picker')).toBeVisible()
+})
+
+it('remembers the repository selection across restarts and keeps it cleared when reset', async () => {
+  const dashboard: Dashboard = {
+    ...fakeDashboard,
+    repositories: [repo, { ...repo, id: 2, slug: 'acme/gadgets' }, { ...repo, id: 3, slug: 'acme/tools' }],
+    items: [
+      ...fakeItems,
+      { ...item(4, 'issue', 9, 'Fix gadgets', 'https://github.com/acme/gadgets/issues/9'), repositoryId: 2 },
+      { ...item(5, 'issue', 10, 'Fix tools', 'https://github.com/acme/tools/issues/10'), repositoryId: 3 },
+    ],
+  }
+  api.dashboard.mockResolvedValue(dashboard)
+  api.sync.mockResolvedValue(dashboard)
+  const app = await renderApp()
+  fireEvent.click(within(sidebar()!).getByRole('button', { name: /^widgets/ }))
+  fireEvent.click(within(sidebar()!).getByRole('button', { name: /^gadgets/ }))
+  app.unmount()
+
+  // Reconnecting a repository can give it a different local ID.
+  const reconnected = {
+    ...dashboard,
+    repositories: dashboard.repositories.map(entry => ({ ...entry, id: entry.id + 10 })),
+    items: dashboard.items.map(entry => ({ ...entry, repositoryId: entry.repositoryId + 10 })),
+  }
+  api.dashboard.mockResolvedValue(reconnected)
+  api.sync.mockResolvedValue(reconnected)
+  const reopened = await renderApp()
+  expect(within(sidebar()!).getByRole('button', { name: /^widgets/, pressed: true })).toBeVisible()
+  expect(within(sidebar()!).getByRole('button', { name: /^gadgets/, pressed: true })).toBeVisible()
+  expect(row('Fix gadgets')).toBeVisible()
+  expect(within(list()).queryByText('Fix tools')).not.toBeInTheDocument()
+  fireEvent.click(within(sidebar()!).getByRole('button', { name: 'Clear repository filter' }))
+  reopened.unmount()
+
+  await renderApp()
+  expect(within(sidebar()!).getByRole('button', { name: /^widgets/, pressed: false })).toBeVisible()
+  expect(within(sidebar()!).getByRole('button', { name: /^gadgets/, pressed: false })).toBeVisible()
+  expect(row('Fix tools')).toBeVisible()
 })
 
 it('applies the expanded filter query locally and sends unsupported qualifiers to GitHub', async () => {

@@ -63,11 +63,14 @@ export function toSavedView(name: string, state: ViewState, repositories: Reposi
   }
 }
 
+export function resolveRepositoryIds(repositorySlugs: readonly string[], repositories: Repository[]): ReadonlySet<number> {
+  const slugs = new Set(repositorySlugs)
+  return new Set(repositories.filter(repo => slugs.has(repo.slug)).map(repo => repo.id))
+}
+
 /** What selecting a saved view sets. Only currently connected repositories can be selected. */
 export function savedViewState(saved: SavedView, repositories: Repository[]): ViewState {
-  const slugs = new Set(saved.repositories)
-  const repositoryIds = new Set(repositories.filter(repo => slugs.has(repo.slug)).map(repo => repo.id))
-  return { view: saved.view, query: saved.query, filters: saved.filters, repositoryIds }
+  return { view: saved.view, query: saved.query, filters: saved.filters, repositoryIds: resolveRepositoryIds(saved.repositories, repositories) }
 }
 
 /** Whether the list shows exactly what the saved view sets. */

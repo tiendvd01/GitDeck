@@ -15,7 +15,7 @@ import { githubSearchUrl, parseFilterQuery } from '@/features/work-items/github-
 import { Inspector, type PreviewSubject, type TriageAction } from '@/features/work-items/inspector'
 import { WorkList } from '@/features/work-items/list'
 import { ProjectBoardControls, ProjectBoardView, useProjectBoard } from '@/features/work-items/project-board'
-import { isSavedViewShown, savedViewNameProblem, savedViewState, toSavedView, useSavedViews, type SavedView } from '@/features/work-items/saved-views'
+import { isSavedViewShown, resolveRepositoryIds, savedViewNameProblem, savedViewState, toSavedView, useSavedViews, type SavedView } from '@/features/work-items/saved-views'
 import { defaultFilters, describe, groupItems, inboxViews, inView, isOpen, matchesFilters, usesStatus, type InboxView, type ItemInfo, type WorkFilters } from '@/features/work-items/triage'
 import { CommandPalette, type Command } from '@/features/workspace/command-palette'
 import type { GitHubAccountList } from '@/features/workspace/github-account-menu'
@@ -33,11 +33,11 @@ type Modal = { type: 't3' }
   | { type: 'remove-repository'; repo: Repository }
   | { type: 'save-view'; rename?: string }
 
-type Layout = { mode: Mode; view: InboxView; sidebar: boolean; collapsed: string[] }
+type Layout = { mode: Mode; view: InboxView; sidebar: boolean; collapsed: string[]; repositorySlugs: string[] }
 
 const empty: Dashboard = { repositories: [], items: [], runs: [], pendingRuns: [], triage: [], notifications: [] }
 const layoutKey = 'gitdeck.layout'
-const defaultLayout: Layout = { mode: 'list', view: 'all', sidebar: true, collapsed: [] }
+const defaultLayout: Layout = { mode: 'list', view: 'all', sidebar: true, collapsed: [], repositorySlugs: [] }
 const allRepositories: ReadonlySet<number> = new Set()
 /** Wide windows keep more of the workspace visible beside the detail overlay. */
 const wideQuery = '(min-width: 1000px)'
@@ -55,6 +55,9 @@ function loadLayout(): Layout {
       view: saved?.view && saved.view in inboxViews ? saved.view : 'all',
       sidebar: saved?.sidebar ?? true,
       collapsed: Array.isArray(saved?.collapsed) ? saved.collapsed.filter(entry => typeof entry === 'string') : [],
+      repositorySlugs: Array.isArray(saved?.repositorySlugs)
+        ? saved.repositorySlugs.filter(slug => typeof slug === 'string' && !!slug)
+        : [],
     }
   } catch {
     return defaultLayout
@@ -84,7 +87,6 @@ export function App() {
   const [accountList, setAccountList] = useState<GitHubAccountList>({ accounts: null, error: null })
   const accountCheck = useRef(0)
   const [cliRepositories, setCliRepositories] = useState<string[]>([])
-  const [pickedRepositoryIds, setRepositoryIds] = useState(allRepositories)
   const [selected, setSelected] = useState<number | null>(null)
   /** Whether the detail panel shows the selection; it is not saved, as the selection is not. */
   const [panelOpen, setPanelOpen] = useState(false)
@@ -129,9 +131,9 @@ export function App() {
   const lastCommand = useRef({ id: '', source: '', at: 0 })
   const { mode, view } = layout
 
-  const setLayout = useCallback((next: Partial<Layout>) => {
+  const setLayout = useCallback((next: Partial<Layout> | ((current: Layout) => Partial<Layout>)) => {
     setLayoutState(current => {
-      const value = { ...current, ...next }
+      const value = { ...current, ...(typeof next === 'function' ? next(current) : next) }
       localStorage.setItem(layoutKey, JSON.stringify(value))
       return value
     })
@@ -139,11 +141,11 @@ export function App() {
 
   const login = cli?.login ?? null
   const repositories = useMemo(() => new Map(data.repositories.map(repo => [repo.id, repo])), [data.repositories])
-  const repositoryIds = useMemo(() => {
-    const connected = [...pickedRepositoryIds].filter(id => repositories.has(id))
-    return connected.length === pickedRepositoryIds.size ? pickedRepositoryIds : new Set(connected)
-  }, [pickedRepositoryIds, repositories])
-  const appliedRepositoryIds = useDeferredValue(repositoryIds)
+  const repositoryIds = useMemo(() => resolveRepositoryIds(layout.repositorySlugs, data.repositories), [layout.repositorySlugs, data.repositories])
+  const appliedRepositorySlugs = useDeferredValue(layout.repositorySlugs)
+  const appliedRepositoryIds = useMemo(() => appliedRepositorySlugs === layout.repositorySlugs
+    ? repositoryIds : resolveRepositoryIds(appliedRepositorySlugs, data.repositories),
+  [appliedRepositorySlugs, data.repositories, layout.repositorySlugs, repositoryIds])
   const infos = useMemo(() => {
     const triage = new Map(data.triage.map(entry => [entry.itemId, entry]))
     const notified = new Map(data.notifications.map(thread => [thread.url, thread]))
@@ -176,7 +178,7 @@ export function App() {
 
   const appliedQuery = useDeferredValue(query)
   const appliedFilters = useDeferredValue(filters)
-  const filteringItems = query !== appliedQuery || filters !== appliedFilters || repositoryIds !== appliedRepositoryIds
+  const filteringItems = query !== appliedQuery || filters !== appliedFilters || layout.repositorySlugs !== appliedRepositorySlugs
   const listed = useMemo(() => infos.filter(info => inView(info, view) && matchesFilters(info, appliedQuery, appliedFilters, appliedRepositoryIds, usesStatus(view))),
     [infos, view, appliedQuery, appliedFilters, appliedRepositoryIds])
   const groups = useMemo(() => groupItems(listed, view, appliedFilters.sort), [listed, view, appliedFilters.sort])
@@ -434,7 +436,7 @@ export function App() {
         const result = await api.removeRepository(repo.id)
         removalVersion.current++
         setData(result)
-        setRepositoryIds(ids => ids.has(repo.id) ? new Set([...ids].filter(id => id !== repo.id)) : ids)
+        setLayout(current => ({ repositorySlugs: current.repositorySlugs.filter(slug => slug !== repo.slug) }))
         if (current?.item.repositoryId === repo.id) {
           setSelected(null)
           setExpanded(false)
@@ -516,8 +518,8 @@ export function App() {
     const next = savedViewState(saved, data.repositories)
     setQuery(next.query)
     setFilters(next.filters)
-    setRepositoryIds(next.repositoryIds)
-    go({ view: next.view, mode: 'list' })
+    const repositorySlugs = data.repositories.filter(repo => next.repositoryIds.has(repo.id)).map(repo => repo.slug)
+    go({ view: next.view, mode: 'list', repositorySlugs })
   }
   const deleteSavedView = (saved: SavedView) => {
     const index = savedViews.findIndex(entry => entry.name === saved.name)
@@ -673,28 +675,28 @@ export function App() {
   const labels = useMemo(() => [...new Set(data.items.flatMap(item => item.labels))].sort(), [data.items])
   const assignees = useMemo(() => [...new Set(data.items.flatMap(item => item.assignees))].sort(), [data.items])
   const filtering = !!appliedQuery.trim() || activeFilterCount(appliedFilters) > 0 || appliedRepositoryIds.size > 0
-  const resetFilters = () => { setQuery(''); setFilters(defaultFilters); setRepositoryIds(allRepositories) }
-  const toggleRepository = (id: number) => {
-    setRepositoryIds(current => {
-      const next = new Set(mode === 'list' ? [...current].filter(value => repositories.has(value)) : [])
-      if (!next.delete(id)) next.add(id)
-      return next
+  const clearRepositories = () => setLayout({ repositorySlugs: [] })
+  const resetFilters = () => { setQuery(''); setFilters(defaultFilters); clearRepositories() }
+  const toggleRepository = (slug: string) => {
+    setLayout(current => {
+      const selected = new Set(current.mode === 'list' ? current.repositorySlugs : [])
+      if (!selected.delete(slug)) selected.add(slug)
+      return { mode: 'list', repositorySlugs: [...selected] }
     })
-    if (mode !== 'list') setLayout({ mode: 'list' })
   }
   const applyFilterQuery = (source: string) => {
     const parsed = parseFilterQuery(source, login)
     if ('error' in parsed) return parsed.error
     if (source.trim() && !usesStatus(view) && parsed.filters.status !== 'all') return 'This view includes every item state.'
-    const ids = new Set<number>()
+    const repositorySlugs: string[] = []
     for (const slug of parsed.repos) {
       const repository = data.repositories.find(repo => repo.slug.toLowerCase() === slug)
       if (!repository) return `${slug} is not connected. Use Search on GitHub to search it.`
-      ids.add(repository.id)
+      repositorySlugs.push(repository.slug)
     }
     setQuery(parsed.query)
     setFilters(parsed.filters)
-    setRepositoryIds(ids)
+    setLayout({ repositorySlugs })
     return null
   }
 
@@ -759,7 +761,7 @@ export function App() {
           onBoard={showBoard}
           repositories={data.repositories} repoCounts={repoCounts} gitStatuses={git.statuses}
           selectedRepositories={mode === 'list' ? repositoryIds : allRepositories}
-          onToggleRepository={toggleRepository} onClearRepositories={() => setRepositoryIds(allRepositories)} onAddFolder={() => void addFolder()}
+          onToggleRepository={toggleRepository} onClearRepositories={clearRepositories} onAddFolder={() => void addFolder()}
           onRemoveRepository={removeRepository}
           login={login} syncing={isSyncing || isBackgroundSyncing} updated={updated} onSettings={() => openSettings()}
           onAccountSettings={() => openSettings('accounts')} accountList={accountList} accountBusy={checkingCli}

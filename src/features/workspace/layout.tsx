@@ -67,7 +67,7 @@ export function WorkspaceSidebar({ view, onView, savedViews, onSavedView, board,
   repoCounts: Map<number, number>
   gitStatuses: Record<number, GitStatus>
   selectedRepositories: ReadonlySet<number>
-  onToggleRepository: (id: number) => void
+  onToggleRepository: (slug: string) => void
   onClearRepositories: () => void
   onAddFolder: () => void
   onRemoveRepository: (repo: Repository) => void
@@ -148,7 +148,7 @@ export function WorkspaceSidebar({ view, onView, savedViews, onSavedView, board,
             <div>
               <SidebarItem icon={FolderGit2} label={repo.slug.split('/').at(-1) ?? repo.slug} collapsed={collapsed} toggle
                 title={repo.syncError ? `${repo.slug}: ${repo.syncError}` : repo.slug}
-                selected={selectedRepositories.has(repo.id)} onClick={() => onToggleRepository(repo.id)}>
+                selected={selectedRepositories.has(repo.id)} onClick={() => onToggleRepository(repo.slug)}>
                 <GitHint status={gitStatuses[repo.id]} />
                 {repo.syncError && <span className="size-1.5 shrink-0 rounded-full bg-destructive" role="img" aria-label="Sync error" />}
                 {selectedRepositories.has(repo.id) && <Check size={13} aria-hidden="true" className="shrink-0 text-primary" />}
