@@ -100,6 +100,7 @@ pub struct PullDetails {
     reviewers: Vec<Reviewer>,
     checks: Vec<Check>,
     discussion: Discussion,
+    review_threads: ReviewThreads,
     files: Vec<FileChange>,
     /// MERGEABLE, CONFLICTING, or UNKNOWN while GitHub is still working it out.
     mergeable: String,
@@ -130,6 +131,36 @@ pub struct Event {
 struct Discussion {
     events: Vec<Event>,
     has_older: bool,
+}
+
+#[derive(Serialize, Debug, Default, PartialEq)]
+#[serde(rename_all = "camelCase")]
+struct ReviewThreads {
+    threads: Vec<ReviewThread>,
+    has_older: bool,
+}
+
+#[derive(Serialize, Debug, PartialEq)]
+#[serde(rename_all = "camelCase")]
+struct ReviewThread {
+    id: String,
+    path: String,
+    line: Option<i64>,
+    start_line: Option<i64>,
+    is_outdated: bool,
+    is_resolved: bool,
+    diff_hunk: Option<String>,
+    comments: Vec<ReviewComment>,
+    comment_count: i64,
+}
+
+#[derive(Serialize, Debug, PartialEq)]
+struct ReviewComment {
+    id: String,
+    actor: Option<String>,
+    at: String,
+    body: String,
+    url: String,
 }
 
 #[derive(Serialize, Debug, PartialEq)]
@@ -226,6 +257,12 @@ fn details_query() -> String {
           files(first: 100) {{ nodes {{ path additions deletions changeType }} }}
           discussion: timelineItems(last: 60, itemTypes: [ISSUE_COMMENT, PULL_REQUEST_REVIEW]) {{
             nodes {{ __typename {COMMENT} {REVIEW} }} pageInfo {{ hasPreviousPage }} }}
+          reviewThreads(last: 60) {{
+            nodes {{ id path line startLine originalLine originalStartLine isOutdated isResolved
+              comments(first: 20) {{ totalCount nodes {{ id author {{ login }} createdAt body url diffHunk }} }}
+            }}
+            pageInfo {{ hasPreviousPage }}
+          }}
           timelineItems(last: 60, itemTypes: [ISSUE_COMMENT, CLOSED_EVENT, REOPENED_EVENT, LABELED_EVENT, ASSIGNED_EVENT, CROSS_REFERENCED_EVENT,
             PULL_REQUEST_REVIEW, PULL_REQUEST_COMMIT, MERGED_EVENT, READY_FOR_REVIEW_EVENT, CONVERT_TO_DRAFT_EVENT, REVIEW_REQUESTED_EVENT]) {{ nodes {{ __typename {COMMENT} {REVIEW} {EVENTS} {PULL_EVENTS} }} }} }}
       }} }} }}"
@@ -441,6 +478,86 @@ impl RawDiscussion {
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
+struct RawReviewThreads {
+    #[serde(flatten)]
+    threads: Nodes<RawReviewThread>,
+    page_info: DiscussionPageInfo,
+}
+
+impl RawReviewThreads {
+    fn details(self) -> ReviewThreads {
+        ReviewThreads {
+            threads: self.threads.list().into_iter().filter_map(RawReviewThread::details).collect(),
+            has_older: self.page_info.has_previous_page,
+        }
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct RawReviewThread {
+    id: String,
+    path: String,
+    line: Option<i64>,
+    start_line: Option<i64>,
+    original_line: Option<i64>,
+    original_start_line: Option<i64>,
+    is_outdated: bool,
+    is_resolved: bool,
+    comments: RawReviewComments,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct RawReviewComments {
+    #[serde(flatten)]
+    entries: Nodes<RawReviewComment>,
+    total_count: i64,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct RawReviewComment {
+    id: String,
+    author: Option<Login>,
+    created_at: String,
+    body: String,
+    url: String,
+    diff_hunk: String,
+}
+
+impl RawReviewThread {
+    fn details(self) -> Option<ReviewThread> {
+        let mut comments = self.comments.entries.list();
+        let diff_hunk = std::mem::take(&mut comments.first_mut()?.diff_hunk);
+        // An outdated thread can outlive the line it was attached to.
+        let (start_line, line) = if self.is_outdated || self.line.is_none() {
+            (self.original_start_line, self.original_line)
+        } else {
+            (self.start_line, self.line)
+        };
+        Some(ReviewThread {
+            id: self.id,
+            path: self.path,
+            line,
+            start_line,
+            is_outdated: self.is_outdated,
+            is_resolved: self.is_resolved,
+            diff_hunk: (!diff_hunk.is_empty()).then_some(diff_hunk),
+            comments: comments.into_iter().map(|comment| ReviewComment {
+                id: comment.id,
+                actor: login(comment.author),
+                at: comment.created_at,
+                body: comment.body,
+                url: comment.url,
+            }).collect(),
+            comment_count: self.comments.total_count,
+        })
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
 struct RawItem {
     #[serde(rename = "__typename")]
     typename: String,
@@ -463,6 +580,7 @@ struct RawItem {
     comments: Count,
     timeline_items: Nodes<RawEvent>,
     discussion: Option<RawDiscussion>,
+    review_threads: Option<RawReviewThreads>,
     base_ref_name: Option<String>,
     head_ref_name: Option<String>,
     #[serde(default)]
@@ -540,6 +658,7 @@ impl RawItem {
                 reviewers,
                 checks: self.status_check_rollup.map(|rollup| rollup.contexts.list().into_iter().map(RawContext::check).collect()).unwrap_or_default(),
                 discussion: self.discussion.map(RawDiscussion::details).unwrap_or_default(),
+                review_threads: self.review_threads.map(RawReviewThreads::details).unwrap_or_default(),
                 files: self
                     .files
                     .map(Nodes::list)
@@ -1034,6 +1153,52 @@ pub mod tests {
         assert!(discussion.has_older);
         let entries: Vec<_> = discussion.events.iter().map(|event| (event.kind, event.detail.as_deref())).collect();
         assert_eq!(entries, [("comment", None), ("review", Some("APPROVED"))]);
+    }
+
+    #[tokio::test]
+    async fn pull_review_threads_keep_the_original_hunk_and_location_when_outdated() {
+        let url = "https://github.com/acme/widgets/pull/42";
+        let comment_url = format!("{url}#discussion_r1");
+        let diff = "@@ -38,1 +40,1 @@\n-FROM old AS uv\n+FROM new AS uv";
+        let root = json!({
+            "id": "C_1", "author": { "login": "cy" }, "createdAt": "2026-01-01T04:00:00Z",
+            "body": "Sync the version in CI.", "url": comment_url, "diffHunk": diff
+        });
+        let mut reply = fake_pull();
+        reply["repository"]["issueOrPullRequest"]["reviewThreads"] = json!({
+            "pageInfo": { "hasPreviousPage": true },
+            "nodes": [{
+                "id": "RT_1", "path": "Dockerfile", "line": null, "startLine": null,
+                "originalLine": 40, "originalStartLine": 39, "isOutdated": true, "isResolved": true,
+                "comments": { "totalCount": 3, "nodes": [root, {
+                    "id": "C_2", "author": null, "createdAt": "2026-01-01T05:00:00Z",
+                    "body": "Updated.", "url": format!("{url}#discussion_r2"), "diffHunk": diff
+                }] }
+            }, {
+                "id": "RT_2", "path": "Dockerfile", "line": 45, "startLine": 44,
+                "originalLine": 40, "originalStartLine": 39, "isOutdated": false, "isResolved": false,
+                "comments": { "totalCount": 1, "nodes": [root] }
+            }, {
+                "id": "RT_3", "path": "README.md", "isOutdated": false, "isResolved": false,
+                "comments": { "totalCount": 0, "nodes": [] }
+            }]
+        });
+        let fake = Fake::new(vec![reply]);
+        let details = item(&fake, url, None).await.unwrap();
+        assert!(fake.sent()[0].0.contains("reviewThreads(last: 60)"));
+        let threads = &json!(details)["pull"]["reviewThreads"];
+        assert_eq!(threads["hasOlder"], true);
+        assert_eq!(threads["threads"].as_array().unwrap().len(), 2);
+        let outdated = &threads["threads"][0];
+        assert_eq!(outdated["isOutdated"], true);
+        assert_eq!(outdated["isResolved"], true);
+        assert_eq!((outdated["startLine"].as_i64(), outdated["line"].as_i64()), (Some(39), Some(40)));
+        assert_eq!(outdated["diffHunk"], diff);
+        assert_eq!(outdated["commentCount"], 3);
+        assert_eq!(outdated["comments"][0]["url"], comment_url);
+        assert_eq!(outdated["comments"][1]["body"], "Updated.");
+        let current = &threads["threads"][1];
+        assert_eq!((current["startLine"].as_i64(), current["line"].as_i64()), (Some(44), Some(45)));
     }
 
     #[tokio::test]

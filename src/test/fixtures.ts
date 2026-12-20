@@ -50,6 +50,7 @@ export const fakePull: FullItemDetails = {
       ],
       hasOlder: false,
     },
+    reviewThreads: { threads: [], hasOlder: false },
     files: [
       { path: 'src/picker.tsx', additions: 100, deletions: 0, changeType: 'added' },
       { path: 'src/app.tsx', additions: 12, deletions: 8, changeType: 'modified' },

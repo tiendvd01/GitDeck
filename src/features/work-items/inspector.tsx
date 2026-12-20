@@ -9,7 +9,7 @@ import ReactMarkdown from 'react-markdown'
 import rehypeRaw from 'rehype-raw'
 import rehypeSanitize from 'rehype-sanitize'
 import remarkGfm from 'remark-gfm'
-import { api, desktop, type Check as CheckRun, type IssueStatusUpdate, type ItemDetails, type ItemEvent, type Label, type MergeMethod, type Person, type PlanningStatus, type WorkItem } from '@/api'
+import { api, desktop, type Check as CheckRun, type IssueStatusUpdate, type ItemDetails, type ItemEvent, type Label, type MergeMethod, type Person, type PlanningStatus, type ReviewComment, type ReviewThread, type WorkItem } from '@/api'
 import { FormDialog } from '@/components/shared/form-dialog'
 import { FormField } from '@/components/shared/form-field'
 import { Notice } from '@/components/shared/notice'
@@ -323,10 +323,20 @@ function eventText(event: ItemEvent) {
   }
 }
 
-function Timeline({ events, repo, onOpenLink }: { events: ItemEvent[]; repo: string; onOpenLink: (url: string) => void }) {
-  if (!events.length) return <p className="text-xs text-muted-foreground">No activity yet.</p>
+type DiscussionProps = { events: ItemEvent[]; threads: ReviewThread[]; repo: string; onOpenLink: (url: string) => void }
+
+function discussionEntries(events: ItemEvent[], threads: ReviewThread[]) {
+  if (!threads.length) return events
+  const at = (entry: ItemEvent | ReviewThread) => 'at' in entry ? entry.at : entry.comments[0]?.at ?? ''
+  return [...events, ...threads].sort((a, b) => at(a).localeCompare(at(b)))
+}
+
+function Timeline({ events, threads, repo, onOpenLink }: DiscussionProps) {
+  const entries = discussionEntries(events, threads)
+  if (!entries.length) return <p className="text-xs text-muted-foreground">No activity yet.</p>
   return <ol aria-label="Timeline" className="flex flex-col gap-3">
-    {events.map(event => {
+    {entries.map(event => {
+      if ('comments' in event) return <li key={event.id}><ReviewThreadCard thread={event} repo={repo} onOpenLink={onOpenLink} /></li>
       const Icon = eventIcons[event.kind]
       return <li key={event.id} className="flex gap-2.5">
         {event.actor ? <UserAvatar name={event.actor} size={22} className="mt-px" /> : <span className="grid size-[22px] shrink-0 place-items-center"><Icon size={14} className="text-muted-foreground" /></span>}
@@ -343,26 +353,64 @@ function Timeline({ events, repo, onOpenLink }: { events: ItemEvent[]; repo: str
   </ol>
 }
 
-function Comments({ events, repo, onOpenLink }: { events: ItemEvent[]; repo: string; onOpenLink: (url: string) => void }) {
-  if (!events.length) return <p className="text-xs text-muted-foreground">No comments yet.</p>
+function CommentContent({ comment, repo, onOpenLink }: { comment: ItemEvent | ReviewComment; repo: string; onOpenLink: (url: string) => void }) {
+  const { actor, at, body, url } = comment
+  const review = 'kind' in comment && comment.kind === 'review'
+  const tone = review ? reviewTone[comment.detail ?? ''] : undefined
+  const time = <time dateTime={at} title={new Date(at).toLocaleString()}>{relativeTime(at).toLowerCase()}</time>
+  return <>
+    <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-xs">
+      {actor && <UserAvatar name={actor} size={20} />}
+      <span className="min-w-0 font-semibold wrap-anywhere">{actor ?? 'Someone'}</span>
+      {url ? <a href={url} className="text-muted-foreground hover:text-primary hover:underline"
+        onClick={event => { event.preventDefault(); onOpenLink(url) }}>{time}</a> : <span className="text-muted-foreground">{time}</span>}
+      {review && <span className="ml-auto inline-flex items-center gap-1 rounded-md bg-secondary px-1.5 py-0.5 text-[11px] text-secondary-foreground">
+        <span className={cn('size-1.5 rounded-full', tone?.className ?? 'bg-draft')} aria-hidden="true" />
+        <span className="first-letter:uppercase">{tone?.label ?? 'Reviewed'}</span>
+      </span>}
+    </div>
+    {body && <div className="mt-2"><Markdown text={body} repo={repo} onOpenLink={onOpenLink} /></div>}
+  </>
+}
+
+function ReviewThreadCard({ thread, repo, onOpenLink }: { thread: ReviewThread; repo: string; onOpenLink: (url: string) => void }) {
+  const { path, line, startLine, diffHunk, comments } = thread
+  const [showDiff, setShowDiff] = useState(false)
+  const diffId = useId()
+  const lineLabel = line === null ? null : startLine !== null && startLine !== line ? `Lines ${startLine}–${line}` : `Line ${line}`
+  const location = <>
+    <span className="min-w-0 truncate font-mono" title={path}>{path}</span>
+    {lineLabel && <span className="shrink-0 text-muted-foreground">{lineLabel}</span>}
+  </>
+  return <div className="min-w-0 rounded-lg border border-border-subtle bg-card text-card-foreground">
+    <div className="flex min-h-8 flex-wrap items-center gap-x-2 gap-y-1 border-b border-border-subtle px-3 py-1.5 text-xs">
+      {diffHunk ? <button type="button" aria-label={lineLabel ? `${path} ${lineLabel}` : path} aria-expanded={showDiff} aria-controls={showDiff ? diffId : undefined}
+        onClick={() => setShowDiff(open => !open)}
+        className="flex min-w-0 items-center gap-1.5 rounded-sm text-left outline-none hover:text-primary focus-visible:ring-2 focus-visible:ring-ring">
+        <ChevronRight size={13} aria-hidden="true" className={cn('shrink-0 text-muted-foreground', showDiff && 'rotate-90')} />
+        {location}
+      </button> : <div className="flex min-w-0 items-center gap-1.5">{location}</div>}
+      {thread.isOutdated && <Badge variant="warning">Outdated</Badge>}
+      {thread.isResolved && <Badge variant="success">Resolved</Badge>}
+    </div>
+    {showDiff && diffHunk && <PatchView id={diffId} path={path} patch={diffHunk} />}
+    <ol aria-label="Inline comments" className="divide-y divide-border-subtle">
+      {comments.map(comment => <li key={comment.id} className="px-3 py-2.5"><CommentContent comment={comment} repo={repo} onOpenLink={onOpenLink} /></li>)}
+    </ol>
+    {comments.length < thread.commentCount && comments[0] && <Button variant="link" size="inline" className="mx-3 mb-2 text-xs"
+      onClick={() => onOpenLink(comments[0].url)}>View remaining replies on GitHub</Button>}
+  </div>
+}
+
+function Comments({ events, threads, repo, onOpenLink }: DiscussionProps) {
+  const entries = discussionEntries(events, threads)
+  if (!entries.length) return <p className="text-xs text-muted-foreground">No comments yet.</p>
   return <ol aria-label="Comments and reviews" className="flex flex-col gap-2">
-    {events.slice().reverse().map(({ id, kind, actor, at, body, detail, url }) => {
-      const tone = kind === 'review' ? reviewTone[detail ?? ''] : undefined
-      const time = <time dateTime={at} title={new Date(at).toLocaleString()}>{relativeTime(at).toLowerCase()}</time>
-      return <li key={id} className="rounded-lg border border-border-subtle bg-card px-3 py-2.5 text-card-foreground">
-        <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-xs">
-          {actor && <UserAvatar name={actor} size={20} />}
-          <span className="min-w-0 font-semibold wrap-anywhere">{actor ?? 'Someone'}</span>
-          {url ? <a href={url} className="text-muted-foreground hover:text-primary hover:underline"
-            onClick={event => { event.preventDefault(); onOpenLink(url) }}>{time}</a> : <span className="text-muted-foreground">{time}</span>}
-          {kind === 'review' && <span className="ml-auto inline-flex items-center gap-1 rounded-md bg-secondary px-1.5 py-0.5 text-[11px] text-secondary-foreground">
-            <span className={cn('size-1.5 rounded-full', tone?.className ?? 'bg-draft')} aria-hidden="true" />
-            <span className="first-letter:uppercase">{tone?.label ?? 'Reviewed'}</span>
-          </span>}
-        </div>
-        {body && <div className="mt-2"><Markdown text={body} repo={repo} onOpenLink={onOpenLink} /></div>}
-      </li>
-    })}
+    {entries.slice().reverse().map(entry => 'comments' in entry
+      ? <li key={entry.id}><ReviewThreadCard thread={entry} repo={repo} onOpenLink={onOpenLink} /></li>
+      : <li key={entry.id} className="rounded-lg border border-border-subtle bg-card px-3 py-2.5 text-card-foreground">
+        <CommentContent comment={entry} repo={repo} onOpenLink={onOpenLink} />
+      </li>)}
   </ol>
 }
 
@@ -501,6 +549,10 @@ export function Inspector({ subject, info, compact = false, expanded, onToggleEx
 
   const isPull = subject.kind === 'pull_request'
   const pull = details?.pull ?? null
+  const threads = pull?.reviewThreads?.threads ?? []
+  const hasOlderThreads = pull?.reviewThreads?.hasOlder ?? false
+  const commentCount = (details?.comments ?? 0) + threads.reduce((total, thread) => total + thread.commentCount, 0)
+  const commentCountLabel = `${commentCount}${hasOlderThreads ? '+' : ''}`
   const summary = details?.summary
   const syncedPull = !details && synced?.kind === 'pull_request' && isOpen(synced) ? synced : null
   const approved = pull?.approved ?? (syncedPull?.reviewDecision === 'APPROVED')
@@ -625,8 +677,8 @@ export function Inspector({ subject, info, compact = false, expanded, onToggleEx
         </a>
         {/* Wraps: at the panel's narrowest the buttons of an open pull request do not fit one row. */}
         <div className="ml-auto flex flex-wrap items-center justify-end gap-1.5">
-        {details && <Button variant="ghost" size="sm" aria-label={`${details.comments} comments`} title="Show the timeline" onClick={() => setTab('timeline')}>
-          <MessageSquare size={14} />{details.comments}
+        {details && <Button variant="ghost" size="sm" aria-label={`${commentCountLabel} comments`} title="Show the timeline" onClick={() => setTab('timeline')}>
+          <MessageSquare size={14} />{commentCountLabel}
         </Button>}
         {isPull && state === 'draft' && <Button disabled={!details || busy} title="Mark this pull request ready for review on GitHub"
           onClick={() => void change(api.markReady, 'Marked ready for review.', undefined, 'open')}>
@@ -744,16 +796,21 @@ export function Inspector({ subject, info, compact = false, expanded, onToggleEx
           <SummarySection title="Checks" open={checksOpen} onToggle={() => setChecksOpen(open => !open)}>
             <ChecksList checks={pull.checks} onOpenLink={onOpenLink} />
           </SummarySection>
-          <SummarySection title={`Comments (${pull.discussion.events.length}${pull.discussion.hasOlder ? '+' : ''})`}
+          <SummarySection title={`Comments (${pull.discussion.events.length + threads.length}${pull.discussion.hasOlder || hasOlderThreads ? '+' : ''})`}
             open={commentsOpen} onToggle={() => setCommentsOpen(open => !open)}>
-            <Comments events={pull.discussion.events} repo={repo} onOpenLink={onOpenLink} />
-            {pull.discussion.hasOlder && <Button variant="link" size="inline" className="mt-2 text-xs" onClick={() => onOpenLink(details.url)}>
+            <Comments events={pull.discussion.events} threads={threads} repo={repo} onOpenLink={onOpenLink} />
+            {(pull.discussion.hasOlder || hasOlderThreads) && <Button variant="link" size="inline" className="mt-2 text-xs" onClick={() => onOpenLink(details.url)}>
               View older comments on GitHub
             </Button>}
           </SummarySection>
         </>}
       </>}
-      {tab === 'timeline' && details && <Timeline events={details.timeline} repo={repo} onOpenLink={onOpenLink} />}
+      {tab === 'timeline' && details && <>
+        <Timeline events={details.timeline} threads={threads} repo={repo} onOpenLink={onOpenLink} />
+        {hasOlderThreads && <Button variant="link" size="inline" className="self-start text-xs" onClick={() => onOpenLink(details.url)}>
+          View older comments on GitHub
+        </Button>}
+      </>}
       {tab === 'code' && details?.pull && <Files details={details} onOpenLink={onOpenLink} />}
       {loading && !details && !error && <p role="status" className="text-xs text-muted-foreground">Loading from GitHub…</p>}
     </div>

@@ -184,6 +184,45 @@ describe('pull request preview', () => {
     expect(onOpenLink).toHaveBeenCalledWith(fakePull.url)
   })
 
+  it('shows outdated inline review threads with replies and their original diffs', async () => {
+    const commentUrl = `${fakePull.url}#discussion_r42`
+    const { user, onOpenLink } = showLoaded(pullIn('open', {
+      discussion: { events: [], hasOlder: false },
+      reviewThreads: {
+        hasOlder: true,
+        threads: [{
+          id: 'RT_42', path: 'Dockerfile', line: 40, startLine: null, isOutdated: true, isResolved: true,
+          diffHunk: '@@ -39,1 +40,1 @@\n-FROM old AS uv\n+FROM new AS uv',
+          commentCount: 3,
+          comments: [
+            { id: 'C_1', actor: 'cy', at: '2026-01-01T04:00:00Z', url: commentUrl, body: 'Sync `setup-uv` with the Dockerfile.' },
+            { id: 'C_2', actor: 'ann', at: '2026-01-01T05:00:00Z', url: `${fakePull.url}#discussion_r43`, body: '**Updated** in CI.' },
+          ],
+        }],
+      },
+    }))
+    const header = await screen.findByRole('button', { name: '5+ comments' })
+    expect(screen.getByRole('button', { name: 'Comments (1+)' })).toBeVisible()
+    const comments = within(screen.getByRole('list', { name: 'Comments and reviews' }))
+    expect(comments.getByText('Outdated')).toBeVisible()
+    expect(comments.getByText('Resolved')).toBeVisible()
+    expect(comments.getByText('setup-uv', { selector: 'code' })).toBeVisible()
+    expect(comments.getByText('Updated', { selector: 'strong' })).toBeVisible()
+    expect(comments.queryByRole('table')).not.toBeInTheDocument()
+    await user.click(comments.getByRole('button', { name: 'Dockerfile Line 40' }))
+    const diff = within(comments.getByRole('table', { name: 'Changes in Dockerfile' }))
+    expect(diff.getByRole('cell', { name: '40' }).closest('tr')).toHaveTextContent('+FROM new AS uv')
+    await user.click(comments.getByRole('button', { name: 'View remaining replies on GitHub' }))
+    expect(onOpenLink).toHaveBeenCalledWith(commentUrl)
+    await user.click(screen.getByRole('button', { name: 'View older comments on GitHub' }))
+    expect(onOpenLink).toHaveBeenCalledWith(fakePull.url)
+
+    await user.click(header)
+    const timeline = within(screen.getByRole('list', { name: 'Timeline' }))
+    expect(timeline.getByText('Nice work')).toBeVisible()
+    expect(timeline.getByText('setup-uv', { selector: 'code' })).toBeVisible()
+  })
+
   it('shows Merge and syncs the repository even when the first reload still returns a draft', async () => {
     const { user, onNotice, onChanged } = show()
     await loaded()

@@ -62,6 +62,18 @@ export type ItemEvent = {
   detail: string | null
   url: string | null
 }
+export type ReviewComment = Pick<ItemEvent, 'id' | 'actor' | 'at'> & { body: string; url: string }
+export type ReviewThread = {
+  id: string
+  path: string
+  line: number | null
+  startLine: number | null
+  isOutdated: boolean
+  isResolved: boolean
+  diffHunk: string | null
+  comments: ReviewComment[]
+  commentCount: number
+}
 export type Check = { name: string; state: 'success' | 'failure' | 'pending' | 'skipped'; url: string | null }
 /** A changed file of a pull request; GitHub sends no patch for a binary file, a very large diff or a plain rename. */
 export type PullFilePatch = { path: string; patch: string | null }
@@ -78,6 +90,7 @@ export type PullDetails = {
   reviewers: { login: string; state: ReviewState | null }[]
   checks: Check[]
   discussion: { events: ItemEvent[]; hasOlder: boolean }
+  reviewThreads: { threads: ReviewThread[]; hasOlder: boolean }
   files: FileChange[]
   /** UNKNOWN while GitHub is still working it out. */
   mergeable: 'MERGEABLE' | 'CONFLICTING' | 'UNKNOWN'
