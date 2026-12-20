@@ -51,6 +51,11 @@ Build a macOS app bundle locally.
 npm run tauri -- build --debug --bundles app
 ~~~
 
+In GitHub Actions, run **Build desktop installers** manually or push a version tag such as `v0.1.0`. Download the installers from the run's **Artifacts** section.
+
+- `GitDeck-macOS-universal` contains a `.dmg` with an ad hoc-signed app for Apple Silicon and Intel Macs.
+- `GitDeck-Linux-x86_64` contains `.deb` and `.AppImage` installers built on Ubuntu 22.04. After extracting the artifact, run `chmod +x ./*.AppImage` in the directory containing the AppImage before launching it.
+
 ## Frontend components
 
 GitDeck uses shadcn/ui with Tailwind CSS, and [Motion](https://motion.dev) (`motion/react`) for animation. Edit `src/styles.css` to change the shared colors for the light and dark themes, the accent colors, typography, and corner radius. Edit `src/components/ui` for shared control styles and variants, or `src/components/shared` for compositions such as search fields and form dialogs. Screen-specific components live in `src/features`. The shadcn CLI uses `components.json` when adding components.
