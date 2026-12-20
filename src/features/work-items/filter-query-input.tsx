@@ -67,6 +67,9 @@ export function FilterQueryInput({ fields, value, inputRef, onApply, label, form
   const [applyError, setApplyError] = useState<string | null>(null)
   const restoreCaret = useRef<number | null>(null)
   const activeOption = useRef<HTMLLIElement>(null)
+  const list = useRef<HTMLUListElement>(null)
+  const textMeasure = useRef<CanvasRenderingContext2D | null>(null)
+  const [listLeft, setListLeft] = useState(0)
   const listId = useId()
 
   useEffect(() => {
@@ -94,6 +97,16 @@ export function FilterQueryInput({ fields, value, inputRef, onApply, label, form
     inputRef.current?.setSelectionRange(restoreCaret.current, restoreCaret.current)
     restoreCaret.current = null
   })
+  // Anchor the suggestions under the token being completed, kept inside the field.
+  useLayoutEffect(() => {
+    const input = inputRef.current
+    if (!expanded || !input || !list.current) return
+    const context = textMeasure.current ??= document.createElement('canvas').getContext('2d')
+    if (!context) return
+    context.font = getComputedStyle(input).font
+    const left = input.offsetLeft + context.measureText(draft.slice(0, completion.start)).width - input.scrollLeft
+    setListLeft(Math.max(0, Math.min(left, (input.offsetParent?.clientWidth ?? 0) - list.current.offsetWidth)))
+  }, [expanded, draft, completion.start, inputRef])
   useEffect(() => {
     activeOption.current?.scrollIntoView({ block: 'nearest' })
   }, [activeIndex])
@@ -172,8 +185,8 @@ export function FilterQueryInput({ fields, value, inputRef, onApply, label, form
         inputRef.current?.focus()
         apply('')
       }}><X size={14} /></IconButton>}
-      {expanded && <ul id={listId} role="listbox" aria-label={field ? field.label + ' values' : 'Filter fields'}
-        className="absolute top-full left-0 z-30 mt-1 max-h-[min(16rem,40vh)] w-64 max-w-full overflow-y-auto rounded-lg border bg-popover p-1 text-popover-foreground shadow-lg">
+      {expanded && <ul ref={list} id={listId} role="listbox" aria-label={field ? field.label + ' values' : 'Filter fields'}
+        style={{ left: listLeft }} className="absolute top-full z-30 mt-1 max-h-[min(16rem,40vh)] w-64 max-w-full overflow-y-auto rounded-lg border bg-popover p-1 text-popover-foreground shadow-lg">
         {suggestions.map(({ label, icon: Icon, ...option }, index) => <li key={option.text}
           id={listId + '-' + index} ref={index === activeIndex ? activeOption : undefined}
           role="option" aria-selected={index === activeIndex}
