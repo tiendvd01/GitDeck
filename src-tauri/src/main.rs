@@ -886,7 +886,7 @@ fn app_menu(app: &AppHandle) -> tauri::Result<tauri::menu::Menu<tauri::Wry>> {
         .find(|entry| entry.text().is_ok_and(|text| text == "View"));
     if let Some(view) = view {
         view.prepend_items(&[
-            &item("toggle-sidebar", "Toggle Sidebar", "Ctrl+Cmd+S")?,
+            &item("toggle-sidebar", "Toggle Sidebar", "Cmd+B")?,
             &item("toggle-panel", "Toggle Detail Panel", "Alt+Cmd+I")?,
             &PredefinedMenuItem::separator(app)?,
         ])?;

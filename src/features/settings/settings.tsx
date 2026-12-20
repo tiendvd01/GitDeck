@@ -74,7 +74,7 @@ const shortcutGroups: { title: string; rows: [string, string[]][] }[] = [
   ] },
   { title: 'Window', rows: [
     ['Open or close the detail panel', [keys('⌥', '⌘', 'I')]],
-    ['Collapse or expand the sidebar', [keys('⌃', '⌘', 'S')]],
+    ['Collapse or expand the sidebar', [keys('⌘', 'B')]],
     ['Shrink an expanded preview, close the detail panel or settings', ['esc']],
     ['Zoom in / zoom out / actual size', [keys('⌘', '='), 'or', keys('⌘', '-'), 'or', keys('⌘', '0')]],
   ] },

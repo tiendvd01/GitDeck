@@ -193,7 +193,7 @@ export function WorkspaceToolbar({ title, subtitle, actions, syncing, canSync, u
   const SidebarIcon = sidebarExpanded ? PanelLeftClose : PanelLeftOpen
   return <header data-tauri-drag-region className={cn('flex h-[52px] shrink-0 items-center gap-2.5 border-b bg-muted pr-3',
     overlayTitleBar ? 'pl-[max(18px,calc(96px-var(--workspace-sidebar-width)))]' : 'pl-[18px]')}>
-    <IconButton className="-ml-2" label={sidebarLabel} title={`${sidebarLabel} (${keys('⌃', '⌘', 'S')})`}
+    <IconButton className="-ml-2" label={sidebarLabel} title={`${sidebarLabel} (${keys('⌘', 'B')})`}
       aria-expanded={sidebarExpanded} aria-controls="workspace-sidebar" onClick={onToggleSidebar}>
       <SidebarIcon size={15} aria-hidden="true" />
     </IconButton>

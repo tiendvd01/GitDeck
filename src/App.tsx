@@ -541,7 +541,7 @@ export function App() {
     ...itemCommands,
     ...(undoLast.current ? [{ id: 'undo', title: 'Undo the last archive or snooze', keys: keys('⌘', 'Z'), run: undoLast.current }] : []),
     ...(data.repositories.length || mode === 'board' ? [{ id: 'sync', title: 'Sync now', keys: keys('⌘', 'R'), run: syncAll }] : []),
-    ...(settingsPage ? [] : [{ id: 'toggle-sidebar', title: layout.sidebar ? 'Collapse sidebar' : 'Expand sidebar', keys: keys('⌃', '⌘', 'S'), run: () => setLayout({ sidebar: !layout.sidebar }) }]),
+    ...(settingsPage ? [] : [{ id: 'toggle-sidebar', title: layout.sidebar ? 'Collapse sidebar' : 'Expand sidebar', keys: keys('⌘', 'B'), run: () => setLayout({ sidebar: !layout.sidebar }) }]),
     { id: 'palette', title: 'Command palette', keys: keys('⌘', 'K'), run: () => setPaletteOpen(true) },
     ...(Object.keys(settingsPages) as SettingsPage[]).map(name => ({
       id: name === 'appearance' ? 'settings' : `settings-${name}`, title: `Settings: ${settingsPages[name].title}`,
@@ -596,7 +596,7 @@ export function App() {
     }
     if (mod && !event.altKey && !event.shiftKey && key === 'f') { event.preventDefault(); search.current?.focus(); search.current?.select(); return }
     if (mod && event.altKey && event.code === 'KeyI') { command('toggle-panel'); return }
-    if ((isMac ? event.metaKey && event.ctrlKey : event.ctrlKey && !event.altKey) && event.code === 'KeyS') { command('toggle-sidebar'); return }
+    if (mod && !event.altKey && !event.shiftKey && key === 'b') { command('toggle-sidebar'); return }
     if (event.key === 'Escape') {
       if (snoozeOpen) return
       if (expanded && preview) { event.preventDefault(); setExpanded(false); return }

@@ -528,6 +528,7 @@ describe('Command palette', () => {
     for (const title of ['Archive', 'Unarchive', 'Snooze…', 'Pin', 'Mark as read', 'Open on GitHub', 'Undo the last archive or snooze']) expect(titles).not.toContain(title)
     for (const title of ['Go to Inbox', 'Go to Board', 'Go to Snoozed', 'Sync now', 'Collapse sidebar', 'Settings: Appearance', 'Settings: Repositories']) expect(titles).toContain(title)
     expect(screen.getByText('Sync now').closest('[role=option]')).toHaveTextContent('Ctrl+R')
+    expect(screen.getByText('Collapse sidebar').closest('[role=option]')).toHaveTextContent('Ctrl+B')
   })
 
   it('offers the commands for the selected item, and Unarchive once it is archived', async () => {
@@ -606,10 +607,10 @@ describe('macOS menu bar', () => {
   it('toggles the sidebar once when a shortcut reaches both the key handler and the menu', async () => {
     await renderApp()
     expect(sidebar()).toBeInTheDocument()
-    mod('s', { code: 'KeyS' })
+    mod('b')
     act(() => chooseMenu('toggle-sidebar'))
     expect(screen.getByRole('button', { name: 'Expand sidebar', expanded: false })).toBeInTheDocument()
-    mod('s', { code: 'KeyS' })
+    mod('b')
     expect(screen.getByRole('button', { name: 'Collapse sidebar', expanded: true })).toBeInTheDocument()
   })
 

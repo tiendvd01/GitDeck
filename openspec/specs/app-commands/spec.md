@@ -69,5 +69,5 @@ Trên macOS, thanh menu SHALL có: mục Settings… trong menu tên app; một 
 
 #### Scenario: Phím tắt chỉ chạy lệnh một lần
 
-- **WHEN** người dùng macOS nhấn `⌃⌘S` khi sidebar đang hiện
+- **WHEN** người dùng macOS nhấn `⌘B` khi sidebar đang hiện
 - **THEN** sidebar ẩn đi và ở trạng thái ẩn, không bị bật lại ngay
