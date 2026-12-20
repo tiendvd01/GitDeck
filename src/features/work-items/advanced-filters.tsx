@@ -15,7 +15,7 @@ export function advancedFilterCount(filters: WorkFilters) {
   ).length + Number(filters.status !== 'open' && filters.status !== 'closed' && filters.status !== 'all')
 }
 
-function filterFields(items: WorkItem[], repositories: Repository[], login: string | null, statusApplies: boolean): FilterField[] {
+function filterFields(items: WorkItem[], repositories: Repository[], login: string | null, statusApplies: boolean, assigneeApplies: boolean): FilterField[] {
   const values = (entries: (string | null | undefined)[]) => [...new Set(entries.filter((entry): entry is string => !!entry))]
     .sort((a, b) => a.localeCompare(b))
   const people = (entries: (string | null | undefined)[]) => [...(login ? ['@me'] : []), ...values(entries)]
@@ -24,7 +24,7 @@ function filterFields(items: WorkItem[], repositories: Repository[], login: stri
     { key: 'repo', label: 'Repository', icon: GitBranch, values: values(repositories.map(repo => repo.slug)) },
     { key: 'is', label: 'Is', icon: CircleDot, values: ['issue', 'pr', ...(statusApplies ? localFilterValues.states : []), 'locked', 'unlocked'] },
     ...(statusApplies ? [{ key: 'state', label: 'State', icon: CircleDot, values: localFilterValues.states }] : []),
-    { key: 'assignee', label: 'Assignee', icon: User, values: people(items.flatMap(item => item.assignees)) },
+    ...(assigneeApplies ? [{ key: 'assignee', label: 'Assignee', icon: User, values: people(items.flatMap(item => item.assignees)) }] : []),
     { key: 'author', label: 'Author', icon: User, values: people(items.map(item => item.author)) },
     { key: 'label', label: 'Label', icon: Tag, values: values(items.flatMap(item => item.labels)) },
     { key: 'type', label: 'Issue type', icon: ListFilter, values: values(items.map(item => item.filterMetadata?.issueType)) },
@@ -34,26 +34,27 @@ function filterFields(items: WorkItem[], repositories: Repository[], login: stri
     { key: 'status', label: 'Checks', icon: CircleDot, values: localFilterValues.checks },
     { key: 'base', label: 'Base branch', icon: GitBranch, values: values(items.map(item => item.baseRef)) },
     { key: 'head', label: 'Head branch', icon: GitBranch, values: values(items.map(item => item.filterMetadata?.headRef)) },
-    { key: 'no', label: 'Missing field', icon: ListFilter, values: localFilterValues.missing },
+    { key: 'no', label: 'Missing field', icon: ListFilter, values: localFilterValues.missing.filter(field => assigneeApplies || field !== 'assignee') },
     { key: 'reason', label: 'Issue close reason', icon: ListFilter, values: localFilterValues.reasons },
     { key: 'sort', label: 'Sort', icon: ListFilter, values: localFilterValues.sorts },
     ...localFilterValues.dates.map(key => ({ key, label: key[0].toUpperCase() + key.slice(1), icon: CalendarDays, values: [today] })),
   ]
 }
 
-export function AdvancedFilters({ id, items, repositories, login, statusApplies, filters, onSearchGitHub, serializedQuery, onApplyQuery }: {
+export function AdvancedFilters({ id, items, repositories, login, statusApplies, assigneeApplies, filters, onSearchGitHub, serializedQuery, onApplyQuery }: {
   id: string
   items: WorkItem[]
   repositories: Repository[]
   login: string | null
   statusApplies: boolean
+  assigneeApplies: boolean
   filters: WorkFilters
   onSearchGitHub: (query: string) => void
   serializedQuery: string
   onApplyQuery: (query: string) => FilterApplyResult
 }) {
   const inputRef = useRef<HTMLInputElement>(null)
-  const fields = useMemo(() => filterFields(items, repositories, login, statusApplies), [items, repositories, login, statusApplies])
+  const fields = useMemo(() => filterFields(items, repositories, login, statusApplies, assigneeApplies), [items, repositories, login, statusApplies, assigneeApplies])
   const invalidRange = !!filters.from && !!filters.to && filters.from > filters.to
   return <div id={id} role="group" aria-label="Advanced filters"
     className="flex min-w-0 flex-col gap-1.5 border-t border-border-subtle px-4 py-2.5">

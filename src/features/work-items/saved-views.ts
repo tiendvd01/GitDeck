@@ -1,6 +1,6 @@
 import { useCallback, useState } from 'react'
 import type { Repository } from '@/api'
-import { defaultFilters, inboxViews, type InboxView, type WorkFilters } from './triage'
+import { defaultFilters, filtersForView, inboxViews, type InboxView, type WorkFilters } from './triage'
 
 /*
  * Saved views: the filters of the list under a name, kept on this device. Repositories are stored
@@ -70,7 +70,7 @@ export function resolveRepositoryIds(repositorySlugs: readonly string[], reposit
 
 /** What selecting a saved view sets. Only currently connected repositories can be selected. */
 export function savedViewState(saved: SavedView, repositories: Repository[]): ViewState {
-  return { view: saved.view, query: saved.query, filters: saved.filters, repositoryIds: resolveRepositoryIds(saved.repositories, repositories) }
+  return { view: saved.view, query: saved.query, filters: filtersForView(saved.filters, saved.view), repositoryIds: resolveRepositoryIds(saved.repositories, repositories) }
 }
 
 /** Whether the list shows exactly what the saved view sets. */

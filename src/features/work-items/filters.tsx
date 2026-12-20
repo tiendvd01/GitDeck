@@ -1,5 +1,5 @@
-import { useId, useState, type RefObject } from 'react'
-import { BookmarkPlus, ChevronDown, ListFilter } from 'lucide-react'
+import { useEffect, useId, useRef, useState, type RefObject } from 'react'
+import { BookmarkPlus, Check, ChevronDown, ListFilter } from 'lucide-react'
 import type { Repository, WorkItem } from '@/api'
 import { FormDialog, type FormDialogState } from '@/components/shared/form-dialog'
 import { FormField } from '@/components/shared/form-field'
@@ -7,7 +7,7 @@ import { SearchInput } from '@/components/shared/search-input'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
-import { NativeSelect } from '@/components/ui/native-select'
+import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover'
 import { ToggleGroup, ToggleGroupItem } from '@/components/ui/toggle-group'
 import { keys } from '@/lib/platform'
 import { cn } from '@/lib/utils'
@@ -15,31 +15,94 @@ import { AdvancedFilters, advancedFilterCount } from './advanced-filters'
 import type { FilterApplyResult } from './filter-query-input'
 import { filterQuery } from './github-search'
 import { defaultFilters, isActiveFilter, type StatusScope, type WorkFilters } from './triage'
+import { UserAvatar } from './work-item-meta'
 
 const statusLabels = { open: 'Open', closed: 'Closed', all: 'All' } as const
 
-function FilterField({ label, placeholder, value, options, onChange }: {
+function FilterField({ label, placeholder, value, options, showAvatar, onChange }: {
   label: string
   placeholder: string
   value: string
   options: string[]
+  showAvatar?: boolean
   onChange: (value: string) => void
 }) {
-  return <label className="flex min-w-0 items-center gap-2 text-xs font-medium text-muted-foreground">
-    <span>{label}</span>
-    <NativeSelect className="w-24 max-w-full truncate font-normal" value={value} onChange={event => onChange(event.target.value)}>
-      <option value="">{placeholder}</option>
-      {value && !options.includes(value) && <option value={value}>{value}</option>}
-      {options.map(option => <option key={option} value={option}>{option}</option>)}
-    </NativeSelect>
-  </label>
+  const [open, setOpen] = useState(false)
+  const [search, setSearch] = useState('')
+  const [highlighted, setHighlighted] = useState<string | null>(null)
+  const id = useId()
+  const listId = `${id}-options`
+  const activeOption = useRef<HTMLLIElement>(null)
+  const term = search.trim().toLowerCase()
+  const choices = value && !options.includes(value) ? ['', value, ...options] : ['', ...options]
+  const matches = choices.filter(option => (option || placeholder).toLowerCase().includes(term))
+  const activeIndex = highlighted === null ? -1 : matches.indexOf(highlighted)
+
+  useEffect(() => {
+    activeOption.current?.scrollIntoView({ block: 'nearest' })
+  }, [activeIndex, highlighted])
+
+  const select = (option: string) => {
+    onChange(option)
+    setOpen(false)
+  }
+  const renderOption = (option: string) => <>
+    {showAvatar && option && <span aria-hidden="true" className="inline-flex shrink-0"><UserAvatar name={option} size={16} /></span>}
+    <span className="min-w-0 flex-1 truncate" title={option || placeholder}>{option || placeholder}</span>
+  </>
+
+  return <div className="flex min-w-0 items-center gap-2 text-xs font-medium text-muted-foreground">
+    <span id={`${id}-label`}>{label}</span>
+    <Popover open={open} onOpenChange={next => {
+      setOpen(next)
+      if (next) { setSearch(''); setHighlighted(null) }
+    }}>
+      <PopoverTrigger asChild>
+        <Button aria-label={`${label} ${value || placeholder}`} className={cn('h-7 min-w-0 shrink justify-start border-input px-2.5 text-left font-normal', showAvatar ? 'w-32' : 'w-24')}>
+          {renderOption(value)}
+          <ChevronDown size={13} aria-hidden="true" className="text-muted-foreground" />
+        </Button>
+      </PopoverTrigger>
+      <PopoverContent align="start" aria-label={`${label} filter`}
+        className="flex max-h-(--radix-popover-content-available-height) w-56 max-w-(--radix-popover-content-available-width) flex-col gap-1.5 p-1.5">
+        <SearchInput role="combobox" aria-label={`Search ${label.toLowerCase()}s`} aria-autocomplete="list" aria-expanded="true"
+          aria-controls={listId} aria-activedescendant={activeIndex >= 0 ? `${listId}-${activeIndex}` : undefined}
+          placeholder={`Search ${label.toLowerCase()}s…`} autoComplete="off" spellCheck={false}
+          containerClassName="h-7 shrink-0" value={search} onChange={event => {
+            setSearch(event.target.value)
+            setHighlighted(null)
+          }}
+          onKeyDown={event => {
+            if (event.nativeEvent.isComposing) return
+            if ((event.key === 'ArrowDown' || event.key === 'ArrowUp') && matches.length) {
+              event.preventDefault()
+              const step = event.key === 'ArrowDown' ? 1 : -1
+              const next = activeIndex < 0 ? (step > 0 ? 0 : matches.length - 1) : (activeIndex + step + matches.length) % matches.length
+              setHighlighted(matches[next])
+            } else if (event.key === 'Enter' && (activeIndex >= 0 || (term && matches.length === 1))) {
+              event.preventDefault()
+              select(matches[Math.max(0, activeIndex)])
+            }
+          }} />
+        <ul id={listId} role="listbox" aria-labelledby={`${id}-label`} className="min-h-0 max-h-60 overflow-y-auto overscroll-contain">
+          {matches.map((option, index) => <li key={option} id={`${listId}-${index}`} role="option" aria-selected={option === value}
+            ref={index === activeIndex ? activeOption : undefined} onMouseDown={event => event.preventDefault()} onClick={() => select(option)}
+            className={cn('flex min-h-7 cursor-pointer items-center gap-2 rounded-md px-2 py-1 text-[13px] hover:bg-accent', index === activeIndex && 'bg-accent')}>
+            {renderOption(option)}
+            {option === value && <Check size={13} aria-hidden="true" className="shrink-0 text-primary" />}
+          </li>)}
+        </ul>
+        {!matches.length && <p role="status" className="px-2 pb-2 text-center text-xs text-muted-foreground">No matches</p>}
+      </PopoverContent>
+    </Popover>
+  </div>
 }
 
 export function activeFilterCount(filters: WorkFilters) {
   return (Object.keys(defaultFilters) as (keyof WorkFilters)[]).filter(key => isActiveFilter(filters, key)).length
 }
 
-export function FilterBar({ searchRef, query, onSearch, busy, filters, onChange, labels, assignees, statusApplies, items, repositories, login,
+export function FilterBar({ searchRef, query, onSearch, busy, filters, onChange, labels, assignees, assigneeApplies, statusApplies, items, repositories, login,
   repoSlugs, onSaveView, onSearchGitHub, onApplyQuery }: {
   searchRef: RefObject<HTMLInputElement>
   query: string
@@ -49,6 +112,7 @@ export function FilterBar({ searchRef, query, onSearch, busy, filters, onChange,
   onChange: (filters: WorkFilters) => void
   labels: string[]
   assignees: string[]
+  assigneeApplies: boolean
   statusApplies: boolean
   items: WorkItem[]
   repositories: Repository[]
@@ -80,7 +144,7 @@ export function FilterBar({ searchRef, query, onSearch, busy, filters, onChange,
         {Object.entries(statusLabels).map(([value, label]) => <ToggleGroupItem key={value} value={value}>{label}</ToggleGroupItem>)}
       </ToggleGroup> : <span className="text-xs text-muted-foreground">All statuses</span>}
       <FilterField label="Label" placeholder="All labels" value={filters.label} options={labels} onChange={label => onChange({ ...filters, label })} />
-      <FilterField label="Assignee" placeholder="Anyone" value={filters.assignee} options={assignees} onChange={assignee => onChange({ ...filters, assignee })} />
+      {assigneeApplies && <FilterField label="Assignee" placeholder="Anyone" value={filters.assignee} options={assignees} showAvatar onChange={assignee => onChange({ ...filters, assignee })} />}
       <div className="ml-auto flex items-center gap-1">
         <Button type="button" aria-expanded={expanded} aria-controls={expanded ? advancedId : undefined}
           variant={expanded || activeAdvanced ? 'default' : 'outline'} onClick={() => setExpanded(open => !open)}>
@@ -94,7 +158,7 @@ export function FilterBar({ searchRef, query, onSearch, busy, filters, onChange,
         </Button>
       </div>
     </div>
-    {expanded && <AdvancedFilters id={advancedId} items={items} repositories={repositories} login={login} statusApplies={statusApplies}
+    {expanded && <AdvancedFilters id={advancedId} items={items} repositories={repositories} login={login} statusApplies={statusApplies} assigneeApplies={assigneeApplies}
       filters={filters} onSearchGitHub={onSearchGitHub} onApplyQuery={onApplyQuery}
       serializedQuery={filterQuery(query, filters, statusApplies, repoSlugs)} />}
   </div>

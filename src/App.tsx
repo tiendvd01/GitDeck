@@ -16,7 +16,7 @@ import { Inspector, type PreviewSubject, type TriageAction } from '@/features/wo
 import { WorkList, type ListTriage } from '@/features/work-items/list'
 import { ProjectBoardControls, ProjectBoardView, useProjectBoard } from '@/features/work-items/project-board'
 import { isSavedViewShown, resolveRepositoryIds, savedViewNameProblem, savedViewState, toSavedView, useSavedViews, type SavedView } from '@/features/work-items/saved-views'
-import { defaultFilters, describe, groupItems, inboxViews, inView, isOpen, matchesFilters, usesStatus, type InboxView, type ItemInfo, type WorkFilters } from '@/features/work-items/triage'
+import { defaultFilters, describe, filtersForView, groupItems, inboxViews, inView, isOpen, matchesFilters, usesAssignee, usesStatus, type InboxView, type ItemInfo, type WorkFilters } from '@/features/work-items/triage'
 import { CommandPalette, type Command } from '@/features/workspace/command-palette'
 import type { GitHubAccountList } from '@/features/workspace/github-account-menu'
 import { WorkspaceSidebar, WorkspaceToolbar, type Mode, type ViewCount } from '@/features/workspace/layout'
@@ -99,7 +99,7 @@ export function App() {
   const [settingsPage, setSettingsPage] = useState<SettingsPage | null>(null)
   const [paletteOpen, setPaletteOpen] = useState(false)
   const [query, setQuery] = useState('')
-  const [filters, setFilters] = useState<WorkFilters>(defaultFilters)
+  const [requestedFilters, setFilters] = useState<WorkFilters>(defaultFilters)
   const [savedViews, updateSavedViews] = useSavedViews()
   const [modal, setModal] = useState<Modal | null>(null)
   const [notice, setNotice] = useState<NoticeData | null>(null)
@@ -178,9 +178,12 @@ export function App() {
     return result
   }, [infos])
 
+  const assigneeApplies = usesAssignee(view)
+  const filters = useMemo(() => filtersForView(requestedFilters, view), [requestedFilters, view])
   const appliedQuery = useDeferredValue(query)
-  const appliedFilters = useDeferredValue(filters)
-  const filteringItems = query !== appliedQuery || filters !== appliedFilters || layout.repositorySlugs !== appliedRepositorySlugs
+  const deferredFilters = useDeferredValue(requestedFilters)
+  const appliedFilters = useMemo(() => filtersForView(deferredFilters, view), [deferredFilters, view])
+  const filteringItems = query !== appliedQuery || requestedFilters !== deferredFilters || layout.repositorySlugs !== appliedRepositorySlugs
   const listed = useMemo(() => infos.filter(info => inView(info, view) && matchesFilters(info, appliedQuery, appliedFilters, appliedRepositoryIds, usesStatus(view))),
     [infos, view, appliedQuery, appliedFilters, appliedRepositoryIds])
   const groups = useMemo(() => groupItems(listed, view, appliedFilters.sort), [listed, view, appliedFilters.sort])
@@ -705,8 +708,11 @@ export function App() {
   const labels = useMemo(() => [...new Set(data.items.flatMap(item => item.labels))].sort(), [data.items])
   const assignees = useMemo(() => [...new Set(data.items.flatMap(item => item.assignees))].sort(), [data.items])
   const filtering = !!appliedQuery.trim() || activeFilterCount(appliedFilters) > 0 || appliedRepositoryIds.size > 0
+  const changeFilters = (next: WorkFilters) => setFilters(current => assigneeApplies ? next : {
+    ...next, assignee: current.assignee, missingAssignee: current.missingAssignee,
+  })
   const clearRepositories = () => setLayout({ repositorySlugs: [] })
-  const resetFilters = () => { setQuery(''); setFilters(defaultFilters); clearRepositories() }
+  const resetFilters = () => { setQuery(''); changeFilters(defaultFilters); clearRepositories() }
   const toggleRepository = (slug: string) => {
     setLayout(current => {
       const selected = new Set(current.mode === 'list' ? current.repositorySlugs : [])
@@ -718,6 +724,7 @@ export function App() {
     const parsed = parseFilterQuery(source, login)
     if ('error' in parsed) return parsed
     if (source.trim() && !usesStatus(view) && parsed.filters.status !== 'all') return { error: 'This view includes every item state.' }
+    if (!assigneeApplies && (parsed.filters.assignee || parsed.filters.missingAssignee)) return { error: 'Assignee filters are available in other Inbox views.' }
     const repositorySlugs: string[] = []
     for (const slug of parsed.repos) {
       const repository = data.repositories.find(repo => repo.slug.toLowerCase() === slug)
@@ -725,7 +732,7 @@ export function App() {
       repositorySlugs.push(repository.slug)
     }
     setQuery(parsed.query)
-    setFilters(parsed.filters)
+    changeFilters(parsed.filters)
     setLayout({ repositorySlugs })
     return { value: filterQuery(parsed.query, parsed.filters, usesStatus(view), repositorySlugs) }
   }
@@ -806,7 +813,7 @@ export function App() {
             sidebarExpanded={layout.sidebar} onToggleSidebar={() => setLayout({ sidebar: !layout.sidebar })} />
           {failed.length > 0 && <SyncBanner failed={failed} syncing={isSyncing} onRetry={() => void sync()} onOpenRepositories={() => openSettings('repositories')} />}
           {mode === 'list' && <FilterBar searchRef={search} query={query} onSearch={setQuery} busy={filteringItems}
-            filters={filters} onChange={setFilters} labels={labels} assignees={assignees} statusApplies={usesStatus(view)}
+            filters={filters} onChange={changeFilters} labels={labels} assignees={assignees} assigneeApplies={assigneeApplies} statusApplies={usesStatus(view)}
             items={data.items} repositories={data.repositories} login={login}
             repoSlugs={repoSlugs} onApplyQuery={applyFilterQuery}
             onSearchGitHub={custom => openLink(githubSearchUrl(custom, query, filters, view, repoSlugs))}
