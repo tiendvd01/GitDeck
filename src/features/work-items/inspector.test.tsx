@@ -101,6 +101,60 @@ describe('pull request preview', () => {
     expect(comment).toHaveTextContent(/bob.*Nice work/)
   })
 
+  it('renders collapsible HTML release notes alongside Markdown in the PR description', async () => {
+    const releaseUrl = 'https://github.com/astral-sh/uv/releases'
+    const body = [
+      'Bumps **uv** to 0.13.15. See #12.',
+      '',
+      [
+        `<details> <summary>Release notes</summary> <p><a href="${releaseUrl}">uv releases</a></p>`,
+        '<blockquote> <h2>0.13.15</h2> <ul><li>Update Python builds</li></ul> <pre lang="sh"><code>uv --version</code></pre>',
+        '<table><thead><tr><th>Platform</th></tr></thead><tbody><tr><td>macOS</td></tr></tbody></table>',
+        '<!-- raw HTML omitted --> </blockquote> </details>',
+        '<details> <summary>Commits</summary> <ul><li>Bump version</li></ul> </details> <br />',
+      ].join(' '),
+    ].join('\n')
+    const { user, onOpenLink } = showLoaded({ ...fakePull, summary: { ...fakePull.summary, body } })
+    await loaded()
+
+    const notes = screen.getByText('Release notes', { selector: 'summary' })
+    const commits = screen.getByText('Commits', { selector: 'summary' })
+    expect(notes.closest('details')).not.toHaveAttribute('open')
+    expect(commits.closest('details')).not.toHaveAttribute('open')
+    await user.click(notes)
+    expect(notes.closest('details')).toHaveAttribute('open')
+    expect(commits.closest('details')).not.toHaveAttribute('open')
+    expect(screen.getByRole('heading', { name: '0.13.15' })).toBeVisible()
+    expect(screen.getByText('Update Python builds', { selector: 'li' })).toBeVisible()
+    expect(screen.getByText('uv --version', { selector: 'pre code' })).toBeVisible()
+    expect(within(screen.getByRole('table')).getByRole('cell', { name: 'macOS' })).toBeVisible()
+    expect(screen.getByText('uv', { selector: 'strong' })).toBeVisible()
+    expect(screen.getByRole('link', { name: '#12' })).toHaveAttribute('href', 'https://github.com/acme/widgets/issues/12')
+    await user.click(screen.getByRole('link', { name: 'uv releases' }))
+    expect(onOpenLink).toHaveBeenCalledWith(releaseUrl)
+  })
+
+  it('filters active HTML and images out of PR descriptions', async () => {
+    const body = [
+      '<details open> <summary>Release notes</summary>',
+      '<p onclick="return false" style="display:none">Visible notes</p>',
+      '<script type="text/plain">Hidden script content</script>',
+      '<picture><source srcset="https://example.com/image.webp"><img src="https://example.com/image.png" alt="External image"></picture>',
+      '</details>',
+    ].join(' ')
+    showLoaded({ ...fakePull, summary: { ...fakePull.summary, body } })
+    await loaded()
+
+    const details = screen.getByText('Release notes', { selector: 'summary' }).closest('details')!
+    expect(details).toHaveAttribute('open')
+    const notes = within(details).getByText('Visible notes')
+    expect(notes).toBeVisible()
+    expect(notes).not.toHaveAttribute('onclick')
+    expect(notes).not.toHaveAttribute('style')
+    expect(details.querySelector('script, picture, source, img')).toBeNull()
+    expect(details).not.toHaveTextContent('Hidden script content')
+  })
+
   it('lists checks with links', async () => {
     const { user, onOpenLink } = show()
     await loaded()

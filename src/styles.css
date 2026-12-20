@@ -109,6 +109,7 @@
   .work-markdown h1 { @apply text-base; }
   .work-markdown h2 { @apply text-sm; }
   .work-markdown a { @apply text-primary underline underline-offset-2 focus-visible:outline-ring; }
+  .work-markdown summary { @apply cursor-pointer font-medium text-foreground; }
   .work-markdown blockquote { @apply border-l-2 pl-3 text-muted-foreground; }
   .work-markdown ul { @apply list-disc pl-5; }
   .work-markdown ol { @apply list-decimal pl-5; }
