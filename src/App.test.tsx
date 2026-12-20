@@ -373,10 +373,37 @@ describe('Detail panel layout', () => {
     fireEvent.click(within(sidebar).getByRole('button', { name: 'Timeline' }))
     expect(await screen.findByRole('group', { name: 'Widgets roadmap timeline' })).toBeInTheDocument()
     expect(within(sidebar).getByRole('button', { name: 'Timeline' })).toHaveAttribute('aria-current', 'page')
-    expect(JSON.parse(localStorage.getItem('gitdeck.project')!)).toMatchObject({ layout: 'timeline', filter: '-status:Done' })
+    expect(screen.getByRole('combobox', { name: 'Filter project items' })).toHaveValue('-status:Done')
+    expect(JSON.parse(localStorage.getItem('gitdeck.project')!)).toMatchObject({ layout: 'timeline', filterOverride: '-status:Done' })
     fireEvent.click(within(sidebar).getByRole('button', { name: 'Board' }))
     expect(await screen.findByRole('region', { name: 'In Progress' })).toBeInTheDocument()
     expect(within(sidebar).getByRole('button', { name: 'Board' })).toHaveAttribute('aria-current', 'page')
+  })
+
+  it('defaults an existing unfiltered project on Board and Timeline and remembers an explicit clear', async () => {
+    localStorage.setItem('gitdeck.project', JSON.stringify({ owner: 'acme', number: 1, title: 'Widgets roadmap', filter: '' }))
+    wide = true
+    const app = render(<App />)
+    await screen.findByText('Widgets flicker')
+    const navigation = within(screen.getByRole('navigation', { name: 'Sidebar' }))
+    const filter = () => screen.getByRole('combobox', { name: 'Filter project items' })
+
+    fireEvent.click(navigation.getByRole('button', { name: 'Board' }))
+    expect(await screen.findByRole('combobox', { name: 'Filter project items' })).toHaveValue('assignee:@me sprint:@current')
+    expect(api.projectBoard).toHaveBeenLastCalledWith('acme', 1, null)
+
+    fireEvent.click(navigation.getByRole('button', { name: 'Timeline' }))
+    expect(await screen.findByRole('group', { name: 'Widgets roadmap timeline' })).toBeInTheDocument()
+    expect(filter()).toHaveValue('assignee:@me sprint:@current')
+    fireEvent.click(screen.getByRole('button', { name: 'Clear project filter' }))
+    await waitFor(() => expect(api.projectBoard).toHaveBeenLastCalledWith('acme', 1, ''))
+    expect(filter()).toHaveValue('')
+    app.unmount()
+    api.projectBoard.mockClear()
+    render(<App />)
+    expect(await screen.findByRole('group', { name: 'Widgets roadmap timeline' })).toBeInTheDocument()
+    expect(filter()).toHaveValue('')
+    expect(api.projectBoard).toHaveBeenLastCalledWith('acme', 1, '')
   })
 
   it.each([{ wide: true }, { wide: false }])('dismisses the detail overlay on a backdrop click with wide=$wide', async options => {

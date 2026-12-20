@@ -665,9 +665,9 @@ async fn project_board(
     state: State<'_, AppState>,
     owner: String,
     number: i64,
-    filter: String,
+    filter: Option<String>,
 ) -> CommandResult<projects::ProjectBoard> {
-    async { projects::board(&authed(&state).await?, &owner, number, &filter).await }.await.map_err(command_error)
+    async { projects::board(&authed(&state).await?, &owner, number, filter.as_deref()).await }.await.map_err(command_error)
 }
 
 #[tauri::command]

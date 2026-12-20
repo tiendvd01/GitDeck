@@ -53,6 +53,7 @@ pub struct Card {
 pub struct ProjectBoard {
     title: String,
     url: String,
+    filter: String,
     /// The column field: the project's Status.
     field: String,
     columns: Vec<Column>,
@@ -328,9 +329,22 @@ fn card(node: ItemNode, column_field: &str) -> Option<Card> {
 
 const NAMED: &str = "field { ... on ProjectV2FieldCommon { name } }";
 
+fn default_filter(fields: &Fields) -> String {
+    let sprint = fields.iterations.iter().find(|field| field.name.eq_ignore_ascii_case("Sprint"))
+        .or_else(|| fields.iterations.first());
+    let Some(sprint) = sprint else { return "assignee:@me".into() };
+    let name = sprint.name.to_lowercase();
+    let qualifier = if name.bytes().all(|byte| byte.is_ascii_alphanumeric() || b"_@./-".contains(&byte)) {
+        name
+    } else {
+        json!(name).to_string()
+    };
+    format!("assignee:@me {qualifier}:@current")
+}
+
 /// A project's board: the options of its Status field as columns, its fields for the timeline, and every item that
 /// `filter` keeps. `filter` is GitHub's project filter syntax (`status:Todo assignee:@me sprint:@current`), applied by GitHub.
-pub async fn board(gql: &dyn GraphQl, owner: &str, number: i64, filter: &str) -> Result<ProjectBoard> {
+pub async fn board(gql: &dyn GraphQl, owner: &str, number: i64, filter: Option<&str>) -> Result<ProjectBoard> {
     #[derive(Deserialize)]
     #[serde(rename_all = "camelCase")]
     struct Project<T> {
@@ -361,7 +375,7 @@ pub async fn board(gql: &dyn GraphQl, owner: &str, number: i64, filter: &str) ->
         bail!("This project has no single-select Status field to use as columns.");
     };
     let (field, columns) = (status.name.clone(), status.options.clone());
-    let filter = filter.trim();
+    let filter = filter.map_or_else(|| default_filter(&fields), |filter| filter.trim().to_owned());
 
     #[derive(Deserialize)]
     #[serde(rename_all = "camelCase")]
@@ -421,7 +435,7 @@ pub async fn board(gql: &dyn GraphQl, owner: &str, number: i64, filter: &str) ->
         after = items.page_info.end_cursor;
     }
 
-    Ok(ProjectBoard { title: meta.title, url: meta.url, field, columns, fields, cards, truncated })
+    Ok(ProjectBoard { title: meta.title, url: meta.url, filter, field, columns, fields, cards, truncated })
 }
 
 #[cfg(test)]
@@ -478,17 +492,17 @@ mod tests {
               "content": { "__typename": "Issue", "number": 7, "title": "Widgets flicker", "state": "OPEN",
                 "url": "https://github.com/acme/widgets/issues/7", "repository": { "nameWithOwner": "acme/widgets" }, "assignees": { "nodes": [] } } }
         ] } } } });
-        let fake = Fake::new(vec![meta, items]);
-        let board = board(&fake, "acme", 1, " -status:Done ").await.unwrap();
+        let fake = Fake::new(vec![meta.clone(), items.clone()]);
+        let project = board(&fake, "acme", 1, None).await.unwrap();
 
-        assert_eq!(board.fields.dates, ["Start date", "Deadline"], "only date fields, not Title");
-        let titles: Vec<_> = board.fields.iterations[0].iterations.iter().map(|it| it.title.as_str()).collect();
+        assert_eq!(project.fields.dates, ["Start date", "Deadline"], "only date fields, not Title");
+        let titles: Vec<_> = project.fields.iterations[0].iterations.iter().map(|it| it.title.as_str()).collect();
         assert_eq!(titles, ["Sprint 1", "Sprint 2"], "completed iterations too, by start date");
-        let selects: Vec<_> = board.fields.selects.iter().map(|field| field.name.as_str()).collect();
+        let selects: Vec<_> = project.fields.selects.iter().map(|field| field.name.as_str()).collect();
         assert_eq!(selects, ["Status", "Project"]);
-        assert_eq!((board.field.as_str(), board.columns.len()), ("Status", 1));
+        assert_eq!((project.field.as_str(), project.columns.len()), ("Status", 1));
 
-        let card = &board.cards[0];
+        let card = &project.cards[0];
         assert_eq!(card.column.as_deref(), Some("todo"));
         assert_eq!(card.dates.get("Start date").map(String::as_str), Some("2026-12-01"));
         assert_eq!(card.iterations["Sprint"].start_date, "2026-12-14");
@@ -496,7 +510,25 @@ mod tests {
 
         let sent = fake.calls.lock().unwrap().clone();
         assert_eq!(sent.len(), 2);
-        assert_eq!(sent[1].1["filter"], "-status:Done");
+        assert_eq!(project.filter, "assignee:@me sprint:@current");
+        assert_eq!(sent[1].1["filter"], project.filter);
         assert!(sent.iter().all(|(query, _)| query.trim_start().starts_with("query")), "the board only reads");
+
+        for (filter, expected) in [(" -status:Done ", "-status:Done"), ("", "")] {
+            let fake = Fake::new(vec![meta.clone(), items.clone()]);
+            let project = board(&fake, "acme", 1, Some(filter)).await.unwrap();
+            assert_eq!(project.filter, expected);
+            assert_eq!(fake.calls.lock().unwrap()[1].1["filter"], expected);
+        }
+    }
+
+    #[test]
+    fn default_filter_uses_a_project_iteration_when_available() {
+        let mut fields = Fields::default();
+        assert_eq!(default_filter(&fields), "assignee:@me");
+        fields.iterations.push(IterationField { name: "Delivery cycle".into(), iterations: vec![] });
+        assert_eq!(default_filter(&fields), r#"assignee:@me "delivery cycle":@current"#);
+        fields.iterations.push(IterationField { name: "SPRINT".into(), iterations: vec![] });
+        assert_eq!(default_filter(&fields), "assignee:@me sprint:@current");
     }
 }

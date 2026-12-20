@@ -16,7 +16,7 @@ import { UserAvatar, WorkKindIcon, WorkStatus } from './work-item-meta'
 /* The board shows one GitHub project (v2), read live: columns are its Status options, items those GitHub's filter keeps.
    The same items can be shown on a timeline instead. */
 
-export type ProjectSelection = { owner: string; number: number; title: string; filter: string; layout: 'board' | 'timeline' }
+export type ProjectSelection = { owner: string; number: number; title: string; filter: string | null; layout: 'board' | 'timeline' }
 
 const selectionKey = 'gitdeck.project'
 const fieldsKey = 'gitdeck.timeline-fields'
@@ -35,7 +35,10 @@ function loadSelection(): ProjectSelection | null {
   try {
     const saved = JSON.parse(localStorage.getItem(selectionKey) || 'null')
     if (typeof saved?.owner !== 'string' || !Number.isInteger(saved.number)) return null
-    return { owner: saved.owner, number: saved.number, title: typeof saved.title === 'string' ? saved.title : `#${saved.number}`, filter: typeof saved.filter === 'string' ? saved.filter : '', layout: saved.layout === 'timeline' ? 'timeline' : 'board' }
+    // An empty legacy filter was the old default. New overrides also remember an explicit clear.
+    const filter = typeof saved.filterOverride === 'string' ? saved.filterOverride
+      : typeof saved.filter === 'string' && saved.filter.trim() ? saved.filter : null
+    return { owner: saved.owner, number: saved.number, title: typeof saved.title === 'string' ? saved.title : `#${saved.number}`, filter, layout: saved.layout === 'timeline' ? 'timeline' : 'board' }
   } catch {
     return null
   }
@@ -52,7 +55,8 @@ export function useProjectBoard(active: boolean, login: string | null) {
   const choose = useCallback((next: ProjectSelection) => {
     setSelection(current => {
       if (current?.owner !== next.owner || current.number !== next.number) setResult(null)
-      localStorage.setItem(selectionKey, JSON.stringify(next))
+      const { filter, ...project } = next
+      localStorage.setItem(selectionKey, JSON.stringify({ ...project, filterOverride: filter }))
       return next
     })
   }, [])
@@ -64,7 +68,7 @@ export function useProjectBoard(active: boolean, login: string | null) {
     let stale = false
     setLoading(true)
     setError(null)
-    api.projectBoard(owner, number, filter ?? '')
+    api.projectBoard(owner, number, filter ?? null)
       .then(board => { if (!stale) setResult({ board, login }) }, failure => { if (!stale) setError(errorText(failure)) })
       .finally(() => { if (!stale) setLoading(false) })
     return () => { stale = true }
@@ -122,7 +126,7 @@ export function ProjectBoardControls({ state }: { state: ProjectBoardState }) {
   const { selection, board, choose } = state
   if (!selection) return null
   return <>
-    <ProjectPicker selection={selection} onChoose={project => choose({ ...project, filter: '', layout: selection.layout })}>
+    <ProjectPicker selection={selection} onChoose={project => choose({ ...project, filter: null, layout: selection.layout })}>
       <Button className="max-w-52"><KanbanSquare size={13} /><span className="truncate">{selection.title}</span><ChevronDown size={13} /></Button>
     </ProjectPicker>
     {board && <IconButton label="Open the project on GitHub" onClick={() => void api.openLink(board.url)}><ExternalLink size={15} /></IconButton>}
@@ -231,7 +235,7 @@ export function ProjectBoardView({ state, filterRef, selectedUrl, onPreview }: {
 
   if (!desktop) return <EmptyState icon={KanbanSquare} title="Desktop app only" description="Open the GitDeck desktop app to show a GitHub project." />
   if (!selection) return <EmptyState icon={KanbanSquare} title="Choose a GitHub project" description="The board shows a project's items in columns by Status, filtered as on GitHub.">
-    <ProjectPicker selection={null} onChoose={project => choose({ ...project, filter: '', layout: 'board' })}><Button variant="default">Choose project</Button></ProjectPicker>
+    <ProjectPicker selection={null} onChoose={project => choose({ ...project, filter: null, layout: 'board' })}><Button variant="default">Choose project</Button></ProjectPicker>
   </EmptyState>
   if (error && !board) return <EmptyState icon={TriangleAlert} title="Could not load the project" description={error}>
     <Button onClick={reload} disabled={loading}>Try again</Button>
@@ -253,7 +257,7 @@ export function ProjectBoardView({ state, filterRef, selectedUrl, onPreview }: {
   })
 
   return <div className="flex min-h-0 min-w-0 flex-1 flex-col">
-    <ProjectFilter key={projectKey} board={board} value={selection.filter} inputRef={filterRef} onApply={filter => choose({ ...selection, filter })}>
+    <ProjectFilter key={projectKey} board={board} value={selection.filter ?? board.filter} inputRef={filterRef} onApply={filter => choose({ ...selection, filter })}>
       {timeline && <TimelineFieldsMenu board={board} fields={fields} onChange={setField} />}
     </ProjectFilter>
     <div className="flex min-h-0 min-w-0 flex-1">

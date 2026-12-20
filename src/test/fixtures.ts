@@ -86,6 +86,7 @@ const sprint2 = { id: 'it2', title: 'Sprint 2', startDate: '2026-12-14', duratio
 export const fakeBoard: ProjectBoard = {
   title: 'Widgets roadmap',
   url: 'https://github.com/orgs/acme/projects/1',
+  filter: 'assignee:@me sprint:@current',
   field: 'Status',
   columns: [{ id: 'todo', name: 'Todo', color: 'GRAY' }, { id: 'doing', name: 'In Progress', color: 'YELLOW' }],
   fields: {

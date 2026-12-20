@@ -146,6 +146,7 @@ export type ProjectIteration = { id: string; title: string; startDate: string; d
 export type ProjectBoard = {
   title: string
   url: string
+  filter: string
   field: string
   columns: ProjectOption[]
   fields: {
@@ -284,8 +285,8 @@ export const api = {
   chooseCheckout: () => invoke<string | null>('choose_checkout'),
   setCheckout: (repoId: number, path: string | null) => invoke<void>('set_checkout', { repoId, path }),
   projects: (search: string) => invoke<ProjectRef[]>('github_projects', { search }),
-  /** `filter` uses GitHub's project filter syntax and is applied by GitHub. */
-  projectBoard: (owner: string, number: number, filter: string) => invoke<ProjectBoard>('project_board', { owner, number, filter }),
+  /** GitHub applies this project filter. Pass null to use the project's default filter. */
+  projectBoard: (owner: string, number: number, filter: string | null) => invoke<ProjectBoard>('project_board', { owner, number, filter }),
   pin: (itemId: number, pinned: boolean) => invoke<ItemTriage>('pin_item', { itemId, pinned }),
   archive: (itemId: number, archived: boolean) => invoke<ItemTriage>('archive_item', { itemId, archived }),
   snooze: (itemId: number, until: string | null) => invoke<ItemTriage>('snooze_item', { itemId, until }),
