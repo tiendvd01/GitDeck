@@ -2,8 +2,8 @@ import { useSyncExternalStore } from 'react'
 import { invoke, isTauri } from '@tauri-apps/api/core'
 
 /*
- * Display settings saved on this device: interface and code fonts (a family installed on the machine, or ''
- * for the default stack in styles.css), code font size (null keeps each place's own size) and window zoom.
+ * Desktop display settings live in SQLite. Local storage supports browser use, imports settings from
+ * older app versions, and keeps the last desktop settings available if a database call fails.
  */
 
 export type FontKind = 'ui' | 'code'
@@ -36,15 +36,24 @@ function normalize(saved: Partial<Record<keyof Display, unknown>>): Display {
   }
 }
 
-function load(): Display {
+function load() {
+  let saved: Partial<Record<keyof Display | 'pending', unknown>> = {}
   try {
-    return normalize(JSON.parse(localStorage.getItem(storageKey) || '{}') ?? {})
-  } catch {
-    return normalize({})
-  }
+    const value: unknown = JSON.parse(localStorage.getItem(storageKey) || 'null')
+    if (value && typeof value === 'object') saved = value
+  } catch (error) { console.warn('Could not read local display settings', error) }
+  return { display: normalize(saved), pending: saved.pending === true }
 }
 
-let current = load()
+function cacheDisplay(display: Display, pending = false) {
+  try {
+    localStorage.setItem(storageKey, JSON.stringify(pending ? { ...display, pending } : display))
+  } catch (error) { console.warn('Could not cache display settings', error) }
+}
+
+const saved = load()
+let current = saved.display
+let saveQueue = Promise.resolve()
 const listeners = new Set<() => void>()
 
 /** Chosen font first, then the default stack, so a font that was uninstalled degrades cleanly. */
@@ -53,8 +62,7 @@ function fontStack(kind: FontKind, family: string) {
   return `'${family}', ${base}`
 }
 
-/** Puts the saved display settings on the page; main.tsx calls it before the first render. */
-export function applyDisplay(display = current) {
+function applyDisplay(display: Display) {
   const style = document.documentElement.style
   for (const kind of ['ui', 'code'] as const) {
     style.removeProperty(cssVar[kind]) // read the stylesheet default, not the last override
@@ -66,10 +74,32 @@ export function applyDisplay(display = current) {
   void import('@tauri-apps/api/webview').then(({ getCurrentWebview }) => getCurrentWebview().setZoom(display.zoom)).catch(() => {})
 }
 
-export function setDisplay(patch: Partial<Display>) {
-  current = normalize({ ...current, ...patch })
-  localStorage.setItem(storageKey, JSON.stringify(current))
+/** Loads the desktop settings before the first render, retrying an edit left pending on the last run. */
+export async function initializeDisplay() {
+  if (isTauri()) {
+    try {
+      if (saved.pending) await invoke('save_display_settings', { settings: current })
+      else current = normalize(await invoke<Display>('display_settings', { fallback: current }))
+      cacheDisplay(current)
+    } catch (error) { console.error('Could not load display settings from SQLite', error) }
+  }
   applyDisplay(current)
+}
+
+export function setDisplay(patch: Partial<Display>) {
+  const next = normalize({ ...current, ...patch })
+  const desktop = isTauri()
+  current = next
+  cacheDisplay(next, desktop)
+  if (desktop) {
+    // Keep writes ordered and skip queued snapshots superseded by a newer edit.
+    saveQueue = saveQueue.then(async () => {
+      if (current !== next) return
+      await invoke('save_display_settings', { settings: next })
+      if (current === next) cacheDisplay(next)
+    }).catch(error => console.error('Could not save display settings to SQLite', error))
+  }
+  applyDisplay(next)
   for (const listener of listeners) listener()
 }
 

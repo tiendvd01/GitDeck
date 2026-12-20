@@ -1,7 +1,12 @@
-import { describe, expect, it } from 'vitest'
+import { invoke, isTauri } from '@tauri-apps/api/core'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { handleZoomKey, nextCodeSize, nextZoom, setDisplay, snapZoom } from './display'
 
-const saved = () => JSON.parse(localStorage.getItem('gitdeck.display') ?? 'null')
+vi.mock('@tauri-apps/api/core', () => ({ invoke: vi.fn(), isTauri: vi.fn(() => false) }))
+vi.mock('@tauri-apps/api/webview', () => ({ getCurrentWebview: () => ({ setZoom: async () => {} }) }))
+
+const storageKey = 'gitdeck.display'
+const saved = () => JSON.parse(localStorage.getItem(storageKey) ?? 'null')
 const cssVar = (name: string) => document.documentElement.style.getPropertyValue(name)
 
 describe('setDisplay', () => {
@@ -64,5 +69,72 @@ describe('display steps', () => {
     expect(nextCodeSize(11.5, -1)).toBe(11)
     expect(nextCodeSize(20, 1)).toBe(20)
     expect(nextCodeSize(9, -1)).toBe(9)
+  })
+})
+
+describe('desktop display settings', () => {
+  const nativeInvoke = vi.mocked(invoke)
+
+  beforeEach(() => {
+    vi.resetModules()
+    nativeInvoke.mockReset()
+    vi.mocked(isTauri).mockReturnValue(true)
+  })
+
+  afterEach(() => {
+    vi.mocked(isTauri).mockReturnValue(false)
+    localStorage.removeItem(storageKey)
+  })
+
+  it('offers the local settings for migration and prefers the database value', async () => {
+    const legacy = { ui: 'Inter', code: 'Menlo', codeSize: 14, zoom: 1 }
+    const fromDatabase = { ui: 'Helvetica', code: 'Monaco', codeSize: null, zoom: 1.2 }
+    localStorage.setItem(storageKey, JSON.stringify(legacy))
+    nativeInvoke.mockResolvedValueOnce(fromDatabase)
+
+    const display = await import('./display')
+    await display.initializeDisplay()
+
+    expect(nativeInvoke).toHaveBeenCalledExactlyOnceWith('display_settings', { fallback: legacy })
+    expect(cssVar('--font-ui')).toMatch(/^'Helvetica',/)
+    expect(saved()).toEqual(fromDatabase)
+  })
+
+  it('saves rapid edits in order and keeps the newest edit pending until SQLite accepts it', async () => {
+    const initial = { ui: '', code: '', codeSize: null, zoom: 1 }
+    const latest = { ...initial, ui: 'Inter', code: 'Menlo', codeSize: 14 }
+    let finishFirstWrite!: () => void
+    nativeInvoke.mockResolvedValueOnce(initial)
+      .mockImplementationOnce(() => new Promise<void>(resolve => { finishFirstWrite = resolve }))
+      .mockResolvedValueOnce(undefined)
+
+    const display = await import('./display')
+    await display.initializeDisplay()
+    display.setDisplay({ ui: 'Inter' })
+    await vi.waitFor(() => expect(nativeInvoke).toHaveBeenNthCalledWith(2, 'save_display_settings', {
+      settings: { ...initial, ui: 'Inter' },
+    }))
+    display.setDisplay({ code: 'Menlo' })
+    display.setDisplay({ codeSize: 14 })
+    expect(saved()).toEqual({ ...latest, pending: true })
+    expect(nativeInvoke).toHaveBeenCalledTimes(2)
+
+    finishFirstWrite()
+    await vi.waitFor(() => expect(saved()).toEqual(latest))
+    expect(nativeInvoke).toHaveBeenCalledTimes(3)
+    expect(nativeInvoke).toHaveBeenLastCalledWith('save_display_settings', { settings: latest })
+  })
+
+  it('retries a pending desktop edit before rendering after a restart', async () => {
+    const settings = { ui: 'Inter', code: 'Menlo', codeSize: 14, zoom: 1 }
+    localStorage.setItem(storageKey, JSON.stringify({ ...settings, pending: true }))
+    nativeInvoke.mockResolvedValueOnce(undefined)
+
+    const display = await import('./display')
+    await display.initializeDisplay()
+
+    expect(nativeInvoke).toHaveBeenCalledExactlyOnceWith('save_display_settings', { settings })
+    expect(cssVar('--font-ui')).toMatch(/^'Inter',/)
+    expect(saved()).toEqual(settings)
   })
 })

@@ -3,6 +3,7 @@
 mod credentials;
 mod db;
 mod details;
+mod display;
 mod gh_cli;
 mod git_status;
 mod github;
@@ -986,6 +987,8 @@ fn main() {
             read_run,
             themes::theme_files,
             themes::font_families,
+            display::display_settings,
+            display::save_display_settings,
             notifications::notification_settings,
             notifications::save_notification_settings,
             notifications::set_badge,
