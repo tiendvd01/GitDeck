@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { useCallback, useDeferredValue, useEffect, useMemo, useRef, useState } from 'react'
 import { CircleCheckBig, Moon, Archive, Search, UserRound, RefreshCw } from 'lucide-react'
 import { AnimatePresence, motion, useReducedMotion } from 'motion/react'
 import { api, desktop, type Dashboard, type GitHubCliStatus, type ItemTriage, type ProjectCard, type Repository, type WorkItem } from '@/api'
@@ -166,20 +166,29 @@ export function App() {
     return result
   }, [infos])
 
-  const listed = useMemo(() => infos.filter(info => inView(info, view) && matchesFilters(info, query, filters, repositoryId, usesStatus(view))),
-    [infos, view, query, filters, repositoryId])
+  const appliedQuery = useDeferredValue(query)
+  const appliedFilters = useDeferredValue(filters)
+  const appliedRepository = useDeferredValue(repositoryId)
+  const filteringItems = query !== appliedQuery || filters !== appliedFilters || repositoryId !== appliedRepository
+  const listed = useMemo(() => infos.filter(info => inView(info, view) && matchesFilters(info, appliedQuery, appliedFilters, appliedRepository, usesStatus(view))),
+    [infos, view, appliedQuery, appliedFilters, appliedRepository])
   const groups = useMemo(() => groupItems(listed, view), [listed, view])
-  /** Saved views for the sidebar: how many items each lists, and whether the list shows exactly that view. */
-  const savedRows = useMemo(() => savedViews.map(saved => {
+  const savedCounts = useMemo(() => savedViews.map(saved => {
     const target = savedViewState(saved, data.repositories)
     return {
       view: saved,
       count: infos.filter(info => inView(info, target.view) && matchesFilters(info, target.query, target.filters, target.repositoryId, usesStatus(target.view))).length,
-      selected: mode === 'list' && isSavedViewShown(saved, { view, query, filters, repositoryId }, data.repositories),
     }
-  }), [savedViews, data.repositories, infos, mode, view, query, filters, repositoryId])
+  }), [savedViews, data.repositories, infos])
+  const savedRows = savedCounts.map(row => ({
+    ...row,
+    selected: mode === 'list' && isSavedViewShown(row.view, { view, query, filters, repositoryId }, data.repositories),
+  }))
   const shownSaved = savedRows.find(row => row.selected)?.view
   const collapsed = useMemo(() => new Set(layout.collapsed), [layout.collapsed])
+  const toggleGroup = useCallback((id: string) => {
+    setLayout({ collapsed: collapsed.has(id) ? layout.collapsed.filter(entry => entry !== id) : [...layout.collapsed, id] })
+  }, [setLayout, collapsed, layout.collapsed])
   const project = useProjectBoard(mode === 'board', login)
   const itemIdsByUrl = useMemo(() => new Map(data.items.map(item => [item.url, item.id])), [data.items])
   /** Items in the order j and k walk through them; the board has none. */
@@ -343,11 +352,12 @@ export function App() {
   const openLink = (url: string) => { void api.openLink(url).catch(error => setNotice({ message: errorText(error), error: true })) }
   const openSettings = (page: SettingsPage = 'appearance') => setSettingsPage(page)
 
-  function select(id: number | null, open = false) {
+  const select = useCallback((id: number | null, open = false) => {
     setSelected(id)
     setExternal(null)
     if (open && id !== null) setPanelOpen(true)
-  }
+  }, [])
+  const selectListItem = useCallback((id: number) => select(id, true), [select])
 
   async function triage(info: ItemInfo, action: TriageAction, undoable = true) {
     if (!desktop) { setNotice({ message: 'Open the GitDeck desktop app to triage items.', error: true }); return }
@@ -645,13 +655,14 @@ export function App() {
   const repoName = repositoryId === null ? null : repositories.get(repositoryId)?.slug.split('/').at(-1)
   const labels = useMemo(() => [...new Set(data.items.flatMap(item => item.labels))].sort(), [data.items])
   const assignees = useMemo(() => [...new Set(data.items.flatMap(item => item.assignees))].sort(), [data.items])
-  const filtering = !!query.trim() || activeFilterCount(filters) > 0
+  const filtering = !!appliedQuery.trim() || activeFilterCount(appliedFilters) > 0
   const resetFilters = () => { setQuery(''); setFilters(defaultFilters) }
 
   const listCount = listed.length
-  const listUnread = listed.filter(info => info.unread).length
+  const listUnread = useMemo(() => listed.reduce((total, info) => total + Number(info.unread), 0), [listed])
   const title = mode === 'board' ? project.selection?.title ?? 'Board' : inboxViews[view].title
-  const subtitle = isSyncing || isBackgroundSyncing ? 'Syncing repositories…' : !isLoaded ? 'Loading…'
+  const subtitle = mode === 'list' && filteringItems ? 'Filtering items…'
+    : isSyncing || isBackgroundSyncing ? 'Syncing repositories…' : !isLoaded ? 'Loading…'
     : mode === 'board' ? (project.loading ? 'Loading project…' : project.board ? `${project.board.cards.length} items · GitHub project` : 'GitHub project')
       : view === 'snoozed' ? `${listCount} snoozed` : view === 'archived' ? `${listCount} archived`
         : `${listCount} ${filters.status === 'open' ? 'open ' : ''}items · ${listUnread} unread`
@@ -717,12 +728,12 @@ export function App() {
 
         <div className="flex min-w-0 flex-1 flex-col">
           <WorkspaceToolbar title={repoName && mode === 'list' ? `${title} · ${repoName}` : title} subtitle={subtitle}
-            searchRef={search} query={query} onSearch={mode === 'list' ? setQuery : undefined} compact={!wide}
             actions={mode === 'board' ? <ProjectBoardControls key={login} state={project} /> : undefined}
             syncing={isSyncing} canSync={data.repositories.length > 0 || mode === 'board'} updated={updated} onSync={syncAll}
             sidebarExpanded={layout.sidebar} onToggleSidebar={() => setLayout({ sidebar: !layout.sidebar })} />
           {failed.length > 0 && <SyncBanner failed={failed} syncing={isSyncing} onRetry={() => void sync()} onOpenRepositories={() => openSettings('repositories')} />}
-          {mode === 'list' && <FilterBar filters={filters} onChange={setFilters} labels={labels} assignees={assignees} statusApplies={usesStatus(view)}
+          {mode === 'list' && <FilterBar searchRef={search} query={query} onSearch={setQuery} busy={filteringItems}
+            filters={filters} onChange={setFilters} labels={labels} assignees={assignees} statusApplies={usesStatus(view)}
             onSaveView={canSaveView ? () => openModal({ type: 'save-view' }) : undefined} />}
 
           <div className="relative isolate flex min-h-0 flex-1 overflow-hidden">
@@ -730,9 +741,8 @@ export function App() {
               : welcome ? <Welcome cli={cli} adding={addingFolder} onAddFolder={() => void addFolder()} onConnect={() => connect()} onOpenAccountSettings={() => openSettings('accounts')} />
               : <>
                 {mode === 'list'
-                  ? <WorkList groups={groups} selected={selected} onSelect={id => select(id, true)}
-                    collapsed={collapsed} onToggleGroup={id => setLayout({ collapsed: collapsed.has(id) ? layout.collapsed.filter(entry => entry !== id) : [...layout.collapsed, id] })}
-                    loading={!isLoaded} empty={emptyList} className="min-w-0 flex-1" />
+                  ? <WorkList groups={groups} selected={selected} onSelect={selectListItem} collapsed={collapsed} onToggleGroup={toggleGroup}
+                    loading={!isLoaded} filtering={filteringItems} empty={emptyList} className="min-w-0 flex-1" />
                   : <ProjectBoardView state={project} filterRef={search} selectedUrl={preview?.subject.url ?? null} onPreview={previewCard} />}
                 <AnimatePresence initial={false}>
                   {panelShown && <motion.div key="scrim" className="absolute inset-0 z-20 bg-scrim/15" aria-hidden="true"

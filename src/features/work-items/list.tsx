@@ -1,4 +1,4 @@
-import { useEffect, useRef, type ReactNode } from 'react'
+import { memo, useEffect, useRef, type ReactNode } from 'react'
 import { ChevronDown, Pin } from 'lucide-react'
 import { shortTime, untilTime } from '@/lib/format'
 import { cn } from '@/lib/utils'
@@ -62,14 +62,27 @@ function SkeletonRows() {
   </div>
 }
 
-/** The list column: grouped rows, then a footer with the keys that act on the selection. */
-export function WorkList({ groups, selected, onSelect, collapsed, onToggleGroup, loading, empty, className }: {
+type WorkGroupsProps = {
   groups: ItemGroup[]
   selected: number | null
   onSelect: (id: number) => void
   collapsed: Set<string>
   onToggleGroup: (id: string) => void
+}
+
+// Leave the current rows alone while the filters update and React prepares the next results.
+const WorkGroups = memo(function WorkGroups({ groups, selected, onSelect, collapsed, onToggleGroup }: WorkGroupsProps) {
+  return groups.map(group => <div key={group.id} role="group" aria-label={group.title}>
+    <GroupHeader group={group} collapsed={collapsed.has(group.id)} onToggle={() => onToggleGroup(group.id)} />
+    {!collapsed.has(group.id) && group.items.map(info => <WorkRow key={info.item.id} info={info}
+      selected={selected === info.item.id} onSelect={() => onSelect(info.item.id)} />)}
+  </div>)
+})
+
+/** The list column: grouped rows, then a footer with the keys that act on the selection. */
+export function WorkList({ groups, selected, onSelect, collapsed, onToggleGroup, loading, filtering, empty, className }: WorkGroupsProps & {
   loading: boolean
+  filtering: boolean
   empty: ReactNode
   className?: string
 }) {
@@ -83,14 +96,11 @@ export function WorkList({ groups, selected, onSelect, collapsed, onToggleGroup,
   }, [selected])
 
   const hasItems = groups.some(group => group.items.length)
-  return <section aria-label="Work items" className={cn('@container/work-list relative flex min-h-0 flex-col bg-background', className)}>
+  return <section aria-label="Work items" aria-busy={loading || filtering}
+    className={cn('@container/work-list relative flex min-h-0 flex-col bg-background', className)}>
     <div ref={scroller} className="min-h-0 flex-1 overflow-y-auto overscroll-contain">
       {loading ? <SkeletonRows /> : !hasItems ? <div className="flex h-full flex-col">{empty}</div>
-        : groups.map(group => <div key={group.id} role="group" aria-label={group.title}>
-          <GroupHeader group={group} collapsed={collapsed.has(group.id)} onToggle={() => onToggleGroup(group.id)} />
-          {!collapsed.has(group.id) && group.items.map(info => <WorkRow key={info.item.id} info={info}
-            selected={selected === info.item.id} onSelect={() => onSelect(info.item.id)} />)}
-        </div>)}
+        : <WorkGroups groups={groups} selected={selected} onSelect={onSelect} collapsed={collapsed} onToggleGroup={onToggleGroup} />}
     </div>
     <footer className="flex h-[30px] shrink-0 items-center gap-3 overflow-hidden border-t bg-muted px-3.5 text-[11px] text-muted-foreground">
       <Hint keys={['j', 'k']} label="Move" />

@@ -1,10 +1,13 @@
+import type { RefObject } from 'react'
 import { BookmarkPlus } from 'lucide-react'
 import { FormDialog, type FormDialogState } from '@/components/shared/form-dialog'
 import { FormField } from '@/components/shared/form-field'
+import { SearchInput } from '@/components/shared/search-input'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { NativeSelect } from '@/components/ui/native-select'
 import { ToggleGroup, ToggleGroupItem } from '@/components/ui/toggle-group'
+import { keys } from '@/lib/platform'
 import { defaultFilters, type StatusScope, type WorkFilters } from './triage'
 
 const statusLabels: Record<StatusScope, string> = { open: 'Open', closed: 'Closed', all: 'All' }
@@ -30,7 +33,11 @@ export function activeFilterCount(filters: WorkFilters) {
   return Number(filters.status !== defaultFilters.status) + Number(!!filters.label) + Number(!!filters.assignee)
 }
 
-export function FilterBar({ filters, onChange, labels, assignees, statusApplies, onSaveView }: {
+export function FilterBar({ searchRef, query, onSearch, busy, filters, onChange, labels, assignees, statusApplies, onSaveView }: {
+  searchRef: RefObject<HTMLInputElement>
+  query: string
+  onSearch: (query: string) => void
+  busy: boolean
   filters: WorkFilters
   onChange: (filters: WorkFilters) => void
   labels: string[]
@@ -41,6 +48,16 @@ export function FilterBar({ filters, onChange, labels, assignees, statusApplies,
 }) {
   return <div role="group" aria-label="Filters" data-slot="work-filter-bar"
     className="flex shrink-0 flex-wrap items-center gap-x-2.5 gap-y-2 border-b bg-muted px-4 py-2">
+    <SearchInput ref={searchRef} aria-label="Filter issues and pull requests" placeholder="Search items"
+      containerClassName="h-8 max-w-56 flex-[1_0_10rem] border border-input bg-background text-[13px] focus-within:border-ring"
+      className="placeholder:text-subtle-foreground" busy={busy} shortcut={keys('⌘', 'F')}
+      value={query} onChange={event => onSearch(event.target.value)}
+      onKeyDown={event => {
+        if (event.key !== 'Escape') return
+        event.stopPropagation()
+        if (query) onSearch('')
+        else event.currentTarget.blur()
+      }} />
     {statusApplies ? <ToggleGroup type="single" aria-label="Status" value={filters.status}
       onValueChange={value => { if (value) onChange({ ...filters, status: value as StatusScope }) }}>
       {(Object.keys(statusLabels) as StatusScope[]).map(value => <ToggleGroupItem key={value} value={value}>{statusLabels[value]}</ToggleGroupItem>)}

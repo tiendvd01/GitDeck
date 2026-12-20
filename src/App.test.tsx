@@ -632,6 +632,7 @@ it('shows working filters as soon as the Pull requests view opens', async () => 
   fireEvent.click(within(sidebar()!).getByRole('button', { name: /^Pull requests/ }))
 
   const filters = within(screen.getByRole('group', { name: 'Filters' }))
+  const search = filters.getByRole('searchbox', { name: 'Filter issues and pull requests' })
   const status = within(filters.getByRole('radiogroup', { name: 'Status' }))
   const label = filters.getByRole('combobox', { name: 'Label' })
   const assignee = filters.getByRole('combobox', { name: 'Assignee' })
@@ -655,6 +656,25 @@ it('shows working filters as soon as the Pull requests view opens', async () => 
   expect(assignee).toHaveValue('')
   expect(row('Add the widget picker')).toBeVisible()
   expect(within(list()).queryByText('Remove the legacy picker')).toBeNull()
+
+  fireEvent.click(status.getByRole('radio', { name: 'All' }))
+  mod('f')
+  expect(search).toHaveFocus()
+  const listUpdates = new MutationObserver(() => {})
+  listUpdates.observe(list(), { attributeFilter: ['aria-busy'], attributeOldValue: true })
+  try {
+    fireEvent.change(search, { target: { value: 'legacy picker' } })
+    expect(listUpdates.takeRecords().map(update => update.oldValue)).toEqual(['false', 'true'])
+    expect(list()).toHaveAttribute('aria-busy', 'false')
+    expect(row('Remove the legacy picker')).toBeVisible()
+    expect(within(list()).queryByText('Add the widget picker')).toBeNull()
+  } finally {
+    listUpdates.disconnect()
+  }
+  fireEvent.keyDown(search, { key: 'Escape' })
+  expect(search).toHaveValue('')
+  expect(search).toHaveFocus()
+  expect(row('Add the widget picker')).toBeVisible()
 })
 
 describe('Saved views', () => {

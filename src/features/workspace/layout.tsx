@@ -1,8 +1,7 @@
-import type { ReactNode, RefObject } from 'react'
+import type { ReactNode } from 'react'
 import * as ContextMenu from '@radix-ui/react-context-menu'
 import { Bookmark, ChartGantt, FolderGit2, FolderPlus, KanbanSquare, PanelLeftClose, PanelLeftOpen, Pencil, RefreshCw, Trash, type LucideIcon } from 'lucide-react'
 import type { GitStatus, Repository } from '@/api'
-import { SearchInput } from '@/components/shared/search-input'
 import { Badge } from '@/components/ui/badge'
 import { IconButton } from '@/components/ui/button'
 import { changeCount } from '@/features/repositories/use-git-status'
@@ -178,14 +177,10 @@ export function WorkspaceSidebar({ view, onView, savedViews, onSavedView, board,
   </nav>
 }
 
-export function WorkspaceToolbar({ title, subtitle, searchRef, query, onSearch, actions, syncing, canSync, updated, onSync,
-  sidebarExpanded, onToggleSidebar, compact }: {
+export function WorkspaceToolbar({ title, subtitle, actions, syncing, canSync, updated, onSync,
+  sidebarExpanded, onToggleSidebar }: {
   title: string
   subtitle: string
-  searchRef: RefObject<HTMLInputElement>
-  query: string
-  /** Without it the toolbar has no filter field (the board has its own). */
-  onSearch?: (query: string) => void
   actions?: ReactNode
   syncing: boolean
   canSync: boolean
@@ -193,7 +188,6 @@ export function WorkspaceToolbar({ title, subtitle, searchRef, query, onSearch, 
   onSync: () => void
   sidebarExpanded: boolean
   onToggleSidebar: () => void
-  compact: boolean
 }) {
   const sidebarLabel = sidebarExpanded ? 'Collapse sidebar' : 'Expand sidebar'
   const SidebarIcon = sidebarExpanded ? PanelLeftClose : PanelLeftOpen
@@ -208,9 +202,6 @@ export function WorkspaceToolbar({ title, subtitle, searchRef, query, onSearch, 
       <div data-tauri-drag-region className="mt-px truncate text-[11px] text-muted-foreground" aria-live="polite">{subtitle}</div>
     </div>
     {actions}
-    {onSearch && <SearchInput ref={searchRef} aria-label="Filter issues and pull requests" placeholder="Search items" containerClassName={compact ? 'w-32' : 'w-40'}
-      shortcut={keys('⌘', 'F')} value={query} onChange={event => onSearch(event.target.value)}
-      onKeyDown={event => { if (event.key === 'Escape') { event.stopPropagation(); if (query) onSearch(''); else event.currentTarget.blur() } }} />}
     <IconButton label="Sync now" title={updated ? `Sync now (${keys('⌘', 'R')}) · last synced ${relativeTime(updated).toLowerCase()}` : `Sync now (${keys('⌘', 'R')})`}
       disabled={syncing || !canSync} onClick={onSync}>
       <RefreshCw size={15} className={syncing ? 'animate-spin' : undefined} />
