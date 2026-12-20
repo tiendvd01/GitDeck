@@ -69,6 +69,7 @@ const shortcutGroups: { title: string; rows: [string, string[]][] }[] = [
     ['Mark as read / unread', ['u']],
     ['Undo the last archive or snooze', [keys('⌘', 'Z')]],
     ['Open on GitHub', ['o']],
+    ['Open in T3', [keys('⌘', 'T')]],
     ['Post the comment you are writing', [keys('⌘', '↩')]],
     ['Sync now (and reload the project board)', [keys('⌘', 'R')]],
   ] },

@@ -21,6 +21,7 @@ import { NativeSelect } from '@/components/ui/native-select'
 import { MenuItem, Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover'
 import type { Command } from '@/features/workspace/command-palette'
 import { errorText, relativeTime, untilTime } from '@/lib/format'
+import { keys } from '@/lib/platform'
 import { cn } from '@/lib/utils'
 import { isOpen, snoozePresets, type ItemInfo } from './triage'
 import { LARGE_PATCH_ROWS, PatchView, usePullPatches } from './pull-diff'
@@ -656,7 +657,7 @@ export function Inspector({ subject, info, compact = false, expanded, onToggleEx
           className={cn('min-w-0 flex-1 truncate pl-1.5 text-[13px] font-semibold transition-opacity duration-200', collapsed ? 'opacity-100' : 'invisible opacity-0')}>
           {title}
         </span>
-        <Button disabled={pending || !desktop} title="Open a new thread in T3 Code" onClick={onLaunch}>
+        <Button disabled={pending || !desktop} title={`Open a new thread in T3 Code (${keys('⌘', 'T')})`} onClick={onLaunch}>
           <Terminal size={13} />Open in T3
         </Button>
         {onToggleExpand && <IconButton label={expanded ? 'Collapse preview' : 'Expand preview'} onClick={onToggleExpand}>{expanded ? <Minimize2 size={15} /> : <Maximize2 size={15} />}</IconButton>}

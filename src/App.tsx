@@ -491,6 +491,7 @@ export function App() {
       setNotice({ message: errorText(error), error: true })
     } finally { launchLock.current = false; setPending(false) }
   }
+  const launchPreviewInT3 = () => { if (preview) void openT3Item(preview.subject.url) }
 
   const snoozeCurrent = () => {
     setPanelOpen(true)
@@ -538,6 +539,9 @@ export function App() {
       { id: 'open-github', title: 'Open on GitHub', keys: 'o', run: () => openLink(preview.subject.url) },
       { id: 'toggle-panel', title: panelOpen ? 'Hide detail panel' : 'Show detail panel', keys: keys('⌥', '⌘', 'I'), run: () => setPanelOpen(!panelOpen) },
     ] : []),
+    ...(desktop && preview && !settingsPage && !pending
+      ? [{ id: 'open-in-t3', title: 'Open in T3', keys: keys('⌘', 'T'), run: launchPreviewInT3 }]
+      : []),
     ...itemCommands,
     ...(undoLast.current ? [{ id: 'undo', title: 'Undo the last archive or snooze', keys: keys('⌘', 'Z'), run: undoLast.current }] : []),
     ...(data.repositories.length || mode === 'board' ? [{ id: 'sync', title: 'Sync now', keys: keys('⌘', 'R'), run: syncAll }] : []),
@@ -597,6 +601,11 @@ export function App() {
     if (mod && !event.altKey && !event.shiftKey && key === 'f') { event.preventDefault(); search.current?.focus(); search.current?.select(); return }
     if (mod && event.altKey && event.code === 'KeyI') { command('toggle-panel'); return }
     if (mod && !event.altKey && !event.shiftKey && key === 'b') { command('toggle-sidebar'); return }
+    if (mod && !event.altKey && !event.shiftKey && key === 't' && desktop && preview) {
+      event.preventDefault()
+      if (!event.repeat) runCommand.current('open-in-t3', 'key')
+      return
+    }
     if (event.key === 'Escape') {
       if (snoozeOpen) return
       if (expanded && preview) { event.preventDefault(); setExpanded(false); return }
@@ -693,7 +702,7 @@ export function App() {
     expanded={expanded} onToggleExpand={() => setExpanded(!expanded)}
     pending={pending} snoozeOpen={snoozeOpen} onSnoozeOpenChange={setSnoozeOpen}
     onTriage={action => { if (preview.info) void triage(preview.info, action) }}
-    onOpenLink={openLink} onLaunch={() => void openT3Item(preview.subject.url)}
+    onOpenLink={openLink} onLaunch={launchPreviewInT3}
     onClose={expanded ? () => setExpanded(false) : () => setPanelOpen(false)} onNotice={(message, error) => setNotice({ message, error })}
     onCommands={setItemCommands} onChanged={() => { if (preview.info) void sync(preview.info.item.repositoryId, true) }} />
 
