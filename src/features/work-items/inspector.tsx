@@ -40,8 +40,9 @@ function localInputValue(date: Date) {
 }
 
 /** Snooze presets, a custom time, and ending a running snooze. Open it with s. */
-export function SnoozeMenu({ info, open, onOpenChange, onSnooze, compact, trigger }: {
-  info: ItemInfo
+export function SnoozeMenu({ canEnd, open, onOpenChange, onSnooze, compact, trigger }: {
+  /** Offers End snooze, for items that are snoozed or whose snooze just ended. */
+  canEnd: boolean
   open: boolean
   onOpenChange: (open: boolean) => void
   onSnooze: (until: string | null) => void
@@ -69,7 +70,7 @@ export function SnoozeMenu({ info, open, onOpenChange, onSnooze, compact, trigge
           className="h-[26px] min-w-0 flex-1 rounded-md border border-input bg-background px-1.5 text-xs outline-none focus-visible:border-ring focus-visible:ring-2 focus-visible:ring-ring" />
         <Button type="submit" size="sm" disabled={!custom || new Date(custom).getTime() <= Date.now()}>Set</Button>
       </form>
-      {(info.snoozed || info.snoozeEnded) && <MenuItem className="mt-0.5 border-t border-border-subtle" onClick={() => onSnooze(null)}><X />End snooze</MenuItem>}
+      {canEnd && <MenuItem className="mt-0.5 border-t border-border-subtle" onClick={() => onSnooze(null)}><X />End snooze</MenuItem>}
     </PopoverContent>
   </Popover>
 }
@@ -697,7 +698,7 @@ export function Inspector({ subject, info, compact = false, expanded, onToggleEx
             <MenuItem onClick={() => openDialog('changes')}><FileDiff />Request changes…</MenuItem>
           </PopoverContent>
         </Popover>}
-        {info && <SnoozeMenu info={info} open={snoozeOpen} onOpenChange={onSnoozeOpenChange}
+        {info && <SnoozeMenu canEnd={info.snoozed || info.snoozeEnded} open={snoozeOpen} onOpenChange={onSnoozeOpenChange}
           onSnooze={until => { onTriage({ type: 'snooze', until }); onSnoozeOpenChange(false) }}
           trigger={<IconButton label="Snooze" title="Snooze (s)" className={info.snoozed ? 'text-primary hover:text-primary' : undefined}><Moon size={15} /></IconButton>} />}
         <Popover>

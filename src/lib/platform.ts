@@ -17,5 +17,6 @@ export function keys(...parts: string[]) {
 
 /** True when an event target takes typed text, so single-key shortcuts must not fire. */
 export function isTyping(target: EventTarget | null) {
+  if (target instanceof HTMLInputElement && (target.type === 'checkbox' || target.type === 'radio')) return false
   return target instanceof HTMLElement && (target.isContentEditable || ['INPUT', 'TEXTAREA', 'SELECT'].includes(target.tagName))
 }

@@ -67,6 +67,7 @@ const shortcutGroups: { title: string; rows: [string, string[]][] }[] = [
     ['Snooze…', ['s']],
     ['Pin to the top of its group', ['p']],
     ['Mark as read / unread', ['u']],
+    ['Select for a batch action (shift-click a checkbox for a range)', ['x']],
     ['Undo the last archive or snooze', [keys('⌘', 'Z')]],
     ['Open on GitHub', ['o']],
     ['Open in T3', [keys('⌘', 'T')]],

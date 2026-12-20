@@ -13,7 +13,7 @@ import { Settings, pages as settingsPages, type SettingsPage } from '@/features/
 import { activeFilterCount, FilterBar, SavedViewDialog } from '@/features/work-items/filters'
 import { filterQuery, githubSearchUrl, parseFilterQuery } from '@/features/work-items/github-search'
 import { Inspector, type PreviewSubject, type TriageAction } from '@/features/work-items/inspector'
-import { WorkList } from '@/features/work-items/list'
+import { WorkList, type ListTriage } from '@/features/work-items/list'
 import { ProjectBoardControls, ProjectBoardView, useProjectBoard } from '@/features/work-items/project-board'
 import { isSavedViewShown, resolveRepositoryIds, savedViewNameProblem, savedViewState, toSavedView, useSavedViews, type SavedView } from '@/features/work-items/saved-views'
 import { defaultFilters, describe, groupItems, inboxViews, inView, isOpen, matchesFilters, usesStatus, type InboxView, type ItemInfo, type WorkFilters } from '@/features/work-items/triage'
@@ -126,6 +126,8 @@ export function App() {
   /** Items the user marked unread while open; they stay unread until another item is opened. */
   const keepUnread = useRef(new Set<number>())
   const goPending = useRef(0)
+  /** Items checked in the list for a batch action. */
+  const [checked, setChecked] = useState<Set<number>>(() => new Set())
   /** Puts back the last archive or snooze; ⌘Z and the notice's Undo button both spend it. */
   const undoLast = useRef<(() => void) | null>(null)
   const lastCommand = useRef({ id: '', source: '', at: 0 })
@@ -182,6 +184,12 @@ export function App() {
   const listed = useMemo(() => infos.filter(info => inView(info, view) && matchesFilters(info, appliedQuery, appliedFilters, appliedRepositoryIds, usesStatus(view))),
     [infos, view, appliedQuery, appliedFilters, appliedRepositoryIds])
   const groups = useMemo(() => groupItems(listed, view, appliedFilters.sort), [listed, view, appliedFilters.sort])
+  // Checked items that leave the list are no longer checked, so a batch never acts on rows out of sight.
+  useEffect(() => setChecked(current => {
+    if (!current.size) return current
+    const next = new Set(listed.filter(info => current.has(info.item.id)).map(info => info.item.id))
+    return next.size === current.size ? current : next
+  }), [listed])
   const savedCounts = useMemo(() => savedViews.map(saved => {
     const target = savedViewState(saved, data.repositories)
     return {
@@ -368,47 +376,61 @@ export function App() {
   }, [])
   const selectListItem = useCallback((id: number) => select(id, true), [select])
 
-  async function triage(info: ItemInfo, action: TriageAction, undoable = true) {
+  async function triage(targets: ItemInfo | ItemInfo[], action: TriageAction, undoable = true) {
     if (!desktop) { setNotice({ message: 'Open the GitDeck desktop app to triage items.', error: true }); return }
-    const { item } = info
-    const previous = info.triage ?? { itemId: item.id, pinnedAt: null, archivedAt: null, snoozedUntil: null, seenAt: null }
-    try {
-      const next = action.type === 'pin' ? await api.pin(item.id, action.value)
-        : action.type === 'archive' ? await api.archive(item.id, action.value)
-          : action.type === 'snooze' ? await api.snooze(item.id, action.until)
-            : await api.markSeen(item.id, action.value)
-      if (action.type === 'seen') {
-        if (action.value) keepUnread.current.delete(item.id)
-        else keepUnread.current.add(item.id)
+    const infos = Array.isArray(targets) ? targets : [targets]
+    const results = await Promise.allSettled(infos.map(({ item }) => action.type === 'pin' ? api.pin(item.id, action.value)
+      : action.type === 'archive' ? api.archive(item.id, action.value)
+        : action.type === 'snooze' ? api.snooze(item.id, action.until)
+          : api.markSeen(item.id, action.value)))
+    const done: { info: ItemInfo; next: ItemTriage }[] = []
+    results.forEach((result, index) => { if (result.status === 'fulfilled') done.push({ info: infos[index], next: result.value }) })
+    if (done.length) {
+      const leaving = new Set<number>()
+      for (const { info: { item, repo }, next } of done) {
+        if (action.type === 'seen') {
+          if (action.value) keepUnread.current.delete(item.id)
+          else keepUnread.current.add(item.id)
+        }
+        if (!inView(describe(item, repo, next, login, now), view)) leaving.add(item.id)
       }
-      // When the item leaves the list, the selection moves on to its neighbor, as in Mail.
-      const after = describe(item, info.repo, next, login, now)
-      if (mode === 'list' && selected === item.id && !inView(after, view)) {
-        const index = order.indexOf(item.id)
-        select(order[index + 1] ?? order[index - 1] ?? null)
+      // When the selected item leaves the list, the selection moves on to its nearest neighbor that stays, as in Mail.
+      if (mode === 'list' && selected !== null && leaving.has(selected)) {
+        const index = order.indexOf(selected)
+        const stays = (id: number) => !leaving.has(id)
+        select(order.slice(index + 1).find(stays) ?? order.slice(0, Math.max(index, 0)).reverse().find(stays) ?? null)
       }
-      applyTriage(next)
-      const message = action.type === 'archive' && action.value ? 'Archived. It comes back when it changes.'
-        : action.type === 'snooze' && action.until ? `Snoozed until ${new Date(action.until).toLocaleString(undefined, { weekday: 'short', hour: '2-digit', minute: '2-digit' })}.` : null
+      for (const { next } of done) applyTriage(next)
+      const count = done.length > 1 ? ` ${done.length} items` : ''
+      const message = action.type === 'archive' && action.value ? `Archived${count}. ${done.length > 1 ? 'They come' : 'It comes'} back when ${done.length > 1 ? 'they change' : 'it changes'}.`
+        : action.type === 'snooze' && action.until ? `Snoozed${count} until ${new Date(action.until).toLocaleString(undefined, { weekday: 'short', hour: '2-digit', minute: '2-digit' })}.` : null
       if (message) {
-        const undo = undoable ? () => { undoLast.current = null; void restore(item, previous) } : null
+        const previous = done.map(({ info }) => ({ item: info.item, previous: info.triage ?? { itemId: info.item.id, pinnedAt: null, archivedAt: null, snoozedUntil: null, seenAt: null } }))
+        const undo = undoable ? () => { undoLast.current = null; void restore(previous) } : null
         undoLast.current = undo
         setNotice({ message, action: undo ? { label: 'Undo', run: undo } : undefined })
       }
-    } catch (error) { setNotice({ message: errorText(error), error: true }) }
+    }
+    const failure = results.find(result => result.status === 'rejected')
+    if (failure) setNotice({ message: errorText(failure.reason), error: true })
   }
+  const triageRef = useRef(triage)
+  triageRef.current = triage
+  const listTriage = useCallback<ListTriage>((infos, action) => void triageRef.current(infos, action), [])
 
-  /** Undo for archive and snooze: puts back the archive and snooze state the item had. */
-  async function restore(item: WorkItem, previous: ItemTriage) {
-    try {
+  /** Undo for archive and snooze: puts back the archive and snooze state the items had. */
+  async function restore(entries: { item: WorkItem; previous: ItemTriage }[]) {
+    const results = await Promise.allSettled(entries.map(async ({ item, previous }) => {
       let entry = await api.archive(item.id, false)
       if (previous.archivedAt && item.updatedAt <= previous.archivedAt) entry = await api.archive(item.id, true)
       const until = previous.snoozedUntil && previous.snoozedUntil > new Date().toISOString() ? previous.snoozedUntil : null
       entry = await api.snooze(item.id, until)
       if (!previous.seenAt || item.updatedAt > previous.seenAt) entry = await api.markSeen(item.id, false)
       applyTriage(entry)
-      setSelected(item.id)
-    } catch (error) { setNotice({ message: errorText(error), error: true }) }
+    }))
+    if (results[0]?.status === 'fulfilled') setSelected(entries[0].item.id)
+    const failure = results.find(result => result.status === 'rejected')
+    if (failure) setNotice({ message: errorText(failure.reason), error: true })
   }
 
   async function saveModal(fields: FormData) {
@@ -616,9 +638,11 @@ export function App() {
       return
     }
     if (event.key === 'Escape') {
-      if (snoozeOpen) return
+      // An open menu, such as a row's snooze menu, closes on its own Escape first.
+      if (snoozeOpen || document.querySelector('[data-slot=popover-content]')) return
       if (expanded && preview) { event.preventDefault(); setExpanded(false); return }
-      if (panelShown) { event.preventDefault(); setPanelOpen(false) }
+      if (panelShown) { event.preventDefault(); setPanelOpen(false); return }
+      if (checked.size && mode === 'list') { event.preventDefault(); setChecked(new Set()) }
       return
     }
     if (isTyping(event.target) || (event.target instanceof Element && event.target.closest('[data-slot=popover-content], [data-slot=work-filter-bar]'))) return
@@ -654,6 +678,12 @@ export function App() {
     if (key === 'e') { event.preventDefault(); void triage(current, { type: 'archive', value: !current.archived }); return }
     if (key === 'p') { event.preventDefault(); void triage(current, { type: 'pin', value: !current.pinned }); return }
     if (key === 'u') { event.preventDefault(); void triage(current, { type: 'seen', value: current.unread }); return }
+    if (key === 'x' && mode === 'list') {
+      event.preventDefault()
+      const id = current.item.id
+      setChecked(previous => { const next = new Set(previous); if (!next.delete(id)) next.add(id); return next })
+      return
+    }
     if (key === 's') { event.preventDefault(); snoozeCurrent() }
   }
   useEffect(() => {
@@ -788,6 +818,7 @@ export function App() {
               : <>
                 {mode === 'list'
                   ? <WorkList groups={groups} selected={selected} onSelect={selectListItem} collapsed={collapsed} onToggleGroup={toggleGroup}
+                    checked={checked} onCheckedChange={setChecked} onTriage={listTriage}
                     loading={!isLoaded} filtering={filteringItems} empty={emptyList} className="min-w-0 flex-1" />
                   : <ProjectBoardView state={project} filterRef={search} selectedUrl={preview?.subject.url ?? null} onPreview={previewCard} />}
                 <AnimatePresence initial={false}>

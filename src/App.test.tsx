@@ -225,6 +225,52 @@ describe('Repository removal', () => {
   })
 })
 
+describe('Row and batch actions', () => {
+  const batch = () => screen.queryByRole('toolbar', { name: 'Selected items' })
+
+  it('acts on one row from its hover actions', async () => {
+    await renderApp()
+    const actions = within(await screen.findByRole('group', { name: 'Actions for Widgets flicker' }))
+    fireEvent.click(actions.getByRole('button', { name: 'Mark as read' }))
+    await waitFor(() => expect(api.markSeen).toHaveBeenCalledWith(1, true))
+    expect(api.markSeen).toHaveBeenCalledTimes(1)
+    expect(panel()).toBeNull()
+  })
+
+  it('shows batch actions only while items are checked', async () => {
+    await renderApp()
+    await screen.findByRole('checkbox', { name: 'Select Widgets flicker' })
+    expect(batch()).toBeNull()
+    fireEvent.click(screen.getByRole('checkbox', { name: 'Select Widgets flicker' }))
+    fireEvent.click(screen.getByRole('checkbox', { name: 'Select Picker loses focus' }))
+    const bar = within(batch()!)
+    expect(bar.getByText('2 selected')).toBeInTheDocument()
+
+    fireEvent.click(bar.getByRole('button', { name: /Mark as read/ }))
+    await waitFor(() => expect(api.markSeen).toHaveBeenCalledTimes(2))
+    expect(api.markSeen).toHaveBeenCalledWith(1, true)
+    expect(api.markSeen).toHaveBeenCalledWith(3, true)
+
+    fireEvent.click(bar.getByRole('button', { name: /^Archive/ }))
+    await waitFor(() => expect(api.archive).toHaveBeenCalledTimes(2))
+    expect(api.archive).toHaveBeenCalledWith(1, true)
+    expect(api.archive).toHaveBeenCalledWith(3, true)
+    // The archived rows leave the list, and with them the selection.
+    await waitFor(() => expect(batch()).toBeNull())
+    expect(await screen.findByText('Archived 2 items. They come back when they change.')).toBeInTheDocument()
+  })
+
+  it('checks the selected row with x and clears with Escape', async () => {
+    await renderApp()
+    await screen.findByRole('checkbox', { name: 'Select Widgets flicker' })
+    press('j')
+    press('x')
+    expect(within(batch()!).getByText('1 selected')).toBeInTheDocument()
+    press('Escape')
+    expect(batch()).toBeNull()
+  })
+})
+
 describe('Opening and closing the detail panel', () => {
   it('opens when an item is clicked', async () => {
     await renderApp()

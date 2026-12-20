@@ -1,7 +1,9 @@
-import { memo, useEffect, useRef, type ReactNode } from 'react'
-import { ChevronDown, Pin } from 'lucide-react'
+import { memo, useEffect, useRef, useState, type ChangeEvent, type ReactNode } from 'react'
+import { Archive, ArchiveRestore, ChevronDown, Mail, MailOpen, Moon, Pin, PinOff, X } from 'lucide-react'
+import { Button, IconButton } from '@/components/ui/button'
 import { shortTime, untilTime } from '@/lib/format'
 import { cn } from '@/lib/utils'
+import { SnoozeMenu, type TriageAction } from './inspector'
 import { reasonFor, type ItemGroup, type ItemInfo } from './triage'
 import { PullSignals, ReasonChip, UserAvatar, WorkKindIcon, WorkStatus } from './work-item-meta'
 
@@ -14,29 +16,73 @@ function Hint({ keys, label }: { keys: string[]; label: string }) {
 // Secondary text is too faint on the selection fill, so the selected row draws it in the foreground color.
 const meta = 'text-muted-foreground group-aria-[current=true]:text-foreground'
 
-function WorkRow({ info, selected, onSelect }: {
+export type ListTriage = (infos: ItemInfo[], action: TriageAction) => void
+
+/** Read, archive, snooze and pin for one item or a checked batch: each toggles to the state not all of them have yet. */
+function TriageButtons({ infos, onTriage, labelled, snoozeOpen, onSnoozeOpenChange }: {
+  infos: ItemInfo[]
+  onTriage: ListTriage
+  labelled?: boolean
+  snoozeOpen: boolean
+  onSnoozeOpenChange: (open: boolean) => void
+}) {
+  const unread = infos.some(info => info.unread)
+  const archived = infos.every(info => info.archived)
+  const pinned = infos.every(info => info.pinned)
+  const actions = [
+    { label: archived ? 'Move to inbox' : 'Archive', icon: archived ? ArchiveRestore : Archive, action: { type: 'archive', value: !archived } },
+    { label: unread ? 'Mark as read' : 'Mark as unread', icon: unread ? MailOpen : Mail, action: { type: 'seen', value: unread } },
+  ] as const
+  const pin = { label: pinned ? 'Unpin' : 'Pin', icon: pinned ? PinOff : Pin, action: { type: 'pin', value: !pinned } } as const
+  const button = ({ label, icon: Icon, action }: { label: string; icon: typeof Pin; action?: TriageAction }) => labelled
+    ? <Button key={label} variant="ghost" size="sm" onClick={action && (() => onTriage(infos, action))}><Icon size={13} />{label}</Button>
+    : <IconButton key={label} label={label} className="hover:bg-foreground/10" onClick={action && (() => onTriage(infos, action))}><Icon size={15} /></IconButton>
+  return <>
+    {actions.map(button)}
+    <SnoozeMenu canEnd={infos.some(info => info.snoozed || info.snoozeEnded)} open={snoozeOpen} onOpenChange={onSnoozeOpenChange}
+      onSnooze={until => { onTriage(infos, { type: 'snooze', until }); onSnoozeOpenChange(false) }} trigger={button({ label: 'Snooze', icon: Moon })} />
+    {button(pin)}
+  </>
+}
+
+function WorkRow({ info, selected, checked, onSelect, onCheck, onTriage }: {
   info: ItemInfo
   selected: boolean
+  checked: boolean
   onSelect: () => void
+  onCheck: (event: ChangeEvent<HTMLInputElement>) => void
+  onTriage: ListTriage
 }) {
   const { item, repo, unread, pinned } = info
-  return <button type="button" data-item-id={item.id} aria-current={selected || undefined} onClick={onSelect}
-    className="group flex w-full gap-[9px] border-b border-border-subtle py-2.5 pr-3.5 pl-2 text-left outline-none hover:bg-accent focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset aria-[current=true]:bg-selection">
-    <span className="w-2 shrink-0 pt-[5px]">{unread && <span className="block size-[7px] rounded-full bg-primary" role="img" aria-label="Unread" />}</span>
-    <span className="shrink-0 pt-px"><WorkKindIcon item={item} /></span>
-    <span className="flex min-w-0 flex-1 flex-col gap-[5px]">
-      <span className={cn('truncate text-[13px] leading-[17px]', unread ? 'font-semibold' : 'font-normal')}>{item.title}</span>
-      <span className="flex min-w-0 items-center gap-1.5">
-        {item.author && <UserAvatar name={item.author} size={16} />}
-        <span className="flex max-w-[45%] shrink-0"><ReasonChip reason={reasonFor(info, untilTime)} /></span>
-        <span className={cn('min-w-0 truncate font-mono text-[11px]', meta)}>{repo?.slug} #{item.number}</span>
-        <time className={cn('shrink-0 text-[11px] whitespace-nowrap tabular-nums', meta)} dateTime={item.updatedAt} title={new Date(item.updatedAt).toLocaleString()}>{shortTime(item.updatedAt)}</time>
-        {pinned && <Pin size={12} className={cn('shrink-0', meta)} role="img" aria-label="Pinned" />}
-        <PullSignals item={item} />
-        {item.state !== 'open' && <WorkStatus item={item} />}
+  const [snoozeOpen, setSnoozeOpen] = useState(false)
+  // The row always has a fill, so the hover actions can take it and cover the text under them.
+  return <div className={cn('group/row relative flex border-b border-border-subtle',
+    selected ? 'bg-selection' : checked ? 'bg-accent' : 'bg-background hover:bg-accent')}>
+    <label className="flex shrink-0 cursor-pointer items-start py-2.5 pr-1 pl-2.5">
+      <input type="checkbox" className="mt-px size-3.5 cursor-pointer accent-primary" aria-label={`Select ${item.title}`} checked={checked} onChange={onCheck} />
+    </label>
+    <button type="button" data-item-id={item.id} aria-current={selected || undefined} onClick={onSelect}
+      className="group flex min-w-0 flex-1 gap-[9px] py-2.5 pr-3.5 pl-1 text-left outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset">
+      <span className="w-2 shrink-0 pt-[5px]">{unread && <span className="block size-[7px] rounded-full bg-primary" role="img" aria-label="Unread" />}</span>
+      <span className="shrink-0 pt-px"><WorkKindIcon item={item} /></span>
+      <span className="flex min-w-0 flex-1 flex-col gap-[5px]">
+        <span className={cn('truncate text-[13px] leading-[17px]', unread ? 'font-semibold' : 'font-normal')}>{item.title}</span>
+        <span className="flex min-w-0 items-center gap-1.5">
+          {item.author && <UserAvatar name={item.author} size={16} />}
+          <span className="flex max-w-[45%] shrink-0"><ReasonChip reason={reasonFor(info, untilTime)} /></span>
+          <span className={cn('min-w-0 truncate font-mono text-[11px]', meta)}>{repo?.slug} #{item.number}</span>
+          <time className={cn('shrink-0 text-[11px] whitespace-nowrap tabular-nums', meta)} dateTime={item.updatedAt} title={new Date(item.updatedAt).toLocaleString()}>{shortTime(item.updatedAt)}</time>
+          {pinned && <Pin size={12} className={cn('shrink-0', meta)} role="img" aria-label="Pinned" />}
+          <PullSignals item={item} />
+          {item.state !== 'open' && <WorkStatus item={item} />}
+        </span>
       </span>
-    </span>
-  </button>
+    </button>
+    <div role="group" aria-label={`Actions for ${item.title}`}
+      className={cn('absolute top-1/2 right-2 hidden -translate-y-1/2 items-center gap-0.5 bg-inherit pl-2 group-focus-within/row:flex group-hover/row:flex', snoozeOpen && 'flex')}>
+      <TriageButtons infos={[info]} onTriage={onTriage} snoozeOpen={snoozeOpen} onSnoozeOpenChange={setSnoozeOpen} />
+    </div>
+  </div>
 }
 
 function GroupHeader({ group, collapsed, onToggle }: { group: ItemGroup; collapsed: boolean; onToggle: () => void }) {
@@ -68,19 +114,54 @@ type WorkGroupsProps = {
   onSelect: (id: number) => void
   collapsed: Set<string>
   onToggleGroup: (id: string) => void
+  /** Items checked for a batch action; App drops the ones that leave the list. */
+  checked: Set<number>
+  onCheckedChange: (checked: Set<number>) => void
+  onTriage: ListTriage
 }
 
 // Leave the current rows alone while the filters update and React prepares the next results.
-const WorkGroups = memo(function WorkGroups({ groups, selected, onSelect, collapsed, onToggleGroup }: WorkGroupsProps) {
+const WorkGroups = memo(function WorkGroups({ groups, selected, onSelect, collapsed, onToggleGroup, checked, onCheckedChange, onTriage }: WorkGroupsProps) {
+  const anchor = useRef<number | null>(null)
+  const check = (id: number, event: ChangeEvent<HTMLInputElement>) => {
+    const value = event.target.checked
+    const shown = groups.filter(group => !collapsed.has(group.id)).flatMap(group => group.items.map(info => info.item.id))
+    const from = anchor.current === null ? -1 : shown.indexOf(anchor.current)
+    const to = shown.indexOf(id)
+    // Shift-click sets every row from the last one clicked to this one, as in Mail.
+    const ids = (event.nativeEvent as MouseEvent).shiftKey && from >= 0 ? shown.slice(Math.min(from, to), Math.max(from, to) + 1) : [id]
+    const next = new Set(checked)
+    for (const entry of ids) if (value) next.add(entry); else next.delete(entry)
+    anchor.current = id
+    onCheckedChange(next)
+  }
   return groups.map(group => <div key={group.id} role="group" aria-label={group.title}>
     <GroupHeader group={group} collapsed={collapsed.has(group.id)} onToggle={() => onToggleGroup(group.id)} />
     {!collapsed.has(group.id) && group.items.map(info => <WorkRow key={info.item.id} info={info}
-      selected={selected === info.item.id} onSelect={() => onSelect(info.item.id)} />)}
+      selected={selected === info.item.id} onSelect={() => onSelect(info.item.id)}
+      checked={checked.has(info.item.id)} onCheck={event => check(info.item.id, event)} onTriage={onTriage} />)}
   </div>)
 })
 
+/** Shown while items are checked: batch actions, select all, and clearing the selection. */
+function BatchBar({ groups, checked, onCheckedChange, onTriage }: Pick<WorkGroupsProps, 'groups' | 'checked' | 'onCheckedChange' | 'onTriage'>) {
+  const [snoozeOpen, setSnoozeOpen] = useState(false)
+  const all = groups.flatMap(group => group.items)
+  const infos = all.filter(info => checked.has(info.item.id))
+  if (!infos.length) return null
+  const every = infos.length === all.length
+  return <div role="toolbar" aria-label="Selected items" className="flex h-9 shrink-0 items-center gap-1 overflow-x-auto border-b bg-muted pr-2 pl-2.5">
+    <input type="checkbox" className="mr-1.5 size-3.5 cursor-pointer accent-primary" aria-label="Select all items" checked={every}
+      ref={input => { if (input) input.indeterminate = !every }}
+      onChange={() => onCheckedChange(new Set(every ? [] : all.map(info => info.item.id)))} />
+    <span className="mr-1 text-xs whitespace-nowrap tabular-nums text-muted-foreground" aria-live="polite">{infos.length} selected</span>
+    <TriageButtons infos={infos} onTriage={onTriage} labelled snoozeOpen={snoozeOpen} onSnoozeOpenChange={setSnoozeOpen} />
+    <IconButton label="Clear selection" title="Clear selection (Esc)" size="icon-sm" className="ml-auto" onClick={() => onCheckedChange(new Set())}><X size={14} /></IconButton>
+  </div>
+}
+
 /** The list column: grouped rows, then a footer with the keys that act on the selection. */
-export function WorkList({ groups, selected, onSelect, collapsed, onToggleGroup, loading, filtering, empty, className }: WorkGroupsProps & {
+export function WorkList({ groups, selected, onSelect, collapsed, onToggleGroup, checked, onCheckedChange, onTriage, loading, filtering, empty, className }: WorkGroupsProps & {
   loading: boolean
   filtering: boolean
   empty: ReactNode
@@ -98,12 +179,15 @@ export function WorkList({ groups, selected, onSelect, collapsed, onToggleGroup,
   const hasItems = groups.some(group => group.items.length)
   return <section aria-label="Work items" aria-busy={loading || filtering}
     className={cn('@container/work-list relative flex min-h-0 flex-col bg-background', className)}>
+    <BatchBar groups={groups} checked={checked} onCheckedChange={onCheckedChange} onTriage={onTriage} />
     <div ref={scroller} className="min-h-0 flex-1 overflow-y-auto overscroll-contain">
       {loading ? <SkeletonRows /> : !hasItems ? <div className="flex h-full flex-col">{empty}</div>
-        : <WorkGroups groups={groups} selected={selected} onSelect={onSelect} collapsed={collapsed} onToggleGroup={onToggleGroup} />}
+        : <WorkGroups groups={groups} selected={selected} onSelect={onSelect} collapsed={collapsed} onToggleGroup={onToggleGroup}
+          checked={checked} onCheckedChange={onCheckedChange} onTriage={onTriage} />}
     </div>
     <footer className="flex h-[30px] shrink-0 items-center gap-3 overflow-hidden border-t bg-muted px-3.5 text-[11px] text-muted-foreground">
       <Hint keys={['j', 'k']} label="Move" />
+      <Hint keys={['x']} label="Select" />
       <Hint keys={['e']} label="Archive" />
       <Hint keys={['s']} label="Snooze" />
       <Hint keys={['p']} label="Pin" />
