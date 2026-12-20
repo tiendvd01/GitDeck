@@ -2,6 +2,12 @@
 
 GitDeck is a desktop inbox for GitHub issues and pull requests, with a board that shows a GitHub project. React renders the workspace, Tauri handles desktop operations, and SQLite stores synchronized items and the local inbox state (read, pinned, snoozed, archived). GitHub tokens are stored in the system credential store.
 
+![GitDeck inbox with issues and pull requests grouped by what needs attention](docs/images/gitdeck-inbox.png)
+
+![Pull request detail panel showing the description, reviewers, and CI checks](docs/images/gitdeck-pull-request.png)
+
+![GitHub project board in GitDeck, grouped by status with an assignee sidebar](docs/images/gitdeck-board.png)
+
 ## Use GitDeck
 
 The window has the sidebar and the list (or the board). Opening an issue or pull request slides the detail panel in at the right. Select an Inbox view (⌘1), or the chosen GitHub project as a **Board** (⌘2) or a **Timeline**, in the sidebar.
