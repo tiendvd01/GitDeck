@@ -211,6 +211,34 @@ describe('App with fake data', () => {
     expect(assignee).toHaveAccessibleName('Assignee Anyone')
     expect(within(list()).getByText('Picker loses focus')).toBeVisible()
   })
+
+  it('ignores assignee filters in Review requests', async () => {
+    const dashboard = { ...fakeDashboard, items: [
+      { ...fakeItems[0], assignees: ['ann'] },
+      { ...fakeItems[1], assignees: ['bob'], requestedReviewers: ['ann'] },
+    ] }
+    api.dashboard.mockResolvedValue(dashboard)
+    api.sync.mockResolvedValue(dashboard)
+    const user = userEvent.setup()
+    await renderApp()
+
+    await user.click(screen.getByRole('button', { name: 'Assignee Anyone' }))
+    await user.click(screen.getByRole('option', { name: 'ann' }))
+    expect(within(list()).queryByText('Add the widget picker')).not.toBeInTheDocument()
+
+    await user.click(within(sidebar()!).getByRole('button', { name: /^Review requests/ }))
+    expect(screen.queryByRole('button', { name: /^Assignee / })).not.toBeInTheDocument()
+    expect(row('Add the widget picker')).toBeVisible()
+
+    await user.click(screen.getByRole('button', { name: 'More filters' }))
+    const advanced = within(screen.getByRole('group', { name: 'Advanced filters' }))
+    const query = advanced.getByRole('combobox', { name: 'Filter query' })
+    expect(query).toHaveValue('is:open sort:updated-desc')
+    fireEvent.change(query, { target: { value: 'no:assignee' } })
+    await user.click(advanced.getByRole('button', { name: 'Apply' }))
+    expect(advanced.getByRole('alert')).toHaveTextContent('Assignee filters are available in other Inbox views.')
+    expect(row('Add the widget picker')).toBeVisible()
+  })
 })
 
 it('runs the toolbar sync after a background sync already in progress', async () => {

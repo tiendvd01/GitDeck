@@ -111,7 +111,7 @@ export function inView(info: ItemInfo, view: InboxView) {
 /** Snoozed and Archived list every status; the other views use the status filter. */
 export const usesStatus = (view: InboxView) => view !== 'snoozed' && view !== 'archived'
 
-export const usesAssignee = (view: InboxView) => view !== 'assigned' && view !== 'created'
+export const usesAssignee = (view: InboxView) => view !== 'assigned' && view !== 'created' && view !== 'reviews'
 
 export function filtersForView(filters: WorkFilters, view: InboxView): WorkFilters {
   if (usesAssignee(view) || (!filters.assignee && !filters.missingAssignee)) return filters
