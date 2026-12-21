@@ -1,4 +1,4 @@
-import { CircleDot, Eye, GitPullRequest, Inbox, Moon, PenLine, UserCheck, Archive, type LucideIcon } from 'lucide-react'
+import { Bell, CircleDot, Eye, GitPullRequest, Inbox, Moon, PenLine, UserCheck, Archive, type LucideIcon } from 'lucide-react'
 import type { ItemTriage, NotifiedEvent, NotifiedThread, Repository, WorkItem } from '@/api'
 
 /** Inbox views in the sidebar. Snoozed and Archived list what the others hide. */
@@ -9,6 +9,7 @@ export const inboxViews = {
   reviews: { title: 'Review requests', icon: Eye, description: 'Open pull requests that wait for your review' },
   pulls: { title: 'Pull requests', icon: GitPullRequest, description: 'Open pull requests' },
   issues: { title: 'Issues', icon: CircleDot, description: 'Open issues' },
+  notifications: { title: 'Notifications', icon: Bell, description: 'GitHub activity involving your account' },
   snoozed: { title: 'Snoozed', icon: Moon, description: 'Hidden until their snooze ends' },
   archived: { title: 'Archived', icon: Archive, description: 'Back in the inbox when they change' },
 } satisfies Record<string, { title: string; icon: LucideIcon; description: string }>
@@ -70,25 +71,29 @@ export type ItemInfo = {
   mine: boolean
   /** The notification event that makes the item need you: set while it is unread and the event came after it was last read. */
   event?: NotifiedEvent
+  /** Verified activities for this item, newest first. */
+  notifications: readonly NotifiedThread[]
   /** An open pull request that asks for your review. */
   reviewRequested: boolean
 }
 
-export function describe(item: WorkItem, repo: Repository | undefined, triage: ItemTriage | undefined, login: string | null, now: string, notified?: NotifiedThread): ItemInfo {
+export function describe(item: WorkItem, repo: Repository | undefined, triage: ItemTriage | undefined, login: string | null, now: string, notifications: readonly NotifiedThread[] = []): ItemInfo {
   const me = login?.toLowerCase()
+  const latest = notifications[0]
+  const event = latest && (!triage?.seenAt || latest.updatedAt > triage.seenAt) ? latest.event : undefined
   return {
     item,
     repo,
     triage,
     pinned: !!triage?.pinnedAt,
-    unread: !triage?.seenAt || item.updatedAt > triage.seenAt,
-    archived: !!triage?.archivedAt && item.updatedAt <= triage.archivedAt,
+    unread: !!event || !triage?.seenAt || item.updatedAt > triage.seenAt,
+    archived: !!triage?.archivedAt && item.updatedAt <= triage.archivedAt && (!latest || latest.updatedAt <= triage.archivedAt),
     snoozed: !!triage?.snoozedUntil && triage.snoozedUntil > now,
     snoozeEnded: !!triage?.snoozedUntil && triage.snoozedUntil <= now,
     assigned: !!me && item.assignees.some(name => name.toLowerCase() === me),
     mine: !!me && item.author?.toLowerCase() === me,
-    // Not for an event read earlier: a later change that raised none must not bring it back.
-    event: notified && (!triage?.seenAt || (item.updatedAt > triage.seenAt && notified.updatedAt > triage.seenAt)) ? notified.event : undefined,
+    event,
+    notifications,
     reviewRequested: !!me && isOpen(item) && item.requestedReviewers.some(name => name.toLowerCase() === me),
   }
 }
@@ -100,6 +105,7 @@ export function inView(info: ItemInfo, view: InboxView) {
   if (view === 'snoozed') return info.snoozed
   if (view === 'archived') return info.archived && !info.snoozed
   if (info.snoozed || info.archived) return false
+  if (view === 'notifications') return info.notifications.length > 0
   if (view === 'assigned') return info.assigned
   if (view === 'created') return info.mine
   if (view === 'reviews') return info.reviewRequested
@@ -108,8 +114,8 @@ export function inView(info: ItemInfo, view: InboxView) {
   return true
 }
 
-/** Snoozed and Archived list every status; the other views use the status filter. */
-export const usesStatus = (view: InboxView) => view !== 'snoozed' && view !== 'archived'
+/** Notifications, Snoozed and Archived include closed and merged items. */
+export const usesStatus = (view: InboxView) => view !== 'snoozed' && view !== 'archived' && view !== 'notifications'
 
 export const usesAssignee = (view: InboxView) => view !== 'assigned' && view !== 'created' && view !== 'reviews'
 
@@ -209,6 +215,13 @@ export function groupItems(items: ItemInfo[], view: InboxView, sort: WorkSort = 
       (sort === defaultFilters.sort ? (a.triage?.snoozedUntil ?? '').localeCompare(b.triage?.snoozedUntil ?? '') : 0) || order(a, b)) }]
   }
   if (view === 'archived') return [{ id: 'archived', title: 'Archived', items: [...items].sort(order) }]
+  if (view === 'notifications') {
+    const recent = items.map(info => ({ ...info, unread: !!info.event })).sort((a, b) =>
+      sort === defaultFilters.sort
+        ? b.notifications[0].updatedAt.localeCompare(a.notifications[0].updatedAt) || order(a, b)
+        : order(a, b))
+    return [{ id: 'notifications', title: 'GitHub activity', items: recent }]
+  }
   if (view === 'pulls') {
     const sections: ItemGroup[] = pullSections.map(([id, title]) => ({ id, title, items: [] }))
     for (const info of items) sections[pullSection(info)].items.push(info)
@@ -230,20 +243,39 @@ export function groupItems(items: ItemInfo[], view: InboxView, sort: WorkSort = 
   return groups.filter(group => group.items.length)
 }
 
-export type Reason = { kind: 'snooze-ended' | 'snoozed' | 'mention' | 'review-requested' | 'comment' | 'assigned' | 'yours' | 'author'; label: string }
+export type Reason = { kind: 'snooze-ended' | 'snoozed' | 'mention' | 'review-requested' | 'comment' | 'assigned' | 'yours' | 'author'
+  | 'changes-requested' | 'approved' | 'merged' | 'closed' | 'reopened'; label: string }
 
 const eventReasons: Record<NotifiedEvent, Reason> = {
   mention: { kind: 'mention', label: 'Mentioned' },
   assign: { kind: 'assigned', label: 'Assigned' },
+  unassign: { kind: 'assigned', label: 'Unassigned you' },
   review_requested: { kind: 'review-requested', label: 'Review requested' },
+  review_request_removed: { kind: 'review-requested', label: 'Review request removed' },
   comment: { kind: 'comment', label: 'New comment' },
+  review_commented: { kind: 'comment', label: 'Review comment' },
+  changes_requested: { kind: 'changes-requested', label: 'Changes requested' },
+  approved: { kind: 'approved', label: 'PR approved' },
+  merged: { kind: 'merged', label: 'PR merged' },
+  closed: { kind: 'closed', label: 'Closed' },
+  reopened: { kind: 'reopened', label: 'Reopened' },
+  ready_for_review: { kind: 'review-requested', label: 'Ready for review' },
+  converted_to_draft: { kind: 'review-requested', label: 'Converted to draft' },
+}
+
+export function notificationReason(event: NotifiedEvent, item: Pick<WorkItem, 'kind'>): Reason {
+  const reason = eventReasons[event]
+  if (event === 'closed' || event === 'reopened') {
+    return { ...reason, label: `${item.kind === 'pull_request' ? 'PR' : 'Issue'} ${reason.label.toLowerCase()}` }
+  }
+  return reason
 }
 
 /** Why the item is in the inbox; every row shows exactly one reason. */
 export function reasonFor(info: ItemInfo, snoozeLabel: (until: string) => string): Reason {
   if (info.snoozed && info.triage?.snoozedUntil) return { kind: 'snoozed', label: `Snoozed · ${snoozeLabel(info.triage.snoozedUntil)}` }
   if (info.snoozeEnded) return { kind: 'snooze-ended', label: 'Snooze ended' }
-  if (info.event) return eventReasons[info.event]
+  if (info.event) return notificationReason(info.event, info.item)
   if (info.assigned) return { kind: 'assigned', label: 'Assigned' }
   if (info.mine) return { kind: 'yours', label: info.item.kind === 'pull_request' ? 'Your PR' : 'Your issue' }
   return { kind: 'author', label: info.item.author ? `by ${info.item.author}` : 'No author' }

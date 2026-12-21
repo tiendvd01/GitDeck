@@ -240,19 +240,23 @@ export type Dashboard = {
   runs: IntegrationRun[]
   pendingRuns: IntegrationRequest[]
   triage: ItemTriage[]
-  /** Threads with a notification event, most recently raised first. */
+  /** Verified GitHub activity, newest first. */
   notifications: NotifiedThread[]
 }
-export type NotifiedEvent = 'mention' | 'assign' | 'review_requested' | 'comment'
-/** A GitHub notification thread of a connected repository that raised an event. */
+export type NotifiedEvent = 'mention' | 'assign' | 'unassign' | 'review_requested' | 'review_request_removed'
+  | 'comment' | 'review_commented' | 'changes_requested' | 'approved' | 'merged' | 'closed' | 'reopened'
+  | 'ready_for_review' | 'converted_to_draft'
+/** An event from a GitHub issue or pull request timeline. */
 export type NotifiedThread = {
+  eventId: string
   /** The item's page on GitHub, as WorkItem.url. */
   url: string
   repo: string
   number: number
   title: string
   event: NotifiedEvent
-  /** When GitHub last updated the thread for that event; compares as text with ItemTriage.seenAt. */
+  actor: string
+  /** When the action happened on GitHub. */
   updatedAt: string
 }
 export type NotificationSettings = {
@@ -261,6 +265,8 @@ export type NotificationSettings = {
   assign: boolean
   reviewRequested: boolean
   comment: boolean
+  reviewActivity: boolean
+  statusChanges: boolean
   /** Closing the window hides it and the tray icon stays. */
   keepRunning: boolean
 }

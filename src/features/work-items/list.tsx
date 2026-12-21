@@ -4,7 +4,7 @@ import { Button, IconButton } from '@/components/ui/button'
 import { shortTime, untilTime } from '@/lib/format'
 import { cn } from '@/lib/utils'
 import { SnoozeMenu, type TriageAction } from './inspector'
-import { reasonFor, type ItemGroup, type ItemInfo } from './triage'
+import { notificationReason, reasonFor, type ItemGroup, type ItemInfo } from './triage'
 import { PullSignals, ReasonChip, UserAvatar, WorkKindIcon, WorkStatus } from './work-item-meta'
 
 function Hint({ keys, label }: { keys: string[]; label: string }) {
@@ -55,13 +55,14 @@ function TriageButtons({ infos, onTriage, labelled, snoozeOpen, onSnoozeOpenChan
   </>
 }
 
-function WorkRow({ info, selected, checked, onSelect, onCheck, onTriage }: {
+function WorkRow({ info, selected, checked, onSelect, onCheck, onTriage, showNotifications }: {
   info: ItemInfo
   selected: boolean
   checked: boolean
   onSelect: () => void
   onCheck: (event: ChangeEvent<HTMLInputElement>) => void
   onTriage: ListTriage
+  showNotifications?: boolean
 }) {
   const { item, repo, unread, pinned } = info
   const [snoozeOpen, setSnoozeOpen] = useState(false)
@@ -81,13 +82,19 @@ function WorkRow({ info, selected, checked, onSelect, onCheck, onTriage }: {
         <span className={cn('truncate text-[13px] leading-[17px]', unread ? 'font-semibold' : 'font-normal')}>{unread && <span className="sr-only">Unread: </span>}{item.title}</span>
         <span className="flex min-w-0 items-center gap-1.5">
           {item.author && <UserAvatar name={item.author} size={16} />}
-          <span className="flex max-w-[45%] shrink-0"><ReasonChip reason={reasonFor(info, untilTime)} /></span>
+          {!showNotifications && <span className="flex max-w-[45%] shrink-0"><ReasonChip reason={reasonFor(info, untilTime)} /></span>}
           <span className={cn('min-w-0 truncate font-mono text-[11px]', meta)}>{repo?.slug} #{item.number}</span>
           <time className={cn('shrink-0 text-[11px] whitespace-nowrap tabular-nums', meta)} dateTime={item.updatedAt} title={new Date(item.updatedAt).toLocaleString()}>{shortTime(item.updatedAt)}</time>
           {pinned && <Pin size={12} className={cn('shrink-0', meta)} role="img" aria-label="Pinned" />}
-          <PullSignals item={item} />
+          {!showNotifications && <PullSignals item={item} />}
           {item.state !== 'open' && <WorkStatus item={item} />}
         </span>
+        {showNotifications && info.notifications.map(event => <span key={event.eventId} className="flex min-w-0 items-center gap-1.5 text-[11px]">
+          <ReasonChip reason={notificationReason(event.event, item)} />
+          <span className={cn('min-w-0 truncate', meta)} title={`@${event.actor}`}>@{event.actor}</span>
+          <time className={cn('shrink-0 whitespace-nowrap tabular-nums', meta)} dateTime={event.updatedAt}
+            title={new Date(event.updatedAt).toLocaleString()}>{shortTime(event.updatedAt)}</time>
+        </span>)}
       </span>
     </button>
     <div role="group" aria-label={`Actions for ${item.title}`}
@@ -130,10 +137,11 @@ type WorkGroupsProps = {
   checked: Set<number>
   onCheckedChange: (checked: Set<number>) => void
   onTriage: ListTriage
+  showNotifications?: boolean
 }
 
 // Leave the current rows alone while the filters update and React prepares the next results.
-const WorkGroups = memo(function WorkGroups({ groups, selected, onSelect, collapsed, onToggleGroup, checked, onCheckedChange, onTriage }: WorkGroupsProps) {
+const WorkGroups = memo(function WorkGroups({ groups, selected, onSelect, collapsed, onToggleGroup, checked, onCheckedChange, onTriage, showNotifications }: WorkGroupsProps) {
   const anchor = useRef<number | null>(null)
   const check = (id: number, event: ChangeEvent<HTMLInputElement>) => {
     const value = event.target.checked
@@ -151,7 +159,7 @@ const WorkGroups = memo(function WorkGroups({ groups, selected, onSelect, collap
     <GroupHeader group={group} collapsed={collapsed.has(group.id)} onToggle={() => onToggleGroup(group.id)} />
     {!collapsed.has(group.id) && group.items.map(info => <WorkRow key={info.item.id} info={info}
       selected={selected === info.item.id} onSelect={() => onSelect(info.item.id)}
-      checked={checked.has(info.item.id)} onCheck={event => check(info.item.id, event)} onTriage={onTriage} />)}
+      checked={checked.has(info.item.id)} onCheck={event => check(info.item.id, event)} onTriage={onTriage} showNotifications={showNotifications} />)}
   </div>)
 })
 
@@ -172,7 +180,7 @@ function BatchBar({ groups, checked, onCheckedChange, onTriage }: Pick<WorkGroup
 }
 
 /** The list column: grouped rows, then a footer with the keys that act on the selection. */
-export function WorkList({ groups, selected, onSelect, collapsed, onToggleGroup, checked, onCheckedChange, onTriage, loading, filtering, empty, className }: WorkGroupsProps & {
+export function WorkList({ groups, selected, onSelect, collapsed, onToggleGroup, checked, onCheckedChange, onTriage, loading, filtering, empty, className, showNotifications }: WorkGroupsProps & {
   loading: boolean
   filtering: boolean
   empty: ReactNode
@@ -194,7 +202,7 @@ export function WorkList({ groups, selected, onSelect, collapsed, onToggleGroup,
     <div ref={scroller} className="min-h-0 flex-1 overflow-y-auto overscroll-contain">
       {loading ? <SkeletonRows /> : !hasItems ? <div className="flex h-full flex-col">{empty}</div>
         : <WorkGroups groups={groups} selected={selected} onSelect={onSelect} collapsed={collapsed} onToggleGroup={onToggleGroup}
-          checked={checked} onCheckedChange={onCheckedChange} onTriage={onTriage} />}
+          checked={checked} onCheckedChange={onCheckedChange} onTriage={onTriage} showNotifications={showNotifications} />}
     </div>
     <footer className="flex h-[30px] shrink-0 items-center gap-3 overflow-hidden border-t bg-muted px-3.5 text-[11px] text-muted-foreground">
       <Hint keys={['j', 'k']} label="Move" />

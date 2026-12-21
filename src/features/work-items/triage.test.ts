@@ -80,7 +80,7 @@ describe('inView', () => {
     expect(views(info(asked, undefined, null))).toEqual(['all', 'pulls'])
     expect(views(info(asked, snoozed))).toEqual(['snoozed'])
   })
-  it('applies the status filter everywhere but Snoozed and Archived', () => {
+  it('applies the status filter to views of work', () => {
     expect((Object.keys(inboxViews) as InboxView[]).filter(usesStatus)).toEqual(['all', 'assigned', 'created', 'reviews', 'pulls', 'issues'])
   })
 })
@@ -233,11 +233,10 @@ describe('snoozePresets', () => {
 })
 
 describe('notification events', () => {
-  // The item was updated at 10:00; the thread raised its event at that time.
   const notified = (event: NotifiedEvent, updatedAt = '2026-03-10T10:00:00Z'): NotifiedThread =>
-    ({ url: item().url, repo: 'acme/widgets', number: 7, title: 'Widgets flicker', event, updatedAt })
+    ({ eventId: event, url: item().url, repo: 'acme/widgets', number: 7, title: 'Widgets flicker', event, actor: 'bob', updatedAt })
   const withEvent = (event: NotifiedEvent, triagePatch?: Partial<ItemTriage>, itemPatch: Partial<WorkItem> = {}) =>
-    describeItem(item(itemPatch), repo, triagePatch && triage(triagePatch), 'Ann', NOW, notified(event))
+    describeItem(item(itemPatch), repo, triagePatch && triage(triagePatch), 'Ann', NOW, [notified(event)])
   const reason = (entry: ItemInfo) => reasonFor(entry, until => `until ${until}`)
 
   it('names the event on an unread item and moves it to Needs you', () => {
@@ -261,5 +260,13 @@ describe('notification events', () => {
   it('keeps the snooze reasons first', () => {
     expect(reason(withEvent('mention', { snoozedUntil: '2026-03-10T11:00:00Z' })).kind).toBe('snooze-ended')
     expect(reason(withEvent('mention', { snoozedUntil: '2026-03-10T13:00:00Z' })).kind).toBe('snoozed')
+  })
+  it('uses the activity timestamp even when the synced item is older', () => {
+    const merged = withEvent('merged', { seenAt: '2026-03-10T09:00:00Z' }, {
+      kind: 'pull_request', state: 'merged', updatedAt: '2026-03-10T09:00:00Z',
+    })
+    expect(merged).toMatchObject({ event: 'merged', unread: true })
+    expect(reason(merged).label).toBe('PR merged')
+    expect(inView(merged, 'notifications')).toBe(true)
   })
 })

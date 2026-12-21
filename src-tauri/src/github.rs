@@ -145,7 +145,6 @@ pub struct RepoName {
 /// One thread of `GET /notifications`.
 #[derive(Deserialize)]
 pub struct NotificationThread {
-    pub id: String,
     /// Why the account gets the thread: `mention`, `assign`, `review_requested`, `author`, ...
     /// It belongs to the thread and does not change with each comment.
     pub reason: String,
@@ -156,10 +155,8 @@ pub struct NotificationThread {
 
 #[derive(Deserialize)]
 pub struct NotificationSubject {
-    pub title: String,
     /// The API URL of the item; it ends in `/issues/N` or `/pulls/N`.
     pub url: Option<String>,
-    pub latest_comment_url: Option<String>,
     /// `Issue`, `PullRequest`, or another kind GitDeck does not show.
     #[serde(rename = "type")]
     pub kind: String,
@@ -320,6 +317,17 @@ struct Quota {
     reset: DateTime<Utc>,
 }
 
+#[derive(Debug)]
+pub struct ResourceNotFound;
+
+impl std::fmt::Display for ResourceNotFound {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("GitHub could not find the repository or resource. Check access and token permissions.")
+    }
+}
+
+impl std::error::Error for ResourceNotFound {}
+
 /// Waits before each retry of a read that failed for a passing reason.
 const RETRY_DELAYS: [Duration; 2] = if cfg!(test) {
     [Duration::ZERO; 2]
@@ -470,7 +478,7 @@ impl GitHub {
                 bail!("GitHub rejected the token. Reconnect the repository with a valid token.");
             }
             if status == StatusCode::NOT_FOUND {
-                bail!("GitHub could not find the repository or resource. Check access and token permissions.");
+                return Err(ResourceNotFound.into());
             }
             if status == StatusCode::TOO_MANY_REQUESTS
                 || headers
@@ -552,6 +560,9 @@ impl GitHub {
             .await
             .context("Could not read GitHub's response")?;
         if let Some(error) = reply.errors.first() {
+            if error.kind.as_deref() == Some("NOT_FOUND") {
+                return Err(anyhow::Error::new(ResourceNotFound).context(format!("GitHub: {}", error.message)));
+            }
             if error.kind.as_deref() == Some("INSUFFICIENT_SCOPES") {
                 bail!("The GitHub CLI login cannot read projects. Run `gh auth refresh -s read:project`, then try again.");
             }
@@ -1064,7 +1075,8 @@ mod tests {
         let github = GitHub::at(&base)?;
         let changed = github.notifications("token", None).await?;
         let page = changed.threads.unwrap();
-        assert_eq!((page[0].id.as_str(), page[0].subject.kind.as_str()), ("1", "Issue"));
+        assert_eq!(page[0].subject.kind, "Issue");
+        assert_eq!(page[0].reason, "mention");
         assert_eq!(page[0].repository.full_name, "Owner/Repo");
         assert_eq!(changed.last_modified.as_deref(), Some(stamp));
         assert_eq!(changed.poll_interval, 120);

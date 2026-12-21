@@ -109,22 +109,45 @@ pub struct Dashboard {
     pub runs: Vec<IntegrationRun>,
     pub pending_runs: Vec<IntegrationRequest>,
     pub triage: Vec<ItemTriage>,
-    /// Threads with a raised notification event, most recently raised first.
+    /// Verified GitHub activity on connected issues and pull requests, newest first.
     pub notifications: Vec<NotifiedThread>,
 }
 
-/// A notification thread of a connected repository whose last poll raised an event.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, sqlx::Type)]
+#[serde(rename_all = "snake_case")]
+#[sqlx(rename_all = "snake_case")]
+pub enum NotificationEvent {
+    Mention,
+    Assign,
+    Unassign,
+    ReviewRequested,
+    ReviewRequestRemoved,
+    Comment,
+    ReviewCommented,
+    ChangesRequested,
+    Approved,
+    Merged,
+    Closed,
+    Reopened,
+    ReadyForReview,
+    ConvertedToDraft,
+}
+
+/// An event from a GitHub issue or pull request timeline.
 #[derive(Clone, Debug, FromRow, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct NotifiedThread {
+    pub event_id: String,
     /// The item's page on GitHub, as `WorkItem::url`.
     pub url: String,
     pub repo: String,
+    #[serde(skip_serializing)]
+    pub kind: String,
     pub number: i64,
     pub title: String,
-    /// `mention`, `assign`, `review_requested` or `comment`.
-    pub event: String,
-    /// When GitHub last updated the thread; compares as text with `ItemTriage::seen_at`.
+    pub event: NotificationEvent,
+    pub actor: String,
+    /// When the action happened on GitHub.
     pub updated_at: String,
 }
 

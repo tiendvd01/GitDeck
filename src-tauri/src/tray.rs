@@ -1,7 +1,7 @@
 //! The menu bar (tray) icon, and keeping GitDeck running behind it when the
 //! window is closed, so notifications keep arriving.
 
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::{collections::HashSet, sync::atomic::{AtomicBool, Ordering}};
 
 use tauri::{
     menu::{Menu, MenuItem, PredefinedMenuItem},
@@ -26,10 +26,12 @@ fn menu(app: &AppHandle, recent: &[NotifiedThread]) -> tauri::Result<Menu<tauri:
     if !recent.is_empty() {
         menu.append(&PredefinedMenuItem::separator(app)?)?;
     }
-    for thread in recent.iter().take(5) {
+    let mut items = HashSet::new();
+    for thread in recent.iter().filter(|thread| items.insert(&thread.url)).take(5) {
         // Shortened so one long title does not stretch the menu across the screen.
         let title: String = thread.title.chars().take(60).collect();
-        let text = format!("{} #{} · {title}", thread.repo, thread.number);
+        let action = notifications::activity_label(thread.event, thread.kind == "pull_request");
+        let text = format!("{action} · @{} · {} #{} · {title}", thread.actor, thread.repo, thread.number);
         menu.append(&item(&format!("{ITEM}{}", thread.url), &text)?)?;
     }
     menu.append_items(&[

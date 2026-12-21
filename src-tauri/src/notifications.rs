@@ -2,50 +2,58 @@
 //! takes part in, the rules that turn a page of threads into events, and the
 //! OS notifications those events raise.
 
-use std::{collections::HashMap, time::Duration};
+use std::{collections::BTreeMap, sync::atomic::Ordering, time::Duration};
 
 use anyhow::{Context, Result};
-use chrono::Utc;
+use chrono::{DateTime, TimeDelta, Utc};
 use serde::{Deserialize, Serialize};
-use sqlx::{FromRow, SqliteExecutor, SqlitePool};
+use sqlx::{FromRow, SqliteConnection, SqliteExecutor, SqlitePool};
 use tauri::{plugin::PermissionState, AppHandle, Emitter, Manager, State};
 use tauri_plugin_notification::NotificationExt;
 
 use crate::{
-    command_error, db, gh_cli, github::NotificationThread, model::NotifiedThread, tray, AppState,
-    CommandResult,
+    command_error, db, gh_cli,
+    model::{Dashboard, NotificationEvent, NotifiedThread},
+    notification_activity::{self, ItemActivity, Subject}, tray, AppState, CommandResult,
 };
 
 /// GitHub asks for at least this long between two polls.
 const MIN_WAIT: Duration = Duration::from_secs(60);
+// Read a short overlapping window to allow GitHub's timeline and notification list to catch up.
+const OVERLAP: TimeDelta = TimeDelta::minutes(2);
 
 #[derive(Clone, Debug, PartialEq, FromRow, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Settings {
-    /// Off stops the poll altogether.
+    /// Off stops polling GitHub's notification list.
     pub enabled: bool,
     pub mention: bool,
     pub assign: bool,
     pub review_requested: bool,
     pub comment: bool,
+    pub review_activity: bool,
+    pub status_changes: bool,
     /// Closing the window hides it and the tray icon stays, so the poll keeps running.
     pub keep_running: bool,
 }
 
 impl Settings {
-    fn allows(&self, event: &str) -> bool {
+    fn allows(&self, event: NotificationEvent) -> bool {
+        use NotificationEvent::*;
         match event {
-            "mention" => self.mention,
-            "assign" => self.assign,
-            "review_requested" => self.review_requested,
-            _ => self.comment,
+            Mention => self.mention,
+            Assign | Unassign => self.assign,
+            ReviewRequested | ReviewRequestRemoved => self.review_requested,
+            Comment | ReviewCommented => self.comment,
+            ChangesRequested | Approved => self.review_activity,
+            Merged | Closed | Reopened | ReadyForReview | ConvertedToDraft => self.status_changes,
         }
     }
 }
 
-pub async fn settings(db: &SqlitePool) -> Result<Settings> {
+pub async fn settings(db: impl SqliteExecutor<'_>) -> Result<Settings> {
     Ok(sqlx::query_as(
-        "SELECT enabled, mention, assign, review_requested, comment, keep_running
+        "SELECT enabled, mention, assign, review_requested, comment, review_activity, status_changes, keep_running
          FROM notification_settings",
     )
     .fetch_one(db)
@@ -58,8 +66,11 @@ pub async fn save_settings(db: &SqlitePool, settings: &Settings) -> Result<()> {
         "UPDATE notification_settings SET
            last_modified = CASE WHEN ? AND NOT enabled THEN NULL ELSE last_modified END,
            polled_at = CASE WHEN ? AND NOT enabled THEN NULL ELSE polled_at END,
-           enabled = ?, mention = ?, assign = ?, review_requested = ?, comment = ?, keep_running = ?",
+           started_at = CASE WHEN ? AND NOT enabled THEN NULL ELSE started_at END,
+           enabled = ?, mention = ?, assign = ?, review_requested = ?, comment = ?,
+           review_activity = ?, status_changes = ?, keep_running = ?",
     )
+    .bind(settings.enabled)
     .bind(settings.enabled)
     .bind(settings.enabled)
     .bind(settings.enabled)
@@ -67,200 +78,186 @@ pub async fn save_settings(db: &SqlitePool, settings: &Settings) -> Result<()> {
     .bind(settings.assign)
     .bind(settings.review_requested)
     .bind(settings.comment)
+    .bind(settings.review_activity)
+    .bind(settings.status_changes)
     .bind(settings.keep_running)
     .execute(db)
     .await?;
     Ok(())
 }
 
-/// What is stored about a thread from an earlier poll.
-#[derive(FromRow)]
-struct Known {
-    thread_id: String,
-    reason: String,
-    latest_comment_url: Option<String>,
-}
-
-/// A thread of a page that GitDeck keeps, with the event it raises, if any.
-struct Seen {
-    thread_id: String,
-    repo: String,
-    kind: &'static str,
-    number: i64,
-    title: String,
-    reason: String,
-    updated_at: String,
-    latest_comment_url: Option<String>,
-    event: Option<&'static str>,
-}
-
-/// Turns a page of threads into the threads to store. Only issues and pull
-/// requests of `connected` repositories (lowercase slugs) are kept.
-///
-/// A new thread raises `mention`, `assign` or `review_requested` after its
-/// reason, and `comment` for any other reason. GitHub keeps a thread's reason
-/// from comment to comment, so a known thread raises one of the three only
-/// when its reason changed to it, and `comment` when its latest comment
-/// changed. The `first` page of all raises nothing, nor does an event that is
-/// switched off.
-fn digest(
-    threads: Vec<NotificationThread>,
-    known: &HashMap<String, Known>,
-    connected: &[&str],
-    settings: &Settings,
-    first: bool,
-) -> Vec<Seen> {
-    threads
-        .into_iter()
-        .filter_map(|thread| {
-            let kind = match thread.subject.kind.as_str() {
-                "Issue" => "issue",
-                "PullRequest" => "pull_request",
-                _ => return None,
-            };
-            let repo = thread.repository.full_name.to_ascii_lowercase();
-            if !connected.contains(&repo.as_str()) {
-                return None;
-            }
-            let number = thread.subject.url.as_deref()?.rsplit('/').next()?.parse().ok()?;
-            let latest = thread.subject.latest_comment_url;
-            let named = match thread.reason.as_str() {
-                "mention" | "team_mention" => Some("mention"),
-                "assign" => Some("assign"),
-                "review_requested" => Some("review_requested"),
-                _ => None,
-            };
-            let event = match known.get(&thread.id) {
-                None => named.or(Some("comment")),
-                Some(known) if named.is_some() && known.reason != thread.reason => named,
-                Some(known) => {
-                    (latest.is_some() && latest != known.latest_comment_url).then_some("comment")
-                }
-            }
-            .filter(|event| !first && settings.allows(event));
-            Some(Seen {
-                thread_id: thread.id,
-                repo,
-                kind,
-                number,
-                title: thread.subject.title,
-                reason: thread.reason,
-                updated_at: db::timestamp(thread.updated_at),
-                latest_comment_url: latest,
-                event,
-            })
-        })
-        .collect()
-}
-
-/// Threads with a raised event, most recently raised first; with `only`, just
-/// the threads with those ids. Threads of a repository that is no longer
-/// connected are left out.
+/// Verified activity from connected repositories. With `only`, return the events inserted in this poll.
 pub async fn notified(
     db: impl SqliteExecutor<'_>,
     only: Option<&[String]>,
 ) -> Result<Vec<NotifiedThread>> {
     Ok(sqlx::query_as(
-        "SELECT repo.web_url || CASE thread.kind WHEN 'pull_request' THEN '/pull/' ELSE '/issues/' END
-                  || thread.number AS url,
-                thread.repo, thread.number, thread.title, thread.event, thread.updated_at
-         FROM notification_threads thread JOIN repositories repo ON repo.slug = thread.repo
-         WHERE thread.event IS NOT NULL
-           AND (?1 IS NULL OR thread.thread_id IN (SELECT value FROM json_each(?1)))
-         ORDER BY thread.raised_at DESC, thread.thread_id",
+        "SELECT repo.web_url || CASE activity.kind WHEN 'pull_request' THEN '/pull/' ELSE '/issues/' END
+                  || activity.number AS url,
+                repo.slug AS repo, activity.kind, activity.number, activity.title, activity.event_id,
+                activity.event, activity.actor, activity.updated_at
+         FROM notification_events activity JOIN repositories repo ON repo.id = activity.repository_id
+         WHERE activity.raised
+           AND (?1 IS NULL OR activity.event_id IN (SELECT value FROM json_each(?1)))
+         ORDER BY activity.updated_at DESC, activity.rowid DESC",
     )
     .bind(only.map(|ids| serde_json::json!(ids).to_string()))
     .fetch_all(db)
     .await?)
 }
 
-/// Stores a page of threads with the poll's `Last-Modified`, and returns the
-/// events the page raises. The first page ever only records its threads.
-async fn record(
-    db: &SqlitePool,
-    threads: Vec<NotificationThread>,
-    last_modified: Option<&str>,
-) -> Result<Vec<NotifiedThread>> {
-    let settings = settings(db).await?;
-    let first: bool = sqlx::query_scalar("SELECT polled_at IS NULL FROM notification_settings")
-        .fetch_one(db)
-        .await?;
-    let known: HashMap<String, Known> =
-        sqlx::query_as("SELECT thread_id, reason, latest_comment_url FROM notification_threads")
-            .fetch_all(db)
-            .await?
-            .into_iter()
-            .map(|thread: Known| (thread.thread_id.clone(), thread))
-            .collect();
-    let repos = db::repositories(db).await?;
-    let connected: Vec<&str> = repos.iter().map(|repo| repo.slug.as_str()).collect();
-    let now = db::timestamp(Utc::now());
-    // One transaction: when it fails the old Last-Modified stays, and GitHub sends the page again.
-    let mut transaction = db.begin().await?;
-    let mut raised = Vec::new();
-    for thread in digest(threads, &known, &connected, &settings, first) {
-        if thread.event.is_some() {
-            raised.push(thread.thread_id.clone());
-        }
-        // updated_at moves only with an event, so it stays the time of the event the inbox shows.
-        sqlx::query(
-            "INSERT INTO notification_threads (thread_id, repo, kind, number, title, reason,
-                 updated_at, latest_comment_url, event, raised_at)
-             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-             ON CONFLICT(thread_id) DO UPDATE SET repo = excluded.repo, kind = excluded.kind,
-                 number = excluded.number, title = excluded.title, reason = excluded.reason,
-                 latest_comment_url = excluded.latest_comment_url,
-                 updated_at = CASE WHEN excluded.event IS NULL THEN updated_at ELSE excluded.updated_at END,
-                 event = COALESCE(excluded.event, event),
-                 raised_at = COALESCE(excluded.raised_at, raised_at)",
-        )
-        .bind(thread.thread_id)
-        .bind(thread.repo)
-        .bind(thread.kind)
-        .bind(thread.number)
-        .bind(thread.title)
-        .bind(thread.reason)
-        .bind(thread.updated_at)
-        .bind(thread.latest_comment_url)
-        .bind(thread.event)
-        .bind(thread.event.map(|_| &now))
-        .execute(&mut *transaction)
-        .await?;
+/// A poll cursor and its notification history belong to one verified login.
+pub async fn set_account(db: &mut SqliteConnection, login: Option<&str>) -> Result<bool> {
+    let login = login.map(str::to_ascii_lowercase);
+    let updated = sqlx::query(
+        "UPDATE notification_settings SET account_login = ?1, last_modified = NULL, polled_at = NULL, started_at = NULL
+         WHERE account_login IS NOT ?1",
+    )
+    .bind(login)
+    .execute(&mut *db)
+    .await?;
+    if updated.rows_affected() == 0 {
+        return Ok(false);
     }
-    sqlx::query("UPDATE notification_settings SET last_modified = ?, polled_at = ?")
-        .bind(last_modified)
-        .bind(&now)
-        .execute(&mut *transaction)
-        .await?;
-    transaction.commit().await?;
-    notified(db, Some(&raised)).await
+    sqlx::query("DELETE FROM notification_events").execute(db).await?;
+    Ok(true)
 }
 
-/// The OS notifications for the events of one poll: title, body, and the URL
-/// of the item a click opens. More than three events become one notification.
-fn messages(raised: &[NotifiedThread]) -> Vec<(String, String, Option<&str>)> {
-    if raised.len() > 3 {
-        let mut repos: Vec<&str> = raised.iter().map(|thread| thread.repo.as_str()).collect();
-        repos.sort_unstable();
-        repos.dedup();
-        return vec![(format!("{} new notifications", raised.len()), repos.join(", "), None)];
+pub fn visible_dashboard(state: &AppState, mut dashboard: Dashboard) -> Dashboard {
+    if !state.notification_history_visible.load(Ordering::Acquire) {
+        dashboard.notifications.clear();
     }
-    raised
-        .iter()
-        .map(|thread| {
-            let what = match thread.event.as_str() {
-                "mention" => "Mentioned in",
-                "assign" => "Assigned to you:",
-                "review_requested" => "Review requested on",
-                _ => "New comment on",
-            };
-            (
-                format!("{what} {} #{}", thread.repo, thread.number),
-                thread.title.clone(),
-                Some(thread.url.as_str()),
+    dashboard
+}
+
+pub fn hide_history(app: &AppHandle, state: &AppState) {
+    if state.notification_history_visible.swap(false, Ordering::AcqRel) {
+        tray::set_recent(app, &[]);
+        set_badge(app.clone(), 0);
+        let _ = app.emit("notified", ());
+    }
+}
+
+#[derive(FromRow)]
+struct PollCursor {
+    last_modified: Option<String>,
+    polled_at: Option<String>,
+    started_at: Option<String>,
+}
+
+impl PollCursor {
+    async fn read(db: &SqlitePool) -> Result<Self> {
+        Ok(sqlx::query_as("SELECT last_modified, polled_at, started_at FROM notification_settings")
+            .fetch_one(db).await?)
+    }
+
+    fn since(&self) -> Result<Option<DateTime<Utc>>> {
+        let parse = |at: &str| -> Result<DateTime<Utc>> { Ok(at.parse()?) };
+        let (Some(started), Some(polled)) = (&self.started_at, &self.polled_at) else {
+            return Ok(None);
+        };
+        Ok(Some(parse(started)?.max(parse(polled)? - OVERLAP)))
+    }
+}
+
+/// Commits the activity and poll checkpoint together. Repeated timeline nodes only raise once.
+async fn record(
+    db: &SqlitePool,
+    cursor: &PollCursor,
+    last_modified: Option<&str>,
+    checked_at: DateTime<Utc>,
+    activity: Vec<(Subject, ItemActivity)>,
+) -> Result<Vec<NotifiedThread>> {
+    let mut transaction = db.begin().await?;
+    let settings = settings(&mut *transaction).await?;
+    let checked_at = db::timestamp(checked_at);
+    let updated = sqlx::query(
+        "UPDATE notification_settings SET last_modified = ?, polled_at = ?2,
+           started_at = COALESCE(started_at, ?2)
+         WHERE enabled AND polled_at IS ?3 AND started_at IS ?4",
+    )
+    .bind(last_modified)
+    .bind(&checked_at)
+    .bind(&cursor.polled_at)
+    .bind(&cursor.started_at)
+    .execute(&mut *transaction)
+    .await?;
+    if updated.rows_affected() == 0 {
+        return Ok(Vec::new());
+    }
+
+    let mut raised = Vec::new();
+    for (subject, item) in activity {
+        for event in item.events {
+            let allowed = settings.allows(event.kind);
+            let inserted = sqlx::query(
+                "INSERT INTO notification_events (event_id, repository_id, kind, number, title,
+                    event, actor, updated_at, raised)
+                 SELECT ?, id, ?, ?, ?, ?, ?, ?, ? FROM repositories WHERE id = ? AND slug = ?
+                 ON CONFLICT(event_id) DO NOTHING",
             )
-        })
-        .collect()
+            .bind(&event.id)
+            .bind(subject.kind)
+            .bind(subject.number)
+            .bind(&item.title)
+            .bind(event.kind)
+            .bind(event.actor)
+            .bind(db::timestamp(event.at))
+            .bind(allowed)
+            .bind(subject.repository_id)
+            .bind(&subject.slug)
+            .execute(&mut *transaction)
+            .await?;
+            if inserted.rows_affected() != 0 && allowed {
+                raised.push(event.id);
+            }
+        }
+    }
+    let raised = notified(&mut *transaction, Some(&raised)).await?;
+    transaction.commit().await?;
+    Ok(raised)
+}
+
+pub fn activity_label(event: NotificationEvent, is_pull: bool) -> &'static str {
+    use NotificationEvent::*;
+    match event {
+        Mention => "Mentioned you",
+        Assign => "Assigned to you",
+        Unassign => "Unassigned you",
+        ReviewRequested => "Review requested",
+        ReviewRequestRemoved => "Review request removed",
+        Comment => "New comment",
+        ReviewCommented => "Review comment",
+        ChangesRequested => "Changes requested",
+        Approved => "PR approved",
+        Merged => "PR merged",
+        Closed if is_pull => "PR closed",
+        Closed => "Issue closed",
+        Reopened if is_pull => "PR reopened",
+        Reopened => "Issue reopened",
+        ReadyForReview => "Ready for review",
+        ConvertedToDraft => "Converted to draft",
+    }
+}
+
+/// More than three individual alerts become one summary with counts by action.
+fn messages(raised: &[NotifiedThread]) -> Vec<(String, String, Option<&str>)> {
+    let label = |event: &NotifiedThread| activity_label(event.event, event.kind == "pull_request");
+    if raised.len() > 3 {
+        let mut actions = BTreeMap::new();
+        for event in raised {
+            *actions.entry(label(event)).or_insert(0) += 1;
+        }
+        let body = actions.into_iter().map(|(action, count)| format!("{action} ×{count}")).collect::<Vec<_>>().join(" · ");
+        return vec![(format!("{} new notifications", raised.len()), body, None)];
+    }
+    raised.iter().map(|event| {
+        (
+            format!("{} · {} #{}", label(event), event.repo, event.number),
+            format!("@{} · {}", event.actor, event.title),
+            Some(event.url.as_str()),
+        )
+    }).collect()
 }
 
 fn notify(app: &AppHandle, raised: &[NotifiedThread]) {
@@ -293,33 +290,63 @@ pub fn open_item(app: &AppHandle, url: &str) {
     let _ = app.emit("open-item", url);
 }
 
+struct Account {
+    token: String,
+    login: String,
+}
+
 /// One poll. Returns how long to wait before the next one.
-async fn poll(app: &AppHandle) -> Result<Duration> {
+async fn poll(app: &AppHandle, account: &mut Option<Account>) -> Result<Duration> {
     let state = app.state::<AppState>();
-    if !settings(&state.db).await?.enabled {
-        return Ok(MIN_WAIT);
-    }
     let account_guard = state.github_account.lock().await;
     // Tokens saved for a repository are fine-grained and cannot read notifications.
     let gh_cli::CliToken::Token(token) = gh_cli::token_for_app(&state.db).await? else {
+        hide_history(app, &state);
+        *account = None;
         return Ok(MIN_WAIT);
     };
-    let since: Option<String> =
-        sqlx::query_scalar("SELECT last_modified FROM notification_settings")
-            .fetch_one(&state.db)
-            .await?;
-    let page = state.github.notifications(&token, since.as_deref()).await?;
+    if account.as_ref().is_none_or(|account| account.token != token)
+        || !state.notification_history_visible.load(Ordering::Acquire)
+    {
+        hide_history(app, &state);
+        let login = state.github.login(&token).await?;
+        let mut transaction = state.db.begin().await?;
+        set_account(&mut transaction, Some(&login)).await?;
+        transaction.commit().await?;
+        let recent = notified(&state.db, None).await?;
+        *account = Some(Account { token, login });
+        state.notification_history_visible.store(true, Ordering::Release);
+        tray::set_recent(app, &recent);
+        let _ = app.emit("notified", ());
+    }
+    if !settings(&state.db).await?.enabled {
+        return Ok(MIN_WAIT);
+    }
+    let Account { token, login } = account.as_ref().context("GitHub account was not verified")?;
+    let cursor = PollCursor::read(&state.db).await?;
+    let checked_at = Utc::now();
+    let page = state.github.notifications(token, cursor.last_modified.as_deref()).await?;
     let wait = Duration::from_secs(page.poll_interval);
     let Some(threads) = page.threads else {
         return Ok(wait);
     };
-    let raised = record(&state.db, threads, page.last_modified.as_deref()).await?;
-    drop(account_guard);
+    let mut activity = Vec::new();
+    // First poll supplies a baseline without replaying the account's existing notifications.
+    if let Some(since) = cursor.since()? {
+        let repos = db::repositories(&state.db).await?;
+        for subject in threads.into_iter().filter_map(|thread| Subject::from_thread(thread, &repos, since)) {
+            if let Some(events) = notification_activity::read(&state.github, token, login, &subject, since).await? {
+                activity.push((subject, events));
+            }
+        }
+    }
+    let raised = record(&state.db, &cursor, page.last_modified.as_deref(), checked_at, activity).await?;
     if raised.is_empty() {
         return Ok(wait);
     }
     notify(app, &raised);
     tray::set_recent(app, &notified(&state.db, None).await?);
+    drop(account_guard);
     // Bring the items the events point at up to date, then let the frontend reload them.
     for repo in db::repositories(&state.db).await? {
         if raised.iter().any(|thread| thread.repo == repo.slug) {
@@ -338,9 +365,8 @@ pub fn start(app: &AppHandle) {
     let state = app.state::<AppState>();
     let keep_running = tauri::async_runtime::block_on(settings(&state.db))
         .map_or(true, |settings| settings.keep_running);
-    let recent = tauri::async_runtime::block_on(notified(&state.db, None)).unwrap_or_default();
     // Without a tray icon (a Linux desktop with no tray) closing the window ends the app as before.
-    let _ = tray::build(app, keep_running, &recent);
+    let _ = tray::build(app, keep_running, &[]);
 
     // Registered before the first notification: the plugin reports clicks only for those shown after.
     let handle = app.clone();
@@ -357,8 +383,9 @@ pub fn start(app: &AppHandle) {
 
     let app = app.clone();
     tauri::async_runtime::spawn(async move {
+        let mut account = None;
         loop {
-            let wait = match poll(&app).await {
+            let wait = match poll(&app, &mut account).await {
                 Ok(wait) => wait,
                 // A rate limit says when to come back; any other failure waits for the next round.
                 Err(error) => error
@@ -403,208 +430,69 @@ pub fn set_badge(app: AppHandle, count: i64) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::github::{NotificationSubject, RemoteRepo, RepoName};
-
-    const ALL: Settings = Settings {
-        enabled: true,
-        mention: true,
-        assign: true,
-        review_requested: true,
-        comment: true,
-        keep_running: true,
-    };
-
-    /// A made-up thread on issue or pull request `number` of Owner/Repo.
-    fn thread(id: &str, reason: &str, kind: &str, number: i64, comment: i64) -> NotificationThread {
-        let path = if kind == "PullRequest" { "pulls" } else { "issues" };
-        NotificationThread {
-            id: id.into(),
-            reason: reason.into(),
-            updated_at: "2026-03-10T10:00:00Z".parse().unwrap(),
-            subject: NotificationSubject {
-                title: format!("Item {number}"),
-                url: Some(format!("https://api.github.com/repos/Owner/Repo/{path}/{number}")),
-                latest_comment_url: Some(format!(
-                    "https://api.github.com/repos/Owner/Repo/issues/comments/{comment}"
-                )),
-                kind: kind.into(),
-            },
-            repository: RepoName { full_name: "Owner/Repo".into() },
-        }
-    }
-
-    fn known(thread: &NotificationThread) -> (String, Known) {
-        (
-            thread.id.clone(),
-            Known {
-                thread_id: thread.id.clone(),
-                reason: thread.reason.clone(),
-                latest_comment_url: thread.subject.latest_comment_url.clone(),
-            },
-        )
-    }
-
-    #[test]
-    fn a_page_of_threads_becomes_events_by_reason_and_by_what_changed() {
-        let events = |threads, known: &HashMap<String, Known>, settings: &Settings, first| {
-            digest(threads, known, &["owner/repo"], settings, first)
-                .into_iter()
-                .map(|seen| (seen.thread_id, seen.kind, seen.number, seen.event))
-                .collect::<Vec<_>>()
-        };
-        let none = HashMap::new();
-
-        // New threads: the reason names the event; any other reason is a comment.
-        let mut release = thread("6", "mention", "Release", 1, 1);
-        release.subject.url = None;
-        let mut elsewhere = thread("7", "mention", "Issue", 1, 1);
-        elsewhere.repository.full_name = "other/repo".into();
-        let page = || {
-            vec![
-                thread("1", "mention", "Issue", 12, 1),
-                thread("2", "team_mention", "Issue", 13, 1),
-                thread("3", "assign", "Issue", 14, 1),
-                thread("4", "review_requested", "PullRequest", 15, 1),
-                thread("5", "author", "PullRequest", 16, 1),
-            ]
-        };
-        let mut new = page();
-        new.extend([release, elsewhere]);
-        assert_eq!(
-            events(new, &none, &ALL, false),
-            vec![
-                ("1".into(), "issue", 12, Some("mention")),
-                ("2".into(), "issue", 13, Some("mention")),
-                ("3".into(), "issue", 14, Some("assign")),
-                ("4".into(), "pull_request", 15, Some("review_requested")),
-                ("5".into(), "pull_request", 16, Some("comment")),
-            ]
-        );
-
-        // The first page of all is recorded without events; so is an event that is switched off.
-        assert!(events(page(), &none, &ALL, true).iter().all(|seen| seen.3.is_none()));
-        let quiet = Settings { mention: false, comment: false, ..ALL };
-        assert_eq!(
-            events(page(), &none, &quiet, false).iter().map(|seen| seen.3).collect::<Vec<_>>(),
-            vec![None, None, Some("assign"), Some("review_requested"), None]
-        );
-
-        // Known threads: nothing when unchanged, a comment when the latest comment changed,
-        // and the reason's event only when the reason changed to it.
-        let before: HashMap<_, _> = page().iter().map(known).collect();
-        assert!(events(page(), &before, &ALL, false).iter().all(|seen| seen.3.is_none()));
-        let after = vec![
-            thread("1", "mention", "Issue", 12, 2),
-            thread("5", "review_requested", "PullRequest", 16, 1),
-        ];
-        assert_eq!(
-            events(after, &before, &ALL, false),
-            vec![
-                ("1".into(), "issue", 12, Some("comment")),
-                ("5".into(), "pull_request", 16, Some("review_requested")),
-            ]
-        );
-    }
-
-    #[test]
-    fn up_to_three_events_notify_one_by_one_and_more_become_one() {
-        let raised = |count: i64| -> Vec<NotifiedThread> {
-            (1..=count)
-                .map(|number| NotifiedThread {
-                    url: format!("https://github.com/Owner/Repo/issues/{number}"),
-                    repo: "owner/repo".into(),
-                    number,
-                    title: format!("Item {number}"),
-                    event: ["mention", "assign", "review_requested", "comment"][number as usize % 4]
-                        .into(),
-                    updated_at: "2026-03-10T10:00:00.000Z".into(),
-                })
-                .collect()
-        };
-        let three = raised(3);
-        assert_eq!(
-            messages(&three),
-            vec![
-                ("Assigned to you: owner/repo #1".into(), "Item 1".into(), Some(three[0].url.as_str())),
-                ("Review requested on owner/repo #2".into(), "Item 2".into(), Some(three[1].url.as_str())),
-                ("New comment on owner/repo #3".into(), "Item 3".into(), Some(three[2].url.as_str())),
-            ]
-        );
-        assert_eq!(
-            messages(&raised(5)),
-            vec![("5 new notifications".into(), "owner/repo".into(), None)]
-        );
-        assert_eq!(messages(&raised(4))[0].0, "4 new notifications");
-        let four = raised(4);
-        assert_eq!(messages(&four[3..])[0].0, "Mentioned in owner/repo #4");
-    }
+    use crate::{db::TriageChange, github::RemoteRepo, notification_activity::Activity};
 
     #[tokio::test]
-    async fn the_first_page_is_recorded_quietly_and_later_pages_raise_events() -> Result<()> {
-        let path = std::env::temp_dir()
-            .join(format!("gitdeck-notifications-{}.sqlite3", uuid::Uuid::new_v4()));
+    async fn activity_is_recorded_once_with_its_own_timestamp_and_account() -> Result<()> {
+        let path = std::env::temp_dir().join(format!("gitdeck-activity-{}.sqlite3", uuid::Uuid::new_v4()));
         let db = db::open(&path).await?;
-        let remote = RemoteRepo {
-            html_url: "https://github.com/Owner/Repo".into(),
-            default_branch: "main".into(),
+        let repo = db::save_repository(&db, "owner/repo", &RemoteRepo {
+            html_url: "https://github.com/Owner/Repo".into(), default_branch: "main".into(),
+        }, false).await?;
+        let mut transaction = db.begin().await?;
+        assert!(set_account(&mut transaction, Some("Alice")).await?);
+        transaction.commit().await?;
+
+        let first = PollCursor::read(&db).await?;
+        assert!(first.since()?.is_none());
+        let baseline = "2026-12-21T08:00:00Z".parse::<DateTime<Utc>>()?;
+        assert!(record(&db, &first, Some("first"), baseline, Vec::new()).await?.is_empty());
+        let next = PollCursor::read(&db).await?;
+        assert_eq!(next.since()?, Some(baseline));
+
+        let at = baseline + TimeDelta::seconds(3);
+        let activity = || -> Result<Vec<_>> {
+            let thread = serde_json::from_value(serde_json::json!({
+                "reason": "author", "updated_at": at,
+                "subject": {"url": "https://api.github.com/repos/Owner/Repo/pulls/42", "type": "PullRequest"},
+                "repository": {"full_name": "Owner/Repo"}
+            }))?;
+            let subject = Subject::from_thread(thread, std::slice::from_ref(&repo), baseline).unwrap();
+            let event = |id: &str, kind| Activity { id: id.into(), kind, actor: "bob".into(), at };
+            Ok(vec![(subject, ItemActivity { title: "Widgets".into(), events: vec![
+                event("comment", NotificationEvent::Comment), event("merged", NotificationEvent::Merged),
+            ] })])
         };
-        db::save_repository(&db, "owner/repo", &remote, false).await?;
-        assert_eq!(settings(&db).await?, ALL);
+        let raised = record(&db, &next, Some("second"), at, activity()?).await?;
+        assert_eq!(raised.len(), 2);
+        assert_eq!(raised[0].url, "https://github.com/Owner/Repo/pull/42");
+        assert_eq!(messages(&raised)[0].0, "PR merged · owner/repo #42");
+        assert_eq!(messages(&raised)[0].1, "@bob · Widgets");
+        assert!(record(&db, &PollCursor::read(&db).await?, None, at, activity()?).await?.is_empty());
+        assert_eq!(db::dashboard(&db).await?.notifications.len(), 2);
 
-        // The first page raises nothing, and nothing reaches the dashboard.
-        let first = vec![thread("1", "mention", "Issue", 12, 1), thread("2", "author", "PullRequest", 15, 1)];
-        assert!(record(&db, first, Some("stamp-1")).await?.is_empty());
+        let item_id: i64 = sqlx::query_scalar(
+            "INSERT INTO work_items (repository_id, kind, remote_id, number, title, body, state, labels,
+               assignees, url, updated_at) VALUES (?, 'pull_request', 'id', 42, 'Widgets', '', 'merged',
+                  '[]', '[]', 'https://github.com/Owner/Repo/pull/42', ?) RETURNING id",
+        ).bind(repo.id).bind(db::timestamp(baseline)).fetch_one(&db).await?;
+        let read = db::update_triage(&db, item_id, TriageChange::Seen(true)).await?;
+        assert_eq!(read.seen_at, Some(db::timestamp(at)));
+
+        let mut transaction = db.begin().await?;
+        assert!(!set_account(&mut transaction, Some("alice")).await?);
+        assert!(set_account(&mut transaction, Some("Sam")).await?);
+        transaction.commit().await?;
         assert!(db::dashboard(&db).await?.notifications.is_empty());
+        assert!(PollCursor::read(&db).await?.since()?.is_none());
 
-        // Later: a comment on a known thread and a new assignment.
-        let mut commented = thread("2", "author", "PullRequest", 15, 2);
-        commented.updated_at = "2026-03-10T11:00:00Z".parse().unwrap();
-        let second = vec![
-            thread("1", "mention", "Issue", 12, 1),
-            commented,
-            thread("3", "assign", "Issue", 14, 1),
-        ];
-        let raised = record(&db, second, Some("stamp-2")).await?;
-        let mut read: Vec<_> =
-            raised.iter().map(|thread| (thread.url.as_str(), thread.event.as_str())).collect();
-        read.sort_unstable();
-        assert_eq!(
-            read,
-            vec![
-                ("https://github.com/Owner/Repo/issues/14", "assign"),
-                ("https://github.com/Owner/Repo/pull/15", "comment"),
-            ]
-        );
-        let listed = db::dashboard(&db).await?.notifications;
-        assert_eq!(listed.len(), 2);
-        let comment = listed.iter().find(|thread| thread.event == "comment").unwrap();
-        assert_eq!(comment.updated_at, "2026-03-10T11:00:00.000Z");
-        let stamp: Option<String> =
-            sqlx::query_scalar("SELECT last_modified FROM notification_settings")
-                .fetch_one(&db)
-                .await?;
-        assert_eq!(stamp.as_deref(), Some("stamp-2"));
-
-        // A later change without an event keeps the event and its time.
-        let mut closed = thread("2", "author", "PullRequest", 15, 2);
-        closed.updated_at = "2026-03-10T12:00:00Z".parse().unwrap();
-        assert!(record(&db, vec![closed], None).await?.is_empty());
-        let listed = db::dashboard(&db).await?.notifications;
-        let comment = listed.iter().find(|thread| thread.event == "comment").unwrap();
-        assert_eq!(comment.updated_at, "2026-03-10T11:00:00.000Z");
-
-        // Settings survive a reopen; switching notifications back on starts over.
-        let off = Settings { enabled: false, comment: false, keep_running: false, ..ALL };
+        let mut off = settings(&db).await?;
+        off.enabled = false;
+        off.mention = false;
+        off.status_changes = false;
         save_settings(&db, &off).await?;
-        db.close().await;
-        let db = db::open(&path).await?;
         assert_eq!(settings(&db).await?, off);
-        let polled = "SELECT polled_at IS NOT NULL FROM notification_settings";
-        assert!(sqlx::query_scalar::<_, bool>(polled).fetch_one(&db).await?);
-        save_settings(&db, &ALL).await?;
-        assert!(!sqlx::query_scalar::<_, bool>(polled).fetch_one(&db).await?);
-        assert!(record(&db, vec![thread("9", "mention", "Issue", 20, 1)], None).await?.is_empty());
-
+        assert!(record(&db, &PollCursor::read(&db).await?, None, at, activity()?).await?.is_empty());
         db.close().await;
         std::fs::remove_file(path)?;
         Ok(())

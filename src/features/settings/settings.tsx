@@ -19,7 +19,7 @@ import { cn } from '@/lib/utils'
 export const pages = {
   appearance: { group: 'App', title: 'Appearance', icon: Palette, description: 'Themes, fonts and zoom, saved on this device.', terms: 'theme dark light system color custom palette json font typeface monospace code size zoom scale' },
   shortcuts: { group: 'App', title: 'Shortcuts', icon: Keyboard, description: 'Keys that work in the main window.', terms: 'keyboard keys shortcut j k archive snooze pin' },
-  notifications: { group: 'App', title: 'Notifications', icon: Bell, description: 'Know when someone mentions you, assigns you, asks for your review or comments, also while the window is closed.', terms: 'notification alert mention assign review request comment badge dock tray menu bar background close quit' },
+  notifications: { group: 'App', title: 'Notifications', icon: Bell, description: 'Get GitHub notifications for your account, even while the window is closed.', terms: 'notification alert mention assign review request comment badge dock tray menu bar background close quit' },
   accounts: { group: 'Sources', title: 'Account settings', icon: CircleUser, description: 'Manage the accounts GitDeck uses to connect to your repositories.', terms: 'github account login gh cli token sign in switch' },
   repositories: { group: 'Sources', title: 'Repositories', icon: FolderGit2, description: 'Repositories GitDeck syncs, their connection and their local checkout.', terms: 'repository folder checkout sync token connect git status' },
   t3: { group: 'Integrations', title: 'T3 Code', icon: Terminal, description: 'Open new T3 threads for issues and pull requests.', terms: 't3 workflow session thread link integration' },
@@ -228,10 +228,12 @@ function Switch({ label, checked, disabled, onChange }: { label: string; checked
 }
 
 const notificationEvents: [keyof NotificationSettings, string, string][] = [
-  ['mention', 'Mentions', 'Someone mentions you or one of your teams.'],
-  ['assign', 'Assignments', 'An issue or pull request is assigned to you.'],
-  ['reviewRequested', 'Review requests', 'Someone asks you to review a pull request.'],
-  ['comment', 'New comments', 'A new comment on an issue or pull request you take part in.'],
+  ['mention', 'Mentions', 'Someone mentions your GitHub username.'],
+  ['assign', 'Assignments', 'Someone assigns or unassigns you.'],
+  ['reviewRequested', 'Review requests', 'Someone requests your review directly or removes a request for you.'],
+  ['comment', 'New comments', 'Someone comments on an issue or pull request you are involved in.'],
+  ['reviewActivity', 'Review outcomes', 'Someone approves a pull request or requests changes.'],
+  ['statusChanges', 'Status changes', 'Someone merges, closes, or reopens an item, or changes its draft status.'],
 ]
 
 function NotificationsSettings({ desktop }: { desktop: boolean }) {
@@ -255,7 +257,7 @@ function NotificationsSettings({ desktop }: { desktop: boolean }) {
     {error && <div className="mt-4"><Notice notice={{ message: error, error: true }} /></div>}
     <Group title="GitHub notifications">
       <Row label="Notify me" description={desktop
-        ? 'GitDeck asks GitHub about once a minute, as the GitHub CLI account, also while its window is hidden. It notifies you about issues and pull requests of your repositories, shows the reason in the inbox and counts them on the app icon.'
+        ? 'GitDeck checks for activity by other people on issues and pull requests that involve your GitHub CLI account. Find each action and who performed it under Inbox → Notifications.'
         : 'Available in the desktop app.'}>
         {toggle('enabled', 'Notify me')}
       </Row>

@@ -1143,7 +1143,8 @@ describe('Pull request status', () => {
 
 describe('Notifications', () => {
   it('names the event on the row, counts it on the app icon and opens the item a notification asks for', async () => {
-    const mention = { url: fakeIssue.url, repo: 'acme/widgets', number: 7, title: 'Widgets flicker', event: 'mention' as const, updatedAt: '2026-01-03T00:00:00Z' }
+    const mention = { eventId: 'mention', url: fakeIssue.url, repo: 'acme/widgets', number: 7, title: 'Widgets flicker',
+      event: 'mention' as const, actor: 'bob', updatedAt: '2026-01-03T00:00:00Z' }
     const notified = { ...fakeDashboard, notifications: [mention] }
     api.dashboard.mockResolvedValue(notified)
     api.sync.mockResolvedValue(notified)
@@ -1164,8 +1165,35 @@ describe('Notifications', () => {
     await waitFor(() => expect(api.setBadge).toHaveBeenLastCalledWith(0))
   })
 
+  it('lists distinct actions and actors for merged and closed items in Notifications', async () => {
+    const merged: WorkItem = { ...fakeItems[1], state: 'merged' }
+    const closed: WorkItem = { ...fakeItems[0], state: 'closed' }
+    const updatedAt = '2026-01-04T00:00:00Z'
+    const linked = (item: WorkItem) => ({ url: item.url, title: item.title, repo: 'acme/widgets', number: item.number, updatedAt })
+    const notified: Dashboard = { ...fakeDashboard, items: [merged, closed], notifications: [
+      { ...linked(merged), eventId: 'merged', event: 'merged', actor: 'bob' },
+      { ...linked(closed), eventId: 'closed', event: 'closed', actor: 'alice' },
+      { ...linked(merged), eventId: 'reviewer', event: 'review_requested', actor: 'dee' },
+      { ...linked(merged), eventId: 'changes', event: 'changes_requested', actor: 'sam' },
+      { ...linked(merged), eventId: 'comment', event: 'comment', actor: 'lee' },
+    ] }
+    api.dashboard.mockResolvedValue(notified)
+    api.sync.mockResolvedValue(notified)
+    wide = true
+    render(<App />)
+    fireEvent.click(within(sidebar()!).getByRole('button', { name: /^Notifications/ }))
+    expect(await within(list()).findByText(merged.title)).toBeVisible()
+    const pull = within(row(merged.title)!)
+    for (const text of ['PR merged', 'Review requested', 'Changes requested', 'New comment', '@bob', '@dee', '@sam', '@lee']) {
+      expect(pull.getByText(text)).toBeVisible()
+    }
+    expect(within(row(closed.title)!).getByText('Issue closed')).toBeVisible()
+    expect(within(row(closed.title)!).getByText('@alice')).toBeVisible()
+    await waitFor(() => expect(api.setBadge).toHaveBeenLastCalledWith(2))
+  })
+
   it('saves a switch in Settings and puts it back when saving fails', async () => {
-    const saved = { enabled: true, mention: true, assign: true, reviewRequested: true, comment: true, keepRunning: true }
+    const saved = { enabled: true, mention: true, assign: true, reviewRequested: true, comment: true, reviewActivity: true, statusChanges: true, keepRunning: true }
     api.notificationSettings.mockResolvedValue(saved)
     api.saveNotificationSettings.mockResolvedValueOnce(undefined).mockRejectedValueOnce('Could not save the notification settings. Try again.')
     await renderApp()

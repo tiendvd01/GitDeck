@@ -41,7 +41,7 @@ const defaultLayout: Layout = { mode: 'list', view: 'all', sidebar: true, collap
 const allRepositories: ReadonlySet<number> = new Set()
 /** Wide windows keep more of the workspace visible beside the detail overlay. */
 const wideQuery = '(min-width: 1000px)'
-const goKeys: Record<string, InboxView> = { a: 'all', m: 'assigned', c: 'created', r: 'reviews', p: 'pulls', i: 'issues', s: 'snoozed', e: 'archived' }
+const goKeys: Record<string, InboxView> = { a: 'all', m: 'assigned', c: 'created', r: 'reviews', p: 'pulls', i: 'issues', n: 'notifications', s: 'snoozed', e: 'archived' }
 const openDialog = '[data-slot=dialog-content],[data-slot=sheet-content]'
 
 // Drop data left by earlier builds: the sample board and the list column's width.
@@ -150,7 +150,12 @@ export function App() {
   [appliedRepositorySlugs, data.repositories, layout.repositorySlugs, repositoryIds])
   const infos = useMemo(() => {
     const triage = new Map(data.triage.map(entry => [entry.itemId, entry]))
-    const notified = new Map(data.notifications.map(thread => [thread.url, thread]))
+    const notified = new Map<string, Dashboard['notifications']>()
+    for (const event of data.notifications) {
+      const events = notified.get(event.url)
+      if (events) events.push(event)
+      else notified.set(event.url, [event])
+    }
     return data.items.map(item => describe(item, repositories.get(item.repositoryId), triage.get(item.id), login, now, notified.get(item.url)))
   }, [data.items, data.triage, data.notifications, repositories, login, now])
   const infoById = useMemo(() => new Map(infos.map(info => [info.item.id, info])), [infos])
@@ -167,7 +172,7 @@ export function App() {
       for (const key of Object.keys(inboxViews) as InboxView[]) {
         if (!inView(info, key) || (usesStatus(key) && !isOpen(info.item))) continue
         result[key].total += 1
-        if (info.unread) result[key].unread += 1
+        if (key === 'notifications' ? info.event : info.unread) result[key].unread += 1
       }
     }
     return result
@@ -598,8 +603,7 @@ export function App() {
   }
   useEffect(() => api.onMenu(id => { if (!document.querySelector(openDialog)) runCommand.current(id, 'menu') }), [])
 
-  // The Dock, taskbar and tray icon count the unread open items in the inbox that a notification is about, as the sidebar counts unread ones.
-  const badge = useMemo(() => infos.filter(info => info.event && inView(info, 'all') && isOpen(info.item)).length, [infos])
+  const badge = useMemo(() => infos.filter(info => info.event && inView(info, 'notifications')).length, [infos])
   useEffect(() => { if (desktop) void api.setBadge(badge).catch(() => {}) }, [badge])
   // A notification poll raised events and synced their repositories.
   useEffect(() => api.onNotified(() => void refresh().catch(() => {})), [refresh])
@@ -738,16 +742,18 @@ export function App() {
   }
 
   const listCount = listed.length
-  const listUnread = useMemo(() => listed.reduce((total, info) => total + Number(info.unread), 0), [listed])
+  const listUnread = useMemo(() => listed.reduce((total, info) => total + Number(view === 'notifications' ? !!info.event : info.unread), 0), [listed, view])
   const title = mode === 'board' ? project.selection?.title ?? 'Board' : inboxViews[view].title
   const subtitle = mode === 'list' && filteringItems ? 'Filtering items…'
     : isSyncing || isBackgroundSyncing ? 'Syncing repositories…' : !isLoaded ? 'Loading…'
     : mode === 'board' ? (project.loading ? 'Loading project…' : project.board ? `${project.board.cards.length} items · GitHub project` : 'GitHub project')
       : view === 'snoozed' ? `${listCount} snoozed` : view === 'archived' ? `${listCount} archived`
-        : `${listCount} ${filters.status === 'open' ? 'open ' : ''}items · ${listUnread} unread`
+        : `${listCount} ${usesStatus(view) && filters.status === 'open' ? 'open ' : ''}items · ${listUnread} unread`
 
   const emptyList = filtering
     ? <EmptyState icon={Search} title="No matching items" description="Nothing in this view matches the filter."><Button onClick={resetFilters}>Reset filters</Button></EmptyState>
+    : view === 'notifications'
+      ? <EmptyState icon={inboxViews.notifications.icon} title="No notifications" description="Activity involving your GitHub account will appear here." />
     : view === 'snoozed'
     ? <EmptyState icon={Moon} title="Nothing snoozed" description={<>Snooze an item with <kbd className="kbd">s</kbd> to hide it until later.</>} />
     : view === 'archived'
@@ -826,6 +832,7 @@ export function App() {
                 {mode === 'list'
                   ? <WorkList groups={groups} selected={selected} onSelect={selectListItem} collapsed={collapsed} onToggleGroup={toggleGroup}
                     checked={checked} onCheckedChange={setChecked} onTriage={listTriage}
+                    showNotifications={view === 'notifications'}
                     loading={!isLoaded} filtering={filteringItems} empty={emptyList} className="min-w-0 flex-1" />
                   : <ProjectBoardView state={project} filterRef={search} selectedUrl={preview?.subject.url ?? null} onPreview={previewCard} />}
                 <AnimatePresence initial={false}>

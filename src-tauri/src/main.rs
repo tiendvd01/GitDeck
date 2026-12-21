@@ -9,6 +9,7 @@ mod git_status;
 mod github;
 mod integrations;
 mod model;
+mod notification_activity;
 mod notifications;
 mod projects;
 mod themes;
@@ -17,7 +18,7 @@ mod tray;
 use std::{
     future::Future,
     path::{Path, PathBuf},
-    sync::Arc,
+    sync::{atomic::AtomicBool, Arc},
 };
 
 use anyhow::{bail, Context, Result};
@@ -42,6 +43,7 @@ struct AppState {
     launch: Mutex<()>,
     github_account: Mutex<()>,
     github_sign_in: Mutex<Option<Arc<Notify>>>,
+    notification_history_visible: AtomicBool,
 }
 
 type CommandResult<T> = Result<T, String>;
@@ -52,7 +54,9 @@ fn command_error(error: anyhow::Error) -> String {
 
 #[tauri::command]
 async fn dashboard(state: State<'_, AppState>) -> CommandResult<Dashboard> {
-    db::dashboard(&state.db).await.map_err(command_error)
+    db::dashboard(&state.db).await
+        .map(|snapshot| notifications::visible_dashboard(&state, snapshot))
+        .map_err(command_error)
 }
 
 /// Tokens to try for a repository, in order: the local GitHub CLI login first,
@@ -184,12 +188,6 @@ async fn remove_repository(
                 .bind(repo_id)
                 .fetch_optional(&mut *transaction)
                 .await?;
-        if let Some(repo) = &removed {
-            sqlx::query("DELETE FROM notification_threads WHERE repo = lower(?)")
-                .bind(&repo.slug)
-                .execute(&mut *transaction)
-                .await?;
-        }
         let snapshot = db::dashboard_snapshot(&mut transaction).await?;
         let mut removed_token = None;
         if let Some(repo) = removed.filter(|repo| repo.has_token) {
@@ -205,6 +203,7 @@ async fn remove_repository(
             }
             return Err(error.into());
         }
+        let snapshot = notifications::visible_dashboard(&state, snapshot);
         tray::set_recent(&app, &snapshot.notifications);
         Ok(snapshot)
     }
@@ -314,7 +313,7 @@ async fn cancel_github_cli_sign_in(state: State<'_, AppState>) -> CommandResult<
 }
 
 #[tauri::command]
-async fn remove_github_cli_account(state: State<'_, AppState>, login: String) -> CommandResult<()> {
+async fn remove_github_cli_account(app: AppHandle, state: State<'_, AppState>, login: String) -> CommandResult<()> {
     async {
         let sign_in = state.github_sign_in.lock().await;
         if sign_in.is_some() {
@@ -337,10 +336,9 @@ async fn remove_github_cli_account(state: State<'_, AppState>, login: String) ->
                     .execute(&mut *transaction)
                     .await?;
             }
-            sqlx::query("UPDATE notification_settings SET last_modified = NULL, polled_at = NULL")
-                .execute(&mut *transaction)
-                .await?;
+            notifications::set_account(&mut transaction, None).await?;
             transaction.commit().await?;
+            notifications::hide_history(&app, &state);
         }
         Ok(())
     }
@@ -349,7 +347,7 @@ async fn remove_github_cli_account(state: State<'_, AppState>, login: String) ->
 }
 
 #[tauri::command]
-async fn select_github_cli_account(state: State<'_, AppState>, login: String) -> CommandResult<GitHubCliStatus> {
+async fn select_github_cli_account(app: AppHandle, state: State<'_, AppState>, login: String) -> CommandResult<GitHubCliStatus> {
     async {
         let _guard = state.github_account.lock().await;
         let gh_cli::CliToken::Token(token) = gh_cli::token(Some(&login)).await else {
@@ -365,10 +363,11 @@ async fn select_github_cli_account(state: State<'_, AppState>, login: String) ->
             .bind(&verified)
             .execute(&mut *transaction)
             .await?;
-        sqlx::query("UPDATE notification_settings SET last_modified = NULL, polled_at = NULL")
-            .execute(&mut *transaction)
-            .await?;
+        let changed = notifications::set_account(&mut transaction, Some(&verified)).await?;
         transaction.commit().await?;
+        if changed {
+            notifications::hide_history(&app, &state);
+        }
         Ok(GitHubCliStatus { installed: true, login: Some(verified), error: None })
     }
     .await
@@ -472,7 +471,7 @@ async fn sync(state: &AppState, repo_id: Option<i64>, background: bool) -> Resul
                 record_sync_error(&state.db, repo.id, error).await?;
             }
         }
-        db::dashboard(&state.db).await
+        db::dashboard(&state.db).await.map(|snapshot| notifications::visible_dashboard(state, snapshot))
     }
     .await
 }
@@ -935,6 +934,7 @@ fn main() {
                 launch: Mutex::new(()),
                 github_account: Mutex::new(()),
                 github_sign_in: Mutex::new(None),
+                notification_history_visible: AtomicBool::new(false),
             });
             notifications::start(app.handle());
             Ok(())

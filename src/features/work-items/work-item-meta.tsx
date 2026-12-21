@@ -67,7 +67,8 @@ export function PullSignals({ item }: { item: Pick<WorkItem, 'kind' | 'state' | 
   </>
 }
 
-const reasonIcons = { 'snooze-ended': AlarmClock, snoozed: Moon, mention: AtSign, 'review-requested': Eye, comment: MessageSquare, assigned: UserCheck, yours: PenLine }
+const reasonIcons = { 'snooze-ended': AlarmClock, snoozed: Moon, mention: AtSign, 'review-requested': Eye, comment: MessageSquare,
+  assigned: UserCheck, yours: PenLine, 'changes-requested': FileDiff, approved: ThumbsUp, merged: GitMerge, closed: CircleX, reopened: CircleDot }
 
 /** Why an item is in the inbox. Snooze ended, notification events and your own work use the accent. */
 export function ReasonChip({ reason }: { reason: Reason }) {

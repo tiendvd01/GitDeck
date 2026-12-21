@@ -216,7 +216,7 @@ pub struct ItemDetails {
 // ---- reading ----
 
 const COMMENT: &str = "... on IssueComment { id author { login } createdAt body url }";
-const REVIEW: &str = "... on PullRequestReview { id author { login } createdAt body state url }";
+const REVIEW: &str = "... on PullRequestReview { id author { login } createdAt submittedAt body state url }";
 const PLANNING_STATUS: &str = "id name category { key state }";
 
 const EVENTS: &str = "
@@ -247,7 +247,7 @@ fn details_query() -> String {
           status {{ {PLANNING_STATUS} }} viewerCanSetStatus
           timelineItems(last: 60, itemTypes: [ISSUE_COMMENT, CLOSED_EVENT, REOPENED_EVENT, LABELED_EVENT, ASSIGNED_EVENT, CROSS_REFERENCED_EVENT]) {{ nodes {{ __typename {COMMENT} {EVENTS} }} }} }}
         ... on PullRequest {{ id number url state isDraft createdAt updatedAt comments {{ totalCount }}
-          baseRefName headRefName changedFiles additions deletions mergeable viewerDidAuthor reviewDecision
+          baseRefName headRefName changedFiles additions deletions mergeable viewerDidAuthor reviewDecision mergedAt
           reviewRequests(first: 20) {{ nodes {{ requestedReviewer {{ ... on User {{ login }} ... on Team {{ name }} }} }} }}
           latestReviews(first: 20) {{ nodes {{ author {{ login }} state }} }}
           latestOpinionatedReviews(first: 100) {{ nodes {{ state }} }}
@@ -334,7 +334,8 @@ struct CommitAuthor {
 #[serde(tag = "__typename")]
 enum RawEvent {
     IssueComment { id: String, author: Option<Login>, #[serde(rename = "createdAt")] created_at: String, body: String, url: String },
-    PullRequestReview { id: String, author: Option<Login>, #[serde(rename = "createdAt")] created_at: String, body: String, state: String, url: String },
+    PullRequestReview { id: String, author: Option<Login>, #[serde(rename = "createdAt")] created_at: String,
+        #[serde(rename = "submittedAt")] submitted_at: Option<String>, body: String, state: String, url: String },
     PullRequestCommit { id: String, url: String, commit: CommitInfo },
     ClosedEvent { id: String, actor: Option<Login>, #[serde(rename = "createdAt")] created_at: String },
     ReopenedEvent { id: String, actor: Option<Login>, #[serde(rename = "createdAt")] created_at: String },
@@ -358,11 +359,11 @@ impl RawEvent {
         let plain = |id, kind, actor, at| Event { id, kind, actor: login(actor), at, body: None, detail: None, url: None };
         Some(match self {
             Self::IssueComment { id, author, created_at, body, url } => Event { body: Some(body), url: Some(url), ..plain(id, "comment", author, created_at) },
-            Self::PullRequestReview { id, author, created_at, body, state, url } => Event {
+            Self::PullRequestReview { id, author, created_at, submitted_at, body, state, url } => Event {
                 body: Some(body).filter(|body| !body.trim().is_empty()),
                 detail: Some(state),
                 url: Some(url),
-                ..plain(id, "review", author, created_at)
+                ..plain(id, "review", author, submitted_at.unwrap_or(created_at))
             },
             Self::PullRequestCommit { id, url, commit } => Event {
                 id,
@@ -574,6 +575,7 @@ struct RawItem {
     author: Option<Login>,
     created_at: String,
     updated_at: String,
+    merged_at: Option<String>,
     body: Option<String>,
     labels: Option<Nodes<Label>>,
     assignees: Option<Nodes<Person>>,
@@ -646,7 +648,9 @@ impl RawItem {
                 assignees: self.assignees.map(Nodes::list).unwrap_or_default(),
             }),
             comments: self.comments.total_count,
-            timeline: self.timeline_items.list().into_iter().filter_map(RawEvent::event).collect(),
+            timeline: self.timeline_items.list().into_iter().filter_map(RawEvent::event).filter(|event| {
+                event.kind != "closed" || self.merged_at.as_ref().is_none_or(|merged_at| event.at < *merged_at)
+            }).collect(),
             pull: pull.then(|| PullDetails {
                 base: self.base_ref_name.unwrap_or_default(),
                 head: self.head_ref_name.unwrap_or_default(),

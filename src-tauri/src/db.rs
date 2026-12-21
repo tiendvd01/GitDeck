@@ -215,7 +215,10 @@ async fn save_sync_page(
         // The first import of a repository is not news: its items start read.
         sqlx::query(
             "INSERT INTO item_triage (item_id, seen_at)
-             SELECT id, updated_at FROM work_items WHERE repository_id = ?
+             SELECT item.id, item.updated_at FROM work_items item WHERE item.repository_id = ?
+               AND NOT EXISTS (SELECT 1 FROM notification_events event
+                 WHERE event.repository_id = item.repository_id AND event.kind = item.kind
+                   AND event.number = item.number AND event.raised)
              ON CONFLICT(item_id) DO NOTHING",
         )
         .bind(repo_id)
@@ -348,7 +351,12 @@ pub async fn update_triage(
 ) -> Result<ItemTriage> {
     let now = timestamp(Utc::now());
     let mut tx = db.begin().await?;
-    let updated_at: String = sqlx::query_scalar("SELECT updated_at FROM work_items WHERE id = ?")
+    let updated_at: String = sqlx::query_scalar(
+        "SELECT max(item.updated_at, COALESCE((SELECT max(event.updated_at) FROM notification_events event
+           WHERE event.repository_id = item.repository_id AND event.kind = item.kind AND event.number = item.number
+             AND event.raised), item.updated_at))
+         FROM work_items item WHERE item.id = ?",
+    )
         .bind(item_id)
         .fetch_optional(&mut *tx)
         .await?
