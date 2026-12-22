@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useId, useMemo, useRef, useState, type Dispatch, type ReactNode, type SetStateAction } from 'react'
+import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type Dispatch, type ReactNode, type SetStateAction } from 'react'
 import {
   Archive, ArchiveRestore, Check, ChevronDown, ChevronRight, CircleCheck, CircleDot, CircleSlash2, CircleX, Clock, Copy, Ellipsis, ExternalLink, FileDiff,
   GitCommitHorizontal, GitMerge, GitPullRequest, Layers, Mail, MailOpen, Maximize2, MessageSquare, Minimize2, Moon,
@@ -535,6 +535,30 @@ export function Inspector({ subject, info, repositoryId, compact = false, expand
   // The snooze menu needs its button, so an open menu brings the full header back.
   const collapsed = scrolled && !snoozeOpen
 
+  const scroller = useRef<HTMLDivElement>(null)
+  /** On from the moment the timeline opens until the reader scrolls, clicks or tabs into it. */
+  const holdNewest = useRef(false)
+  const release = () => { holdNewest.current = false }
+  const timeline = tab === 'timeline' ? details?.timeline : undefined
+  // The timeline opens at its newest entry, at the bottom. Images load later and would push that entry out of view.
+  useLayoutEffect(() => {
+    const panel = scroller.current
+    const list = panel?.querySelector('[aria-label="Timeline"]')
+    if (!panel || !list) return
+    const before = panel.scrollTop
+    const showNewest = () => { if (holdNewest.current) list.lastElementChild?.scrollIntoView() }
+    holdNewest.current = true
+    showNewest()
+    const growth = new ResizeObserver(showNewest)
+    growth.observe(list)
+    return () => {
+      growth.disconnect()
+      release()
+      // The tabs share one scroller; the others stay where they were.
+      panel.scrollTop = before
+    }
+  }, [timeline])
+
   const isPull = subject.kind === 'pull_request'
   const pull = details?.pull ?? null
   const threads = pull?.reviewThreads?.threads ?? []
@@ -629,7 +653,7 @@ export function Inspector({ subject, info, repositoryId, compact = false, expand
     if (scrolled) { if (panel.scrollTop < 8) setScrolled(false); return }
     // Collapse only if the content still scrolls once the header gives its height back, or the header would flap.
     const spare = panel.scrollHeight - panel.clientHeight - (collapsible.current?.offsetHeight ?? 0)
-    if (panel.scrollTop > 24 && spare > 24) setScrolled(true)
+    if (!holdNewest.current && panel.scrollTop > 24 && spare > 24) setScrolled(true)
   }
 
   const tabs: { id: Tab; label: string }[] = [{ id: 'summary', label: 'Summary' }, { id: 'timeline', label: 'Timeline' }, ...(isPull ? [{ id: 'code' as const, label: 'Code' }] : [])]
@@ -744,7 +768,9 @@ export function Inspector({ subject, info, repositoryId, compact = false, expand
         : syncedPull?.checks && <PullCheckSignal state={syncedPull.checks} />}
     </div>
 
-    <div id="preview-panel" role="tabpanel" aria-labelledby={`preview-tab-${tab}`} onScroll={event => onScroll(event.currentTarget)} className={cn('flex min-h-0 flex-1 flex-col gap-4 overflow-y-auto overscroll-contain py-4 pb-16', pad)}>
+    <div ref={scroller} id="preview-panel" role="tabpanel" aria-labelledby={`preview-tab-${tab}`} onScroll={event => onScroll(event.currentTarget)}
+      onWheel={release} onPointerDown={release} onFocus={release}
+      className={cn('flex min-h-0 flex-1 scroll-pt-4 flex-col gap-4 overflow-y-auto overscroll-contain py-4 pb-16', pad)}>
       {error && <div className="flex flex-wrap items-center gap-2 rounded-lg border border-destructive/30 bg-destructive/8 px-3 py-2 text-xs text-destructive">
         <span className="min-w-0 flex-1">{error}</span>
         <Button size="sm" onClick={() => reload()} disabled={loading}>Try again</Button>

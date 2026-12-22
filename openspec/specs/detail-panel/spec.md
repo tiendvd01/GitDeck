@@ -234,6 +234,35 @@ Khi người dùng cuộn nội dung của panel xuống, header SHALL thu lại
 - **WHEN** header đang thu gọn
 - **THEN** các nút và liên kết ở phần bị ẩn không nhận được focus bằng Tab
 
+### Requirement: Timeline mở ở hoạt động mới nhất
+
+Khi người dùng mở tab Timeline của panel, hoặc gửi một comment, panel SHALL cuộn ngay tới hoạt động cuối cùng của Timeline và giữ hoạt động đó trong khung khi ảnh tải xong làm nội dung dài thêm. Panel SHALL thôi giữ khi người dùng cuộn, click hoặc đưa focus vào nội dung. Lần cuộn tự động này SHALL NOT làm header thu lại và SHALL NOT đổi vị trí cuộn của các tab khác.
+
+#### Scenario: Mở Timeline
+
+- **WHEN** Timeline dài hơn khung và người dùng mở tab Timeline
+- **THEN** hoạt động mới nhất nằm trong khung mà không cần cuộn, và header giữ nguyên
+
+#### Scenario: Hoạt động mới nhất dài hơn khung
+
+- **WHEN** hoạt động mới nhất là một comment dài hơn khung và người dùng mở tab Timeline
+- **THEN** panel hiện từ đầu comment đó
+
+#### Scenario: Ảnh tải xong sau khi mở
+
+- **WHEN** người dùng chưa cuộn và ảnh trong các comment tải xong
+- **THEN** hoạt động mới nhất vẫn nằm trong khung
+
+#### Scenario: Người dùng đã cuộn lên
+
+- **WHEN** người dùng cuộn lên đọc hoạt động cũ rồi ảnh tải xong
+- **THEN** panel không tự cuộn về hoạt động mới nhất
+
+#### Scenario: Quay lại Summary
+
+- **WHEN** người dùng mở Timeline rồi quay lại tab Summary
+- **THEN** Summary ở đúng vị trí cuộn trước đó
+
 ### Requirement: Bản xem phóng to được ra toàn cửa sổ
 
 Panel SHALL giữ nút phóng to, cho bản xem chiếm toàn bộ workspace. Esc hoặc nút thu nhỏ SHALL đưa bản xem về lại panel.

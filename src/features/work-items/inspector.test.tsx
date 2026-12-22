@@ -1,6 +1,6 @@
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
-import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { ItemDetails, PlanningStatus, PullDetails } from '@/api'
 import type { Command } from '@/features/workspace/command-palette'
 import { fakeIssue, fakeLabels, fakePeople, fakePull, subjectOf } from '@/test/fixtures'
@@ -666,6 +666,56 @@ describe('header while scrolling', () => {
     await loaded()
     scrollTo(200)
     expect(collapsed()).toBe(false)
+  })
+})
+
+describe('opening the timeline', () => {
+  let grow: () => void
+  const jump = vi.fn()
+  beforeEach(() => {
+    vi.stubGlobal('ResizeObserver', class { constructor(callback: () => void) { grow = callback } observe() {} unobserve() {} disconnect() {} })
+    // jsdom does not scroll: record the entry, and put the panel at the bottom as a browser would.
+    vi.spyOn(Element.prototype, 'scrollIntoView').mockImplementation(function (this: Element) { jump(this.textContent); scrollTo(1500) })
+  })
+  afterEach(() => { vi.unstubAllGlobals(); vi.restoreAllMocks() })
+  const openTimeline = (user: ReturnType<typeof userEvent.setup>) => user.click(screen.getByRole('tab', { name: 'Timeline' }))
+
+  it('shows the newest entry, and keeps it in view while images load until the reader scrolls', async () => {
+    const { user } = show()
+    await loaded()
+    await openTimeline(user)
+    expect(jump.mock.calls).toEqual([[expect.stringContaining('Nice work')]])
+    grow()
+    expect(jump).toHaveBeenCalledTimes(2)
+    expect(collapsed()).toBe(false)
+
+    fireEvent.wheel(screen.getByRole('tabpanel'))
+    scrollTo(900)
+    grow()
+    expect(jump).toHaveBeenCalledTimes(2)
+    expect(collapsed()).toBe(true)
+  })
+
+  it('leaves the other tabs where they were', async () => {
+    const { user } = show()
+    await loaded()
+    scrollTo(20)
+    await openTimeline(user)
+    expect(screen.getByRole('tabpanel').scrollTop).toBe(1500)
+    await user.click(screen.getByRole('tab', { name: 'Summary' }))
+    expect(screen.getByRole('tabpanel').scrollTop).toBe(20)
+  })
+
+  it('goes to a comment posted while reading older entries', async () => {
+    const { user } = show()
+    await loaded()
+    await openTimeline(user)
+    fireEvent.wheel(screen.getByRole('tabpanel'))
+    api.itemDetails.mockResolvedValue({ ...fakePull, timeline: [...fakePull.timeline, { ...fakePull.timeline[1], id: 'E9', body: 'On it' }] })
+    await user.click(screen.getByRole('button', { name: 'Write a comment' }))
+    await user.type(screen.getByRole('textbox', { name: 'Comment' }), 'On it')
+    await user.click(screen.getByRole('button', { name: 'Comment' }))
+    await waitFor(() => expect(jump).toHaveBeenLastCalledWith(expect.stringContaining('On it')))
   })
 })
 
