@@ -1,5 +1,8 @@
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 import { highlight, languageOf, tokenLines } from './highlight'
+
+// Shiki leaves the rest of a line uncolored after 500 ms, which a busy machine can take. This clock stands still.
+vi.useFakeTimers({ toFake: ['Date'] })
 
 describe('languageOf', () => {
   it('reads the language from the extension or the file name', () => {

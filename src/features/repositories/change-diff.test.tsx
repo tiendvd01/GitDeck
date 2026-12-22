@@ -1,6 +1,9 @@
 import { render, screen, waitFor } from '@testing-library/react'
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 import ChangeDiff from './change-diff'
+
+// Shiki leaves the rest of a line uncolored after 500 ms, which a busy machine can take. This clock stands still.
+vi.useFakeTimers({ toFake: ['Date'] })
 
 // jsdom has no layout, so this checks what CodeMirror puts in the document, not how it looks.
 describe('ChangeDiff', () => {

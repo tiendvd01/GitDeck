@@ -24,6 +24,8 @@ const api = vi.hoisted(() => ({
   setIssueStatus: vi.fn(),
 }))
 vi.mock('@/api', () => ({ desktop: true, api }))
+// Shiki leaves the rest of a line uncolored after 500 ms, which a busy machine can take. This clock stands still.
+vi.useFakeTimers({ toFake: ['Date'] })
 
 beforeEach(() => {
   vi.clearAllMocks()
