@@ -5,10 +5,6 @@ import {
   PanelRightClose, Pin, PinOff, Tag, UserPlus, X, type LucideIcon,
 } from 'lucide-react'
 import { AnimatePresence } from 'motion/react'
-import ReactMarkdown from 'react-markdown'
-import rehypeRaw from 'rehype-raw'
-import rehypeSanitize from 'rehype-sanitize'
-import remarkGfm from 'remark-gfm'
 import { api, desktop, type Check as CheckRun, type IssueStatusUpdate, type ItemDetails, type ItemEvent, type Label, type MergeMethod, type Person, type PlanningStatus, type ReviewComment, type ReviewThread, type WorkItem } from '@/api'
 import { FormDialog } from '@/components/shared/form-dialog'
 import { FormField } from '@/components/shared/form-field'
@@ -25,7 +21,7 @@ import { cn } from '@/lib/utils'
 import { AiActionsMenu } from './ai-actions-menu'
 import { isOpen, snoozePresets, type ItemInfo } from './triage'
 import { LARGE_PATCH_ROWS, PatchView, usePullPatches } from './pull-diff'
-import { linkReferences } from './references'
+import { Markdown } from './markdown'
 import { PullCheckSignal, UserAvatar, WorkKindIcon, WorkLabels, WorkStatus } from './work-item-meta'
 
 export type TriageAction =
@@ -144,17 +140,6 @@ function withTransition(details: ItemDetails, transition?: DetailTransition): It
     return { ...details, state: to.state, updatedAt: to.updatedAt, issuePlanning: { ...planning, status: to.status } }
   }
   return { ...details, state: to.state, pull: details.pull && { ...details.pull, isDraft: to.state === 'draft' } }
-}
-
-function Markdown({ text, repo, onOpenLink }: { text: string; repo?: string; onOpenLink: (url: string) => void }) {
-  return <div className="work-markdown">
-    <ReactMarkdown remarkPlugins={[remarkGfm, linkReferences(repo)]} rehypePlugins={[rehypeRaw, rehypeSanitize]}
-      disallowedElements={['img', 'picture', 'source']} components={{
-      a: ({ href, children }) => href && /^https?:\/\//i.test(href)
-        ? <a href={href} onClick={event => { event.preventDefault(); onOpenLink(href) }}>{children}</a> : <span>{children}</span>,
-      table: ({ children }) => <div className="overflow-x-auto"><table>{children}</table></div>,
-    }}>{text}</ReactMarkdown>
-  </div>
 }
 
 /** A searchable checklist in a popover: labels, reviewers, assignees. It stays open so several can be toggled. */

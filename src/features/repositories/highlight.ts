@@ -17,10 +17,15 @@ export function languageOf(path: string) {
   return [name.slice(name.lastIndexOf('.') + 1), name].find(id => Object.hasOwn(bundledLanguages, id)) as BundledLanguage | undefined
 }
 
-/** The tokens of each line of `text` (\n line ends), or none for an unknown language. */
+/** The tokens of each line for a file, or none for an unknown language. */
 export async function tokenLines(text: string, path: string): Promise<CodeToken[][]> {
-  const lang = languageOf(path)
-  if (!lang) return []
+  return tokenLinesForLanguage(text, languageOf(path) ?? '')
+}
+
+/** The tokens of each line for a declared language or alias, such as a Markdown fence label. */
+export async function tokenLinesForLanguage(text: string, language: string): Promise<CodeToken[][]> {
+  const lang = language.toLowerCase() as BundledLanguage
+  if (!Object.hasOwn(bundledLanguages, lang)) return []
   // The JavaScript regex engine: the app's CSP does not allow the default engine's WebAssembly.
   highlighter ??= createHighlighter({ themes: [theme], langs: [], engine: createJavaScriptRegexEngine({ forgiving: true }) })
   const shiki = await highlighter

@@ -331,6 +331,7 @@ export const api = {
   t3LinkPrefix: () => invoke<string | null>('integration_settings'),
   saveT3Link: (exampleLink: string) => invoke<void>('save_t3_link', { exampleLink }),
   itemDetails: (url: string, syncedUpdatedAt?: string) => invoke<ItemDetails>('item_details', { url, syncedUpdatedAt }),
+  attachmentImage: (url: string) => invoke<string>('attachment_image', { url }),
   pullFiles: (url: string) => invoke<PullFilePatch[]>('pull_files', { url }),
   repoLabels: (repo: string, search: string) => invoke<Label[]>('repo_labels', { repo, search }),
   repoPeople: (repo: string, search: string) => invoke<Person[]>('repo_people', { repo, search }),

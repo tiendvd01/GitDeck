@@ -3,7 +3,11 @@ use std::{collections::HashMap, sync::Mutex, time::Duration};
 use anyhow::{anyhow, bail, Context, Result};
 use async_trait::async_trait;
 use chrono::{DateTime, Utc};
-use reqwest::{header::HeaderMap, Client, RequestBuilder, Response, StatusCode, Url};
+use reqwest::{
+    header::{HeaderMap, HeaderValue, AUTHORIZATION, LOCATION},
+    redirect::Policy,
+    Client, RequestBuilder, Response, StatusCode, Url,
+};
 use serde::{de::DeserializeOwned, Deserialize, Serialize};
 
 use crate::model::{Repository, WorkItemFilterMetadata};
@@ -343,8 +347,42 @@ pub struct PullFile {
     pub patch: Option<String>,
 }
 
+fn is_https_host(url: &Url, host: &str) -> bool {
+    url.scheme() == "https"
+        && url.host_str() == Some(host)
+        && url.port().is_none()
+        && url.username().is_empty()
+        && url.password().is_none()
+}
+
+fn parse_attachment_url(value: &str) -> Result<Url> {
+    let url = Url::parse(value).context("Invalid GitHub attachment URL")?;
+    let path: Vec<&str> = url.path().strip_prefix('/').unwrap_or("").split('/').collect();
+    let valid_path = match path.as_slice() {
+        ["user-attachments", "assets", id] => uuid::Uuid::parse_str(id).is_ok(),
+        [owner, repo, "assets", uploader, id] => !owner.is_empty() && !repo.is_empty()
+            && uploader.parse::<u64>().is_ok() && uuid::Uuid::parse_str(id).is_ok(),
+        ["user-attachments", "files", id, name] => id.parse::<u64>().is_ok() && !name.is_empty(),
+        _ => false,
+    };
+    if !is_https_host(&url, "github.com") || !valid_path || url.query().is_some() || url.fragment().is_some() {
+        bail!("Invalid GitHub attachment URL");
+    }
+    Ok(url)
+}
+
+fn is_attachment_storage(url: &Url) -> bool {
+    [
+        "github-production-user-asset-6210df.s3.amazonaws.com",
+        "objects.githubusercontent.com",
+        "private-user-images.githubusercontent.com",
+        "user-images.githubusercontent.com",
+    ].iter().any(|host| is_https_host(url, host))
+}
+
 pub struct GitHub {
     client: Client,
+    attachments: Client,
     api_base: String,
     /// Keyed by token; "" for anonymous requests.
     quota: Mutex<HashMap<String, Quota>>,
@@ -353,16 +391,34 @@ pub struct GitHub {
 impl GitHub {
     pub fn new() -> Result<Self> {
         let _ = rustls::crypto::ring::default_provider().install_default();
-        let client = Client::builder()
+        let client = || Client::builder()
             .user_agent("GitDeck/0.1")
             .connect_timeout(Duration::from_secs(12))
-            .timeout(Duration::from_secs(30))
-            .build()?;
+            .timeout(Duration::from_secs(30));
         Ok(Self {
-            client,
+            client: client().build()?,
+            attachments: client().redirect(Policy::none()).build()?,
             api_base: "https://api.github.com".into(),
             quota: Mutex::default(),
         })
+    }
+
+    /// Ask GitHub for the storage URL so the webview can load it without the CLI token.
+    pub async fn attachment_image(&self, url: &str, token: &str) -> Result<String> {
+        let url = parse_attachment_url(url)?;
+        // Use the same authorization scheme gh uses for requests to github.com.
+        let mut auth = HeaderValue::from_str(&format!("token {}", token.trim()))?;
+        auth.set_sensitive(true);
+        let response = self.send(self.attachments.get(url).header(AUTHORIZATION, auth), true).await?;
+        if !response.status().is_redirection() {
+            bail!("Could not open the GitHub attachment");
+        }
+        let location = response.headers().get(LOCATION)
+            .and_then(|value| value.to_str().ok())
+            .and_then(|value| Url::parse(value).ok())
+            .filter(is_attachment_storage)
+            .context("GitHub did not return an image storage URL")?;
+        Ok(location.into())
     }
 
     #[cfg(test)]
@@ -738,6 +794,31 @@ mod tests {
     use super::*;
     use std::sync::Arc;
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    #[test]
+    fn attachment_images_use_github_for_auth_and_known_storage_for_display() {
+        let asset = "f0000000-0000-0000-0000-000000000001";
+        for url in [
+            format!("https://github.com/user-attachments/assets/{asset}"),
+            format!("https://github.com/example/widgets/assets/123/{asset}"),
+            "https://github.com/user-attachments/files/123/screenshot.png".into(),
+        ] {
+            assert!(parse_attachment_url(&url).is_ok(), "{url}");
+        }
+        for url in [
+            format!("https://github.com.example.org/user-attachments/assets/{asset}"),
+            format!("http://github.com/user-attachments/assets/{asset}"),
+            format!("https://github.com:8443/user-attachments/assets/{asset}"),
+            format!("https://github.com/user-attachments/assets/{asset}?next=external"),
+            "https://github.com/login".into(),
+        ] {
+            assert!(parse_attachment_url(&url).is_err(), "{url}");
+        }
+        let storage = Url::parse("https://private-user-images.githubusercontent.com/1/image.png?jwt=fixture").unwrap();
+        let external = Url::parse("https://private-user-images.githubusercontent.com.example.org/image.png").unwrap();
+        assert!(is_attachment_storage(&storage));
+        assert!(!is_attachment_storage(&external));
+    }
 
     /// A request the fake server received; header names are lowercase.
     struct Received {

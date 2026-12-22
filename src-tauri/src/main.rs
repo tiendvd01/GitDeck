@@ -574,6 +574,13 @@ async fn item_details(state: State<'_, AppState>, url: String, synced_updated_at
     async { details::item(&authed(&state).await?, &url, synced_updated_at.as_deref()).await }.await.map_err(command_error)
 }
 
+#[tauri::command]
+async fn attachment_image(state: State<'_, AppState>, url: String) -> CommandResult<String> {
+    async { state.github.attachment_image(&url, &cli_token(&state).await?).await }
+        .await
+        .map_err(command_error)
+}
+
 /// The patches of a pull request's changed files, for the diff view of the Code tab.
 #[tauri::command]
 async fn pull_files(state: State<'_, AppState>, url: String) -> CommandResult<Vec<github::PullFile>> {
@@ -963,6 +970,7 @@ fn main() {
             github_projects,
             project_board,
             item_details,
+            attachment_image,
             pull_files,
             repo_labels,
             repo_people,

@@ -9,6 +9,7 @@ import { checksSummary, Inspector } from './inspector'
 // Every GitHub call is a fake: no test reaches the network or a real issue or pull request.
 const api = vi.hoisted(() => ({
   itemDetails: vi.fn(),
+  attachmentImage: vi.fn(),
   pullFiles: vi.fn(async () => []),
   repoLabels: vi.fn(),
   repoPeople: vi.fn(),
@@ -40,6 +41,54 @@ function show(details: ItemDetails = fakePull) {
 }
 
 const loaded = () => screen.findByRole('button', { name: '2 comments' })
+
+it.each([fakeIssue, fakePull])('renders attachments, mentions and fenced code in a $kind Timeline comment', async details => {
+  const image = 'https://github.com/user-attachments/assets/f0000000-0000-0000-0000-000000000001'
+  const resolvedImage = 'https://private-user-images.githubusercontent.com/1/screenshot.png?jwt=fixture'
+  api.attachmentImage.mockResolvedValueOnce(resolvedImage)
+  const code = 'const answer = 42\n  console.log(answer)\n'
+  const body = [
+    'See @sora-tien and #12. `@literal` stays in code.',
+    '',
+    `![Screenshot](${image})`,
+    '',
+    '<img alt="Raw image" src="https://user-images.githubusercontent.com/1/screenshot.png" width="420" />',
+    '',
+    '![External image](https://example.com/external.png)',
+    '',
+    '```TS', code.trimEnd(), '```',
+    '',
+    '```unknown-language', 'still readable', '```',
+  ].join('\n')
+  const { user, onOpenLink } = showLoaded({ ...details, timeline: [
+    { id: 'C1', kind: 'comment', actor: 'bob', at: details.updatedAt, body, detail: null, url: null },
+  ] })
+  await loaded()
+  await user.click(screen.getByRole('tab', { name: 'Timeline' }))
+  const timeline = within(screen.getByRole('list', { name: 'Timeline' }))
+  const attachment = timeline.getByRole('img', { name: 'Screenshot' })
+  expect(attachment).toHaveAttribute('src', image)
+  expect(attachment).toHaveAttribute('referrerpolicy', 'no-referrer')
+  expect(timeline.getByRole('img', { name: 'Raw image' })).toHaveAttribute('width', '420')
+  expect(timeline.queryByRole('img', { name: 'External image' })).toBeNull()
+  fireEvent.error(attachment)
+  const resolved = await timeline.findByRole('img', { name: 'Screenshot' })
+  expect(resolved).toHaveAttribute('src', resolvedImage)
+  expect(api.attachmentImage).toHaveBeenCalledExactlyOnceWith(image)
+  fireEvent.error(resolved)
+  expect(timeline.getByText('Screenshot (view on GitHub)')).toBeVisible()
+
+  await user.click(timeline.getByRole('link', { name: '@sora-tien' }))
+  expect(onOpenLink).toHaveBeenLastCalledWith('https://github.com/sora-tien')
+  expect(timeline.getByRole('link', { name: '#12' })).toHaveAttribute('href', 'https://github.com/acme/widgets/issues/12')
+  expect(timeline.getByText('@literal', { selector: 'code' })).toBeVisible()
+  expect(timeline.queryByRole('link', { name: '@literal' })).toBeNull()
+
+  const keyword = await timeline.findByText('const', { selector: 'pre code span' })
+  expect(keyword.style.color).toBe('var(--token-keyword)')
+  expect(keyword.closest('code')?.textContent).toBe(code)
+  expect(timeline.getByText('still readable', { selector: 'pre code' })).toBeVisible()
+})
 
 describe('pull request preview', () => {
   it('lays out the header, branches, files and checks, and links to GitHub', async () => {
@@ -134,7 +183,7 @@ describe('pull request preview', () => {
     expect(onOpenLink).toHaveBeenCalledWith(releaseUrl)
   })
 
-  it('filters active HTML and images out of PR descriptions', async () => {
+  it('filters active HTML and third-party images out of PR descriptions', async () => {
     const body = [
       '<details open> <summary>Release notes</summary>',
       '<p onclick="return false" style="display:none">Visible notes</p>',
