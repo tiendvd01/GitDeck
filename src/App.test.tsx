@@ -512,8 +512,19 @@ describe('Repository removal', () => {
     fireEvent.click(within(dialog).getByRole('button', { name: 'Remove repository' }))
     expect(await screen.findByText('acme/widgets removed from GitDeck.')).toBeInTheDocument()
     expect(api.removeRepository).toHaveBeenCalledWith(repo.id)
+    await waitFor(() => expect(dialog).not.toBeInTheDocument())
     expect(within(sidebar()!).queryByRole('button', { name: /^widgets/ })).toBeNull()
     expect(screen.queryByText('Widgets flicker')).toBeNull()
+  })
+
+  it('leaves the window clickable once the dialog opened from the context menu closes', async () => {
+    await renderApp()
+    fireEvent.contextMenu(within(sidebar()!).getByRole('button', { name: /^widgets/ }))
+    fireEvent.click(await screen.findByRole('menuitem', { name: 'Remove repository…' }))
+    const dialog = await screen.findByRole('dialog', { name: 'Remove repository?' })
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Cancel' }))
+    await waitFor(() => expect(dialog).not.toBeInTheDocument())
+    expect(document.body).not.toHaveStyle({ pointerEvents: 'none' })
   })
 
   it('keeps the repository in Settings when removal fails and allows a retry', async () => {

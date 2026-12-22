@@ -144,7 +144,8 @@ export function WorkspaceSidebar({ view, onView, savedViews, onSavedView, board,
       </div>}
       <div className={cn('flex flex-col gap-px', collapsed && 'mt-2 border-t pt-2')}>
         {collapsed && clearRepositories}
-        {repositories.map(repo => <ContextMenu.Root key={repo.id}>
+        {/* Not modal: the menu would still block the window when the dialog of its item opens, and the dialog would leave it so on closing. */}
+        {repositories.map(repo => <ContextMenu.Root key={repo.id} modal={false}>
           <ContextMenu.Trigger asChild>
             <div>
               <SidebarItem icon={FolderGit2} label={repo.slug.split('/').at(-1) ?? repo.slug} collapsed={collapsed} toggle
