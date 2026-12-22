@@ -271,17 +271,22 @@ impl Item {
                     })
             };
             let (kind, actor, at) = match event.event_type.as_str() {
-                "IssueComment" if mentioned() || personal => (
-                    if mentioned() { Mention } else { Comment },
-                    event.author.as_ref(),
-                    event.created_at,
-                ),
+                "IssueComment" => {
+                    let kind = if mentioned() {
+                        CommentMention
+                    } else if personal {
+                        Comment
+                    } else {
+                        continue;
+                    };
+                    (kind, event.author.as_ref(), event.created_at)
+                }
                 "PullRequestReview" => {
                     let kind = match event.state.as_deref() {
                         Some("CHANGES_REQUESTED") if personal => ChangesRequested,
                         Some("APPROVED") if personal => Approved,
                         Some("COMMENTED" | "APPROVED" | "CHANGES_REQUESTED") if mentioned() => {
-                            Mention
+                            CommentMention
                         }
                         Some("COMMENTED") if personal => ReviewCommented,
                         _ => continue,
@@ -502,7 +507,7 @@ mod tests {
                 .collect::<Vec<_>>(),
             ["real"]
         );
-        assert_eq!(events[0].kind, NotificationEvent::Mention);
+        assert_eq!(events[0].kind, NotificationEvent::CommentMention);
         assert!(pr
             .activities(&subject("mention"), "alice", MERGED.parse().unwrap())
             .is_empty());

@@ -249,7 +249,7 @@ export type Dashboard = {
   /** Verified GitHub activity, newest first. */
   notifications: NotifiedThread[]
 }
-export type NotifiedEvent = 'mention' | 'assign' | 'unassign' | 'review_requested' | 'review_request_removed'
+export type NotifiedEvent = 'mention' | 'comment_mention' | 'assign' | 'unassign' | 'review_requested' | 'review_request_removed'
   | 'comment' | 'review_commented' | 'changes_requested' | 'approved' | 'merged' | 'closed' | 'reopened'
   | 'ready_for_review' | 'converted_to_draft'
 /** An event from a GitHub issue or pull request timeline. */
@@ -271,8 +271,13 @@ export type NotificationSettings = {
   assign: boolean
   reviewRequested: boolean
   comment: boolean
-  reviewActivity: boolean
+  issueComment: boolean
+  changesRequested: boolean
+  approved: boolean
+  merged: boolean
   statusChanges: boolean
+  requestRemovals: boolean
+  pullMention: boolean
   /** Closing the window hides it and the tray icon stays. */
   keepRunning: boolean
 }

@@ -1290,7 +1290,11 @@ describe('Notifications', () => {
   })
 
   it('saves a switch in Settings and puts it back when saving fails', async () => {
-    const saved = { enabled: true, mention: true, assign: true, reviewRequested: true, comment: true, reviewActivity: true, statusChanges: true, keepRunning: true }
+    const saved = {
+      enabled: true, mention: true, assign: true, reviewRequested: true, comment: true, issueComment: false,
+      changesRequested: false, approved: false, merged: true, statusChanges: false, requestRemovals: false, pullMention: false,
+      keepRunning: true,
+    }
     api.notificationSettings.mockResolvedValue(saved)
     api.saveNotificationSettings.mockResolvedValueOnce(undefined).mockRejectedValueOnce('Could not save the notification settings. Try again.')
     await renderApp()
@@ -1304,6 +1308,7 @@ describe('Notifications', () => {
     expect(mentions).not.toBeChecked()
 
     const all = screen.getByRole('switch', { name: 'Notify me' })
+    await waitFor(() => expect(all).toBeEnabled())
     fireEvent.click(all)
     expect(mentions).toBeDisabled()
     expect(await screen.findByRole('alert')).toHaveTextContent('Could not save the notification settings')

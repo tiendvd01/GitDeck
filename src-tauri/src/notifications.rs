@@ -31,29 +31,40 @@ pub struct Settings {
     pub assign: bool,
     pub review_requested: bool,
     pub comment: bool,
-    pub review_activity: bool,
+    pub issue_comment: bool,
+    pub changes_requested: bool,
+    pub approved: bool,
+    pub merged: bool,
     pub status_changes: bool,
+    pub request_removals: bool,
+    pub pull_mention: bool,
     /// Closing the window hides it and the tray icon stays, so the poll keeps running.
     pub keep_running: bool,
 }
 
 impl Settings {
-    fn allows(&self, event: NotificationEvent) -> bool {
+    fn allows(&self, event: NotificationEvent, kind: &str) -> bool {
         use NotificationEvent::*;
         match event {
-            Mention => self.mention,
-            Assign | Unassign => self.assign,
-            ReviewRequested | ReviewRequestRemoved => self.review_requested,
+            Mention if kind == "pull_request" => self.pull_mention,
+            Mention | CommentMention => self.mention,
+            Assign => self.assign,
+            ReviewRequested => self.review_requested,
+            Unassign | ReviewRequestRemoved => self.request_removals,
+            Comment if kind == "issue" => self.issue_comment,
             Comment | ReviewCommented => self.comment,
-            ChangesRequested | Approved => self.review_activity,
-            Merged | Closed | Reopened | ReadyForReview | ConvertedToDraft => self.status_changes,
+            ChangesRequested => self.changes_requested,
+            Approved => self.approved,
+            Merged => self.merged,
+            Closed | Reopened | ReadyForReview | ConvertedToDraft => self.status_changes,
         }
     }
 }
 
 pub async fn settings(db: impl SqliteExecutor<'_>) -> Result<Settings> {
     Ok(sqlx::query_as(
-        "SELECT enabled, mention, assign, review_requested, comment, review_activity, status_changes, keep_running
+        "SELECT enabled, mention, assign, review_requested, comment, issue_comment, changes_requested,
+                approved, merged, status_changes, request_removals, pull_mention, keep_running
          FROM notification_settings",
     )
     .fetch_one(db)
@@ -68,7 +79,8 @@ pub async fn save_settings(db: &SqlitePool, settings: &Settings) -> Result<()> {
            polled_at = CASE WHEN ? AND NOT enabled THEN NULL ELSE polled_at END,
            started_at = CASE WHEN ? AND NOT enabled THEN NULL ELSE started_at END,
            enabled = ?, mention = ?, assign = ?, review_requested = ?, comment = ?,
-           review_activity = ?, status_changes = ?, keep_running = ?",
+           issue_comment = ?, changes_requested = ?, approved = ?, merged = ?, status_changes = ?,
+           request_removals = ?, pull_mention = ?, keep_running = ?",
     )
     .bind(settings.enabled)
     .bind(settings.enabled)
@@ -78,16 +90,31 @@ pub async fn save_settings(db: &SqlitePool, settings: &Settings) -> Result<()> {
     .bind(settings.assign)
     .bind(settings.review_requested)
     .bind(settings.comment)
-    .bind(settings.review_activity)
+    .bind(settings.issue_comment)
+    .bind(settings.changes_requested)
+    .bind(settings.approved)
+    .bind(settings.merged)
     .bind(settings.status_changes)
+    .bind(settings.request_removals)
+    .bind(settings.pull_mention)
     .bind(settings.keep_running)
     .execute(db)
     .await?;
     Ok(())
 }
 
-/// Verified activity from connected repositories. With `only`, return the events inserted in this poll.
-pub async fn notified(
+/// Previously delivered notifications allowed by the current preferences.
+pub async fn notified(db: &mut SqliteConnection) -> Result<Vec<NotifiedThread>> {
+    let prefs = settings(&mut *db).await?;
+    if !prefs.enabled {
+        return Ok(Vec::new());
+    }
+    let mut history = raised_events(db, None).await?;
+    history.retain(|event| prefs.allows(event.event, &event.kind));
+    Ok(history)
+}
+
+async fn raised_events(
     db: impl SqliteExecutor<'_>,
     only: Option<&[String]>,
 ) -> Result<Vec<NotifiedThread>> {
@@ -130,7 +157,8 @@ pub fn visible_dashboard(state: &AppState, mut dashboard: Dashboard) -> Dashboar
     dashboard
 }
 
-pub fn hide_history(app: &AppHandle, state: &AppState) {
+pub async fn hide_history(app: &AppHandle, state: &AppState) {
+    let _delivery = state.notification_delivery.lock().await;
     if state.notification_history_visible.swap(false, Ordering::AcqRel) {
         tray::set_recent(app, &[]);
         set_badge(app.clone(), 0);
@@ -189,7 +217,7 @@ async fn record(
     let mut raised = Vec::new();
     for (subject, item) in activity {
         for event in item.events {
-            let allowed = settings.allows(event.kind);
+            let allowed = settings.allows(event.kind, subject.kind);
             let inserted = sqlx::query(
                 "INSERT INTO notification_events (event_id, repository_id, kind, number, title,
                     event, actor, updated_at, raised)
@@ -213,7 +241,7 @@ async fn record(
             }
         }
     }
-    let raised = notified(&mut *transaction, Some(&raised)).await?;
+    let raised = if raised.is_empty() { Vec::new() } else { raised_events(&mut *transaction, Some(&raised)).await? };
     transaction.commit().await?;
     Ok(raised)
 }
@@ -221,7 +249,7 @@ async fn record(
 pub fn activity_label(event: NotificationEvent, is_pull: bool) -> &'static str {
     use NotificationEvent::*;
     match event {
-        Mention => "Mentioned you",
+        Mention | CommentMention => "Mentioned you",
         Assign => "Assigned to you",
         Unassign => "Unassigned you",
         ReviewRequested => "Review requested",
@@ -301,19 +329,20 @@ async fn poll(app: &AppHandle, account: &mut Option<Account>) -> Result<Duration
     let account_guard = state.github_account.lock().await;
     // Tokens saved for a repository are fine-grained and cannot read notifications.
     let gh_cli::CliToken::Token(token) = gh_cli::token_for_app(&state.db).await? else {
-        hide_history(app, &state);
+        hide_history(app, &state).await;
         *account = None;
         return Ok(MIN_WAIT);
     };
     if account.as_ref().is_none_or(|account| account.token != token)
         || !state.notification_history_visible.load(Ordering::Acquire)
     {
-        hide_history(app, &state);
+        hide_history(app, &state).await;
         let login = state.github.login(&token).await?;
+        let _delivery = state.notification_delivery.lock().await;
         let mut transaction = state.db.begin().await?;
         set_account(&mut transaction, Some(&login)).await?;
         transaction.commit().await?;
-        let recent = notified(&state.db, None).await?;
+        let recent = recent(&state.db).await?;
         *account = Some(Account { token, login });
         state.notification_history_visible.store(true, Ordering::Release);
         tray::set_recent(app, &recent);
@@ -325,14 +354,15 @@ async fn poll(app: &AppHandle, account: &mut Option<Account>) -> Result<Duration
     let Account { token, login } = account.as_ref().context("GitHub account was not verified")?;
     let cursor = PollCursor::read(&state.db).await?;
     let checked_at = Utc::now();
-    let page = state.github.notifications(token, cursor.last_modified.as_deref()).await?;
+    let since = cursor.since()?;
+    let page = state.github.notifications(token, cursor.last_modified.as_deref(), since.unwrap_or(checked_at)).await?;
     let wait = Duration::from_secs(page.poll_interval);
     let Some(threads) = page.threads else {
         return Ok(wait);
     };
     let mut activity = Vec::new();
     // First poll supplies a baseline without replaying the account's existing notifications.
-    if let Some(since) = cursor.since()? {
+    if let Some(since) = since {
         let repos = db::repositories(&state.db).await?;
         for subject in threads.into_iter().filter_map(|thread| Subject::from_thread(thread, &repos, since)) {
             if let Some(events) = notification_activity::read(&state.github, token, login, &subject, since).await? {
@@ -340,12 +370,18 @@ async fn poll(app: &AppHandle, account: &mut Option<Account>) -> Result<Duration
             }
         }
     }
-    let raised = record(&state.db, &cursor, page.last_modified.as_deref(), checked_at, activity).await?;
-    if raised.is_empty() {
-        return Ok(wait);
-    }
-    notify(app, &raised);
-    tray::set_recent(app, &notified(&state.db, None).await?);
+    let raised = {
+        let _delivery = state.notification_delivery.lock().await;
+        let raised = record(&state.db, &cursor, page.last_modified.as_deref(), checked_at, activity).await?;
+        if raised.is_empty() {
+            return Ok(wait);
+        }
+        notify(app, &raised);
+        if let Ok(recent) = recent(&state.db).await {
+            tray::set_recent(app, &recent);
+        }
+        raised
+    };
     drop(account_guard);
     // Bring the items the events point at up to date, then let the frontend reload them.
     for repo in db::repositories(&state.db).await? {
@@ -409,12 +445,26 @@ pub async fn save_notification_settings(
     state: State<'_, AppState>,
     settings: Settings,
 ) -> CommandResult<()> {
+    let _delivery = state.notification_delivery.lock().await;
     save_settings(&state.db, &settings)
         .await
         .context("Could not save the notification settings. Try again, or restart GitDeck if it keeps failing.")
         .map_err(command_error)?;
     tray::set_keep_running(&app, settings.keep_running);
+    if !settings.enabled {
+        set_badge(app.clone(), 0);
+    }
+    if state.notification_history_visible.load(Ordering::Acquire) {
+        if let Ok(recent) = recent(&state.db).await {
+            tray::set_recent(&app, &recent);
+        }
+    }
+    let _ = app.emit("notified", ());
     Ok(())
+}
+
+async fn recent(db: &SqlitePool) -> Result<Vec<NotifiedThread>> {
+    notified(&mut *db.acquire().await?).await
 }
 
 /// Shows `count` on the Dock or taskbar icon and next to the tray icon; 0 clears it.
@@ -461,6 +511,7 @@ mod tests {
             let event = |id: &str, kind| Activity { id: id.into(), kind, actor: "bob".into(), at };
             Ok(vec![(subject, ItemActivity { title: "Widgets".into(), events: vec![
                 event("comment", NotificationEvent::Comment), event("merged", NotificationEvent::Merged),
+                event("approval", NotificationEvent::Approved),
             ] })])
         };
         let raised = record(&db, &next, Some("second"), at, activity()?).await?;
@@ -469,6 +520,16 @@ mod tests {
         assert_eq!(messages(&raised)[0].0, "PR merged · owner/repo #42");
         assert_eq!(messages(&raised)[0].1, "@bob · Widgets");
         assert!(record(&db, &PollCursor::read(&db).await?, None, at, activity()?).await?.is_empty());
+        assert_eq!(db::dashboard(&db).await?.notifications.len(), 2);
+
+        let mut preferences = settings(&db).await?;
+        preferences.merged = false;
+        preferences.approved = true;
+        save_settings(&db, &preferences).await?;
+        let visible = db::dashboard(&db).await?.notifications;
+        assert_eq!(visible.iter().map(|notice| notice.event).collect::<Vec<_>>(), vec![NotificationEvent::Comment]);
+        preferences.merged = true;
+        save_settings(&db, &preferences).await?;
         assert_eq!(db::dashboard(&db).await?.notifications.len(), 2);
 
         let item_id: i64 = sqlx::query_scalar(
@@ -489,7 +550,6 @@ mod tests {
         let mut off = settings(&db).await?;
         off.enabled = false;
         off.mention = false;
-        off.status_changes = false;
         save_settings(&db, &off).await?;
         assert_eq!(settings(&db).await?, off);
         assert!(record(&db, &PollCursor::read(&db).await?, None, at, activity()?).await?.is_empty());

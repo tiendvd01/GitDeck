@@ -45,6 +45,7 @@ struct AppState {
     github_account: Mutex<()>,
     github_sign_in: Mutex<Option<Arc<Notify>>>,
     notification_history_visible: AtomicBool,
+    notification_delivery: Mutex<()>,
 }
 
 type CommandResult<T> = Result<T, String>;
@@ -339,7 +340,7 @@ async fn remove_github_cli_account(app: AppHandle, state: State<'_, AppState>, l
             }
             notifications::set_account(&mut transaction, None).await?;
             transaction.commit().await?;
-            notifications::hide_history(&app, &state);
+            notifications::hide_history(&app, &state).await;
         }
         Ok(())
     }
@@ -367,7 +368,7 @@ async fn select_github_cli_account(app: AppHandle, state: State<'_, AppState>, l
         let changed = notifications::set_account(&mut transaction, Some(&verified)).await?;
         transaction.commit().await?;
         if changed {
-            notifications::hide_history(&app, &state);
+            notifications::hide_history(&app, &state).await;
         }
         Ok(GitHubCliStatus { installed: true, login: Some(verified), error: None })
     }
@@ -945,6 +946,7 @@ fn main() {
                 github_account: Mutex::new(()),
                 github_sign_in: Mutex::new(None),
                 notification_history_visible: AtomicBool::new(false),
+                notification_delivery: Mutex::new(()),
             });
             notifications::start(app.handle());
             Ok(())

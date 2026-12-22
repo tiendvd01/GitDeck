@@ -118,6 +118,7 @@ pub struct Dashboard {
 #[sqlx(rename_all = "snake_case")]
 pub enum NotificationEvent {
     Mention,
+    CommentMention,
     Assign,
     Unassign,
     ReviewRequested,

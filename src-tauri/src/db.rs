@@ -62,7 +62,7 @@ pub async fn dashboard_snapshot(snapshot: &mut SqliteConnection) -> Result<Dashb
         triage: sqlx::query_as("SELECT * FROM item_triage")
             .fetch_all(&mut *snapshot)
             .await?,
-        notifications: crate::notifications::notified(&mut *snapshot, None).await?,
+        notifications: crate::notifications::notified(snapshot).await?,
     })
 }
 

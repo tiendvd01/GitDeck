@@ -347,6 +347,10 @@ pub struct PullFile {
     pub patch: Option<String>,
 }
 
+fn has_next_page(link: &str) -> bool {
+    link.split(',').any(|entry| entry.contains("rel=\"next\""))
+}
+
 fn is_https_host(url: &Url, host: &str) -> bool {
     url.scheme() == "https"
         && url.host_str() == Some(host)
@@ -494,9 +498,7 @@ impl GitHub {
             .fetch(path, query, token, etag.map(|etag| ("If-None-Match", etag)))
             .await?;
         let read = |name: &str| headers.get(name).and_then(|value| value.to_str().ok());
-        let next = body.is_some()
-            && read("link")
-                .is_some_and(|value| value.split(',').any(|link| link.contains("rel=\"next\"")));
+        let next = body.is_some() && read("link").is_some_and(has_next_page);
         Ok((body, next, read("etag").map(str::to_owned)))
     }
 
@@ -654,20 +656,29 @@ impl GitHub {
             .collect())
     }
 
-    /// Unread notification threads the token's account takes part in. With
-    /// `since`, the `Last-Modified` of the previous reply, GitHub answers 304
-    /// when nothing changed, which costs no quota.
-    pub async fn notifications(&self, token: &str, since: Option<&str>) -> Result<NotificationPage> {
-        // shortcut: only the 50 most recently updated threads are read; page through them if older unread threads must be recorded too.
-        let (threads, headers) = self
-            .fetch(
-                "notifications",
-                &[("participating", "true"), ("per_page", "50")],
-                Some(token),
-                since.map(|since| ("If-Modified-Since", since)),
-            )
-            .await?;
+    /// Recently updated notification threads, including those read on GitHub.
+    pub async fn notifications(&self, token: &str, last_modified: Option<&str>, since: DateTime<Utc>) -> Result<NotificationPage> {
+        let since = (since - chrono::TimeDelta::seconds(1)).to_rfc3339_opts(chrono::SecondsFormat::Secs, true);
+        let query = [("all", "true"), ("since", since.as_str()), ("per_page", "50")];
+        let (mut threads, headers) = self.fetch::<Vec<NotificationThread>>(
+            "notifications", &query, Some(token), last_modified.map(|stamp| ("If-Modified-Since", stamp)),
+        ).await?;
         let read = |name: &str| headers.get(name).and_then(|value| value.to_str().ok());
+        let mut next = read("link").is_some_and(has_next_page);
+        if let Some(threads) = &mut threads {
+            let mut page = 2;
+            while next {
+                let page_number = page.to_string();
+                let mut paged_query = query.to_vec();
+                paged_query.push(("page", &page_number));
+                let (batch, has_next, _) = self.get::<Vec<NotificationThread>>(
+                    "notifications", &paged_query, Some(token), None,
+                ).await?;
+                threads.extend(batch.context("GitHub returned no data for the next notification page")?);
+                next = has_next;
+                page += 1;
+            }
+        }
         Ok(NotificationPage {
             threads,
             last_modified: read("last-modified").map(str::to_owned),
@@ -1142,33 +1153,40 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn notifications_send_the_last_modified_time_and_304_means_nothing_new() -> Result<()> {
+    async fn notifications_include_read_threads_and_follow_pages_before_advancing_the_checkpoint() -> Result<()> {
         let threads = r#"[{"id": "1", "reason": "mention", "updated_at": "2026-01-02T04:00:00Z",
             "subject": {"title": "Widgets flicker", "url": "https://api.github.com/repos/Owner/Repo/issues/12",
               "latest_comment_url": "https://api.github.com/repos/Owner/Repo/issues/comments/5", "type": "Issue"},
             "repository": {"full_name": "Owner/Repo"}}]"#;
         let stamp = "Fri, 02 Jan 2026 04:00:00 GMT";
         let (base, received) = serve(vec![
-            reply("200 OK", &[("last-modified", stamp), ("x-poll-interval", "120")], threads),
+            reply("200 OK", &[("last-modified", stamp), ("x-poll-interval", "120"), ("link", "</notifications?page=2>; rel=\"next\"")], threads),
+            reply("200 OK", &[], &threads.replace("/issues/12", "/issues/13")),
             reply("304 Not Modified", &[], ""),
         ])
         .await;
         let github = GitHub::at(&base)?;
-        let changed = github.notifications("token", None).await?;
+        let since = "2026-01-02T03:30:01Z".parse()?;
+        let changed = github.notifications("token", None, since).await?;
         let page = changed.threads.unwrap();
+        assert_eq!(page.len(), 2);
         assert_eq!(page[0].subject.kind, "Issue");
         assert_eq!(page[0].reason, "mention");
         assert_eq!(page[0].repository.full_name, "Owner/Repo");
         assert_eq!(changed.last_modified.as_deref(), Some(stamp));
         assert_eq!(changed.poll_interval, 120);
-        let same = github.notifications("token", Some(stamp)).await?;
+        assert!(page[1].subject.url.as_deref().unwrap().ends_with("/issues/13"));
+        let same = github.notifications("token", Some(stamp), since).await?;
         assert!(same.threads.is_none());
         assert_eq!(same.poll_interval, 60);
         let received = received.lock().unwrap();
-        assert_eq!(received[0].path, "/notifications?participating=true&per_page=50");
+        let request = "/notifications?all=true&since=2026-01-02T03%3A30%3A00Z&per_page=50";
+        assert_eq!(received[0].path, request);
+        assert_eq!(received[1].path, format!("{request}&page=2"));
         assert_eq!(received[0].headers["authorization"], "Bearer token");
         assert!(!received[0].headers.contains_key("if-modified-since"));
-        assert_eq!(received[1].headers["if-modified-since"], stamp);
+        assert!(!received[1].headers.contains_key("if-modified-since"));
+        assert_eq!(received[2].headers["if-modified-since"], stamp);
         Ok(())
     }
 

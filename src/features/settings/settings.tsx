@@ -227,42 +227,59 @@ function Switch({ label, checked, disabled, onChange }: { label: string; checked
   </button>
 }
 
-const notificationEvents: [keyof NotificationSettings, string, string][] = [
-  ['mention', 'Mentions', 'Someone mentions your GitHub username.'],
-  ['assign', 'Assignments', 'Someone assigns or unassigns you.'],
-  ['reviewRequested', 'Review requests', 'Someone requests your review directly or removes a request for you.'],
-  ['comment', 'New comments', 'Someone comments on an issue or pull request you are involved in.'],
-  ['reviewActivity', 'Review outcomes', 'Someone approves a pull request or requests changes.'],
-  ['statusChanges', 'Status changes', 'Someone merges, closes, or reopens an item, or changes its draft status.'],
+const notificationEvents: { title: string; events: [keyof NotificationSettings, string, string][] }[] = [
+  { title: 'Mentions and comments', events: [
+    ['mention', 'Mentions', 'Someone mentions you in an issue or a comment.'],
+    ['comment', 'Pull request comments', 'Someone comments on a pull request you are involved in.'],
+    ['issueComment', 'Issue comments', 'Someone comments on an issue you are involved in.'],
+    ['pullMention', 'Other pull request mentions', 'Mentions in pull request descriptions and older PR mentions with an unknown location.'],
+  ] },
+  { title: 'Assignments and reviews', events: [
+    ['assign', 'Assignments', 'Someone assigns work to you.'],
+    ['reviewRequested', 'Review requests', 'Someone requests your review.'],
+    ['changesRequested', 'Changes requested', 'Someone requests changes on a pull request you are involved in.'],
+    ['approved', 'Approvals', 'Someone approves a pull request you are involved in.'],
+    ['requestRemovals', 'Removed assignments and review requests', 'Someone unassigns you or removes a request for your review.'],
+  ] },
+  { title: 'Status updates', events: [
+    ['merged', 'Merged pull requests', 'Someone merges a pull request you are involved in.'],
+    ['statusChanges', 'Other status changes', 'Someone closes, reopens, or changes the draft status of an item you are involved in.'],
+  ] },
 ]
 
 function NotificationsSettings({ desktop }: { desktop: boolean }) {
   const [settings, setSettings] = useState<NotificationSettings | null>(null)
   const [error, setError] = useState('')
+  const [saving, setSaving] = useState(false)
   useEffect(() => {
     if (desktop) void api.notificationSettings().then(setSettings, () => setError('Could not load the notification settings. Reopen Settings to try again.'))
   }, [desktop])
   const change = (key: keyof NotificationSettings, value: boolean) => {
-    if (!settings) return
+    if (!settings || saving) return
     const next = { ...settings, [key]: value }
     setSettings(next)
     setError('')
+    setSaving(true)
     // A switch that could not be saved goes back to the saved value.
-    api.saveNotificationSettings(next).catch(cause => { setSettings(settings); setError(errorText(cause)) })
+    void api.saveNotificationSettings(next)
+      .catch(cause => { setSettings(settings); setError(errorText(cause)) })
+      .finally(() => setSaving(false))
   }
   const toggle = (key: keyof NotificationSettings, label: string, off = false) =>
-    <Switch label={label} checked={!!settings?.[key]} disabled={!settings || off} onChange={value => change(key, value)} />
+    <Switch label={label} checked={!!settings?.[key]} disabled={!settings || saving || off} onChange={value => change(key, value)} />
 
   return <>
     {error && <div className="mt-4"><Notice notice={{ message: error, error: true }} /></div>}
     <Group title="GitHub notifications">
       <Row label="Notify me" description={desktop
-        ? 'GitDeck checks for activity by other people on issues and pull requests that involve your GitHub CLI account. Find each action and who performed it under Inbox → Notifications.'
+        ? 'Enabled activity appears in desktop alerts, unread badges, and Inbox → Notifications.'
         : 'Available in the desktop app.'}>
         {toggle('enabled', 'Notify me')}
       </Row>
-      {notificationEvents.map(([key, label, description]) => <Row key={key} label={label} description={description}>{toggle(key, label, !settings?.enabled)}</Row>)}
     </Group>
+    {notificationEvents.map(({ title, events }) => <Group key={title} title={title}>
+      {events.map(([key, label, description]) => <Row key={key} label={label} description={description}>{toggle(key, label, !settings?.enabled)}</Row>)}
+    </Group>)}
     <Group title="Background">
       <Row label="Keep running in the background when the window is closed"
         description={<>GitDeck stays in the menu bar or system tray, so notifications keep arriving. Quit it from there or with {keys('⌘', 'Q')}.</>}>

@@ -248,6 +248,7 @@ export type Reason = { kind: 'snooze-ended' | 'snoozed' | 'mention' | 'review-re
 
 const eventReasons: Record<NotifiedEvent, Reason> = {
   mention: { kind: 'mention', label: 'Mentioned' },
+  comment_mention: { kind: 'mention', label: 'Mentioned' },
   assign: { kind: 'assigned', label: 'Assigned' },
   unassign: { kind: 'assigned', label: 'Unassigned you' },
   review_requested: { kind: 'review-requested', label: 'Review requested' },
