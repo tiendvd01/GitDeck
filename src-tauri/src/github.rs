@@ -339,6 +339,9 @@ const RETRY_DELAYS: [Duration; 2] = if cfg!(test) {
     [Duration::from_millis(250), Duration::from_secs(1)]
 };
 
+/// How long GitHub may send nothing before a request fails. A slow download that keeps arriving goes on.
+const READ_TIMEOUT: Duration = Duration::from_secs(if cfg!(test) { 2 } else { 30 });
+
 /// A changed file of a pull request. GitHub sends no patch for a binary file, a very large diff or a plain rename.
 #[derive(Debug, Deserialize, Serialize)]
 pub struct PullFile {
@@ -398,7 +401,7 @@ impl GitHub {
         let client = || Client::builder()
             .user_agent("GitDeck/0.1")
             .connect_timeout(Duration::from_secs(12))
-            .timeout(Duration::from_secs(30));
+            .read_timeout(READ_TIMEOUT);
         Ok(Self {
             client: client().build()?,
             attachments: client().redirect(Policy::none()).build()?,
@@ -716,6 +719,8 @@ impl SourceProvider for GitHub {
         let endpoint = if is_pull { "pulls" } else { "issues" };
         let path = format!("repos/{}/{endpoint}", repo.slug);
         let page_string = page.to_string();
+        // Every listed pull request repeats its two repositories, about 28 KB each, and one change re-reads the page.
+        let per_page = if is_pull && since.is_some() { "30" } else { "100" };
         // Bootstrap oldest-first so ordinary new items append after a saved page.
         let (sort, direction) = if since.is_some() {
             ("updated", "desc")
@@ -726,7 +731,7 @@ impl SourceProvider for GitHub {
             ("state", "all"),
             ("sort", sort),
             ("direction", direction),
-            ("per_page", "100"),
+            ("per_page", per_page),
             ("page", page_string.as_str()),
         ];
         let since_string =
@@ -1062,6 +1067,64 @@ mod tests {
         let received = received.lock().unwrap();
         assert!(!received[0].headers.contains_key("if-none-match"));
         assert_eq!(received[1].headers["if-none-match"], "\"new\"");
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn changed_pull_requests_come_in_small_pages_until_the_last_sync() -> Result<()> {
+        let pull = |updated: &str| format!(r#"[{{"id": 7, "number": 7, "title": "Change", "state": "open",
+            "html_url": "https://github.com/owner/repo/pull/7", "updated_at": "{updated}"}}]"#);
+        let link = [("link", "<https://api.github.com/x?page=2>; rel=\"next\"")];
+        let (base, received) = serve(vec![
+            reply("200 OK", &link, &pull("2026-01-02T04:00:00Z")),
+            reply("200 OK", &link, &pull("2026-01-01T00:00:00Z")),
+            reply("200 OK", &[], "[]"),
+            reply("200 OK", &[], "[]"),
+        ])
+        .await;
+        let github = GitHub::at(&base)?;
+        let repo = synced_repo();
+        assert!(github.page(&repo, WorkStream::PullRequests, 1, None, None).await?.has_next);
+        assert!(!github.page(&repo, WorkStream::PullRequests, 2, None, None).await?.has_next);
+        github.page(&repo, WorkStream::Issues, 1, None, None).await?;
+        let first_sync = Repository { last_synced_at: None, ..synced_repo() };
+        github.page(&first_sync, WorkStream::PullRequests, 1, None, None).await?;
+        let sizes: Vec<_> = received.lock().unwrap().iter()
+            .map(|request| request.path.split("per_page=").nth(1).unwrap().split('&').next().unwrap().to_owned())
+            .collect();
+        assert_eq!(sizes, ["30", "30", "100", "100"]);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn a_slow_reply_is_read_to_its_end_and_a_stalled_one_fails() -> Result<()> {
+        // Sends the body in `parts` pieces 500 ms apart, then holds the connection open without another byte.
+        async fn drip(parts: usize) -> String {
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let base = format!("http://{}", listener.local_addr().unwrap());
+            tokio::spawn(async move {
+                let (mut stream, _) = listener.accept().await.unwrap();
+                let _ = stream.read(&mut [0; 4096]).await.unwrap();
+                let response = reply("200 OK", &[], REPO_JSON);
+                let (head, body) = response.split_at(response.len() - REPO_JSON.len());
+                stream.write_all(head.as_bytes()).await.unwrap();
+                for piece in body.as_bytes().chunks(body.len().div_ceil(6)).take(parts) {
+                    tokio::time::sleep(Duration::from_millis(500)).await;
+                    stream.write_all(piece).await.unwrap();
+                }
+                tokio::time::sleep(READ_TIMEOUT * 5).await;
+            });
+            base
+        }
+        let started = std::time::Instant::now();
+        let repo = GitHub::at(&drip(6).await)?.repository("owner/repo", None).await?;
+        assert_eq!(repo.default_branch, "main");
+        assert!(started.elapsed() > READ_TIMEOUT);
+
+        let started = std::time::Instant::now();
+        let stalled = GitHub::at(&drip(1).await)?.repository("owner/repo", None).await;
+        assert!(started.elapsed() < READ_TIMEOUT * 4, "ended by the server, not by the timeout");
+        assert!(format!("{:#}", stalled.err().unwrap()).starts_with("Could not read GitHub's response"));
         Ok(())
     }
 

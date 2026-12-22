@@ -71,6 +71,25 @@ Khi sync tăng dần một repo (repo đã sync xong ít nhất một lần), Gi
 - **WHEN** người dùng xoá một repo khỏi GitDeck
 - **THEN** ETag của repo đó cũng bị xoá
 
+### Requirement: Mạng chậm không làm hỏng sync
+
+GitDeck SHALL chỉ báo lỗi hết giờ khi 30 giây liền không nhận thêm dữ liệu từ GitHub, và SHALL không giới hạn tổng thời gian tải một phản hồi. Khi sync tăng dần, GitDeck SHALL đọc pull request theo trang 30 item và đọc tiếp trang sau cho tới mốc của lần sync trước. Sync lần đầu và luồng issues dùng trang 100 item.
+
+#### Scenario: Tải chậm nhưng vẫn có dữ liệu
+
+- **WHEN** một phản hồi mất hơn 30 giây để tải xong nhưng dữ liệu vẫn về đều
+- **THEN** GitDeck đọc hết phản hồi và lần sync thành công
+
+#### Scenario: Kết nối đứng
+
+- **WHEN** GitHub không gửi thêm dữ liệu trong 30 giây
+- **THEN** request báo lỗi và GitDeck vẫn hiện dữ liệu đã lưu
+
+#### Scenario: Nhiều pull request đổi
+
+- **WHEN** hơn 30 pull request đổi kể từ lần sync trước
+- **THEN** GitDeck đọc tiếp các trang sau và lưu đủ các pull request đó
+
 ### Requirement: Thử lại khi GitHub lỗi tạm thời
 
 Với request chỉ đọc (REST GET và GraphQL query), khi GitHub trả 502, 503 hoặc 504, hoặc không kết nối được, GitDeck SHALL thử lại tối đa 2 lần, lần lượt sau 250 ms và 1 giây, rồi mới báo lỗi. GitDeck SHALL không tự thử lại GraphQL mutation, và không thử lại theo cách này khi bị rate limit.
