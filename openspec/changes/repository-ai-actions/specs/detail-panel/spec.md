@@ -4,7 +4,7 @@
 
 ### Requirement: Panel đóng khi người dùng yêu cầu
 
-Workspace SHALL đóng panel chi tiết khi người dùng bấm Esc, chọn nút đóng của panel, hoặc bấm ⌥⌘I. Khi menu Snooze hoặc Action with AI đang mở, Esc SHALL đóng menu đó và giữ panel mở. Đóng panel SHALL giữ nguyên item đang chọn, và list hoặc board SHALL chiếm hết chiều ngang của workspace.
+Workspace SHALL đóng panel chi tiết khi người dùng bấm Esc, chọn nút đóng của panel, hoặc bấm ⌥⌘I. Khi menu Snooze hoặc Action with AI đang mở, Esc SHALL ưu tiên đóng menu và giữ panel mở. Đóng panel SHALL giữ nguyên item đang chọn, và list hoặc board SHALL chiếm hết chiều ngang của workspace.
 
 #### Scenario: Esc đóng panel
 

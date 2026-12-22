@@ -22,8 +22,8 @@ const onOpenLink = vi.fn<(url: string) => void>()
 async function showCode(updatedAt: string) {
   const details: ItemDetails = { ...fakePull, updatedAt }
   api.itemDetails.mockResolvedValue(details)
-  render(<Inspector subject={subjectOf(details)} pending={false} snoozeOpen={false} onSnoozeOpenChange={() => {}}
-    onTriage={() => {}} onLaunch={() => {}} onOpenLink={onOpenLink} onNotice={() => {}} onClose={() => {}} onToggleExpand={() => {}} />)
+  render(<Inspector subject={subjectOf(details)} snoozeOpen={false} onSnoozeOpenChange={() => {}}
+    onTriage={() => {}} onOpenLink={onOpenLink} onNotice={() => {}} onClose={() => {}} onToggleExpand={() => {}} />)
   const user = userEvent.setup()
   await user.click(await screen.findByRole('tab', { name: 'Code' }))
   const file = (name: RegExp) => within(screen.getByRole('list', { name: 'Changed files' })).getByRole('button', { name })

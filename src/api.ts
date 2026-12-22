@@ -55,6 +55,11 @@ export type RepositoryAiAction = {
   name: string
   prompt: string
 }
+export type AiActionTemplatePrompt = {
+  providerId: string
+  templateId: string
+  prompt: string
+}
 /** Local inbox state. Timestamps compare as text with WorkItem.updatedAt. */
 export type ItemTriage = {
   itemId: number
@@ -316,6 +321,9 @@ export const api = {
   saveRepositoryAiAction: (repoId: number, action: Omit<RepositoryAiAction, 'id'>, actionId?: number) =>
     invoke<RepositoryAiAction>('save_repository_ai_action', { repoId, action, actionId }),
   removeRepositoryAiAction: (repoId: number, actionId: number) => invoke<void>('remove_repository_ai_action', { repoId, actionId }),
+  aiActionTemplatePrompts: () => invoke<AiActionTemplatePrompt[]>('list_ai_action_template_prompts'),
+  setAiActionTemplatePrompt: (providerId: string, templateId: string, prompt: string | null) =>
+    invoke<void>('set_ai_action_template_prompt', { providerId, templateId, prompt }),
   projects: (search: string) => invoke<ProjectRef[]>('github_projects', { search }),
   /** GitHub applies this project filter. Pass null to use the project's default filter. */
   projectBoard: (owner: string, number: number, filter: string | null) => invoke<ProjectBoard>('project_board', { owner, number, filter }),
@@ -331,7 +339,7 @@ export const api = {
     }),
   installT3Workflow: () => invoke<void>('install_t3_workflow'),
   openRun: (runId: number, waitForThread = false) => invoke<void>('open_run', { runId, waitForThread }),
-  openT3Item: (url: string, prompt?: string) => invoke<void>('open_t3_item', { url, prompt }),
+  openT3Item: (url: string, prompt: string) => invoke<void>('open_t3_item', { url, prompt }),
   readRun: (runId: number) => invoke<SessionDetails>('read_run', { runId }),
   t3LinkPrefix: () => invoke<string | null>('integration_settings'),
   saveT3Link: (exampleLink: string) => invoke<void>('save_t3_link', { exampleLink }),

@@ -6,10 +6,11 @@ GitDeck hiện có thể mở PR hoặc issue trong T3 Code với URL của item
 
 ## What Changes
 
-- Thay nút **Open in T3** trên panel chi tiết bằng menu **Action with AI** cho cả PR và issue.
-- Cung cấp mẫu tóm tắt và review cho PR, cùng mẫu tóm tắt và lập kế hoạch xử lý cho issue.
-- Thêm **AI actions…** trong Settings › Repositories để tạo, chỉnh sửa và xoá action của từng repository. Có thể dùng một mẫu để điền sẵn form.
-- Chọn action mở bản nháp chat T3 Code với prompt và URL của item. Lựa chọn **Open in T3** trong menu và phím tắt hiện có mở bản nháp chỉ có URL.
+- Dùng menu **Action with AI** trên panel chi tiết của PR và issue để hiển thị action theo provider ADE. Nhóm **T3 Code** có mẫu tóm tắt và review cho PR, cùng mẫu tóm tắt và lập kế hoạch xử lý cho issue.
+- Bố trí danh sách project bên cạnh phần cài đặt repository đang chọn, gồm kết nối, checkout, trạng thái Git và **AI actions**.
+- Thêm **Settings › AI actions** để chỉnh prompt mẫu dùng chung cho mọi repository. Cài đặt từng project quản lý action tuỳ chỉnh và có thể dùng mẫu chung để điền sẵn form.
+- Chọn action để mở thẳng bản nháp chat T3 Code. GitDeck chèn URL của item vào vị trí `{{pr_link}}` hoặc `{{issue_link}}` trong prompt.
+- Gỡ lệnh mở T3 chỉ với URL và phím tắt của lệnh này.
 
 ## Capabilities
 
@@ -19,7 +20,7 @@ GitDeck hiện có thể mở PR hoặc issue trong T3 Code với URL của item
 
 ### Modified Capabilities
 
-- `detail-panel` đóng menu Action with AI khi người dùng bấm Esc trong lúc menu đang mở.
+- `detail-panel` ưu tiên đóng menu Action with AI khi người dùng bấm Esc.
 
 ## Impact
 

@@ -105,7 +105,6 @@ export function App() {
   const [notice, setNotice] = useState<NoticeData | null>(null)
   const [isSyncing, setSyncing] = useState(false)
   const [isBackgroundSyncing, setBackgroundSyncing] = useState(false)
-  const [pending, setPending] = useState(false)
   const [saving, setSaving] = useState(false)
   const [formError, setFormError] = useState('')
   const [t3LinkPrefix, setT3LinkPrefix] = useState<string | null>(null)
@@ -119,7 +118,6 @@ export function App() {
   const syncQueue = useRef<Promise<void> | null>(null)
   const foregroundSyncs = useRef(0)
   const dashboardVersion = useRef(0)
-  const launchLock = useRef(false)
   const syncStarted = useRef(false)
   /** When the last sync of any kind ended; the background schedule counts from it. */
   const lastSyncAt = useRef(0)
@@ -541,18 +539,6 @@ export function App() {
     } catch (error) { setNotice({ message: errorText(error), error: true }) }
   }
 
-  async function openT3Item(url: string, prompt?: string) {
-    if (launchLock.current) return
-    launchLock.current = true
-    setPending(true)
-    try {
-      await api.openT3Item(url, prompt)
-    } catch (error) {
-      setNotice({ message: errorText(error), error: true })
-    } finally { launchLock.current = false; setPending(false) }
-  }
-  const launchPreviewInT3 = (prompt?: string) => { if (preview) void openT3Item(preview.subject.url, prompt) }
-
   const snoozeCurrent = () => {
     setPanelOpen(true)
     // Wait for the inspector to render its snooze button before opening the menu.
@@ -599,9 +585,6 @@ export function App() {
       { id: 'open-github', title: 'Open on GitHub', keys: 'o', run: () => openLink(preview.subject.url) },
       { id: 'toggle-panel', title: panelOpen ? 'Hide detail panel' : 'Show detail panel', keys: keys('⌥', '⌘', 'I'), run: () => setPanelOpen(!panelOpen) },
     ] : []),
-    ...(desktop && preview && !settingsPage && !pending
-      ? [{ id: 'open-in-t3', title: 'Open in T3', keys: keys('⌘', 'T'), run: launchPreviewInT3 }]
-      : []),
     ...itemCommands,
     ...(undoLast.current ? [{ id: 'undo', title: 'Undo the last archive or snooze', keys: keys('⌘', 'Z'), run: undoLast.current }] : []),
     ...(data.repositories.length || mode === 'board' ? [{ id: 'sync', title: 'Sync now', keys: keys('⌘', 'R'), run: syncAll }] : []),
@@ -663,11 +646,6 @@ export function App() {
     if (mod && !event.altKey && !event.shiftKey && key === 'f') { event.preventDefault(); search.current?.focus(); search.current?.select(); return }
     if (mod && event.altKey && event.code === 'KeyI') { command('toggle-panel'); return }
     if (mod && !event.altKey && !event.shiftKey && key === 'b') { command('toggle-sidebar'); return }
-    if (mod && !event.altKey && !event.shiftKey && key === 't' && desktop && preview) {
-      event.preventDefault()
-      if (!event.repeat) runCommand.current('open-in-t3', 'key')
-      return
-    }
     if (event.key === 'Escape') {
       // An open menu, such as a row's snooze menu, closes on its own Escape first.
       if (snoozeOpen || document.querySelector('[data-slot=popover-content]')) return
@@ -801,9 +779,9 @@ export function App() {
   const previewPane = (compact: boolean) => preview && <Inspector key={`${login ?? ''}:${preview.subject.url}`} subject={preview.subject} info={preview.info} compact={compact}
     repositoryId={preview.info?.item.repositoryId ?? data.repositories.find(repo => repo.slug === preview.subject.repo.toLowerCase())?.id}
     expanded={expanded} onToggleExpand={() => setExpanded(!expanded)}
-    pending={pending} snoozeOpen={snoozeOpen} onSnoozeOpenChange={setSnoozeOpen}
+    snoozeOpen={snoozeOpen} onSnoozeOpenChange={setSnoozeOpen}
     onTriage={action => { if (preview.info) void triage(preview.info, action) }}
-    onOpenLink={openLink} onLaunch={launchPreviewInT3}
+    onOpenLink={openLink}
     onClose={expanded ? () => setExpanded(false) : () => setPanelOpen(false)} onNotice={(message, error) => setNotice({ message, error })}
     onCommands={setItemCommands} onChanged={() => { if (preview.info) void sync(preview.info.item.repositoryId, true) }} />
 

@@ -37,8 +37,8 @@ beforeEach(() => {
 
 function show(details: ItemDetails = fakePull) {
   const props = { onOpenLink: vi.fn(), onNotice: vi.fn(), onClose: vi.fn(), onToggleExpand: vi.fn(), onChanged: vi.fn(), onCommands: vi.fn() }
-  render(<Inspector subject={subjectOf(details)} pending={false} snoozeOpen={false} onSnoozeOpenChange={() => {}}
-    onTriage={() => {}} onLaunch={() => {}} {...props} />)
+  render(<Inspector subject={subjectOf(details)} snoozeOpen={false} onSnoozeOpenChange={() => {}}
+    onTriage={() => {}} {...props} />)
   return { user: userEvent.setup(), ...props }
 }
 
@@ -663,8 +663,8 @@ describe('header while scrolling', () => {
   })
 
   it('stays full while the snooze menu is open', async () => {
-    render(<Inspector subject={subjectOf(fakePull)} pending={false} snoozeOpen onSnoozeOpenChange={() => {}}
-      onTriage={() => {}} onLaunch={() => {}} onOpenLink={() => {}} onNotice={() => {}} />)
+    render(<Inspector subject={subjectOf(fakePull)} snoozeOpen onSnoozeOpenChange={() => {}}
+      onTriage={() => {}} onOpenLink={() => {}} onNotice={() => {}} />)
     await loaded()
     scrollTo(200)
     expect(collapsed()).toBe(false)

@@ -20,6 +20,14 @@ pub struct AiActionInput {
     prompt: String,
 }
 
+#[derive(FromRow, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AiActionTemplatePrompt {
+    provider_id: String,
+    template_id: String,
+    prompt: String,
+}
+
 async fn list(db: &SqlitePool, repo_id: i64) -> Result<Vec<RepositoryAiAction>> {
     sqlx::query_as(
         "SELECT id, kind, name, prompt FROM repository_ai_actions WHERE repository_id = ? ORDER BY id",
@@ -86,6 +94,50 @@ async fn remove(db: &SqlitePool, repo_id: i64, action_id: i64) -> Result<()> {
     Ok(())
 }
 
+async fn list_template_prompts(db: &SqlitePool) -> Result<Vec<AiActionTemplatePrompt>> {
+    sqlx::query_as("SELECT provider_id, template_id, prompt FROM ai_action_template_prompts")
+        .fetch_all(db)
+        .await
+        .map_err(|_| anyhow!("Could not load AI action templates. Try again."))
+}
+
+async fn set_template_prompt(
+    db: &SqlitePool,
+    provider_id: &str,
+    template_id: &str,
+    prompt: Option<&str>,
+) -> Result<()> {
+    ensure!(
+        !provider_id.trim().is_empty() && !template_id.trim().is_empty(),
+        "Choose an AI action template."
+    );
+    let result = if let Some(prompt) = prompt {
+        let prompt = prompt.trim();
+        ensure!(!prompt.is_empty(), "Enter a prompt.");
+        sqlx::query(
+            "INSERT INTO ai_action_template_prompts (provider_id, template_id, prompt)
+             VALUES (?, ?, ?)
+             ON CONFLICT (provider_id, template_id)
+             DO UPDATE SET prompt = excluded.prompt",
+        )
+        .bind(provider_id)
+        .bind(template_id)
+        .bind(prompt)
+        .execute(db)
+        .await
+    } else {
+        sqlx::query(
+            "DELETE FROM ai_action_template_prompts WHERE provider_id = ? AND template_id = ?",
+        )
+        .bind(provider_id)
+        .bind(template_id)
+        .execute(db)
+        .await
+    };
+    result.map_err(|_| anyhow!("Could not update the prompt template. Try again."))?;
+    Ok(())
+}
+
 #[tauri::command]
 pub async fn list_repository_ai_actions(
     state: State<'_, AppState>,
@@ -117,6 +169,27 @@ pub async fn remove_repository_ai_action(
         .map_err(command_error)
 }
 
+#[tauri::command]
+pub async fn list_ai_action_template_prompts(
+    state: State<'_, AppState>,
+) -> CommandResult<Vec<AiActionTemplatePrompt>> {
+    list_template_prompts(&state.db)
+        .await
+        .map_err(command_error)
+}
+
+#[tauri::command]
+pub async fn set_ai_action_template_prompt(
+    state: State<'_, AppState>,
+    provider_id: String,
+    template_id: String,
+    prompt: Option<String>,
+) -> CommandResult<()> {
+    set_template_prompt(&state.db, &provider_id, &template_id, prompt.as_deref())
+        .await
+        .map_err(command_error)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -127,6 +200,58 @@ mod tests {
             name: name.into(),
             prompt: prompt.into(),
         }
+    }
+
+    #[tokio::test]
+    async fn shared_template_prompts_persist_and_reset_by_provider_and_template() -> Result<()> {
+        let path = std::env::temp_dir().join(format!(
+            "gitdeck-template-prompts-{}.sqlite3",
+            uuid::Uuid::new_v4()
+        ));
+        let db = crate::db::open(&path).await?;
+        let template = "review-changes";
+        assert!(set_template_prompt(&db, "t3", template, Some(" \n "))
+            .await
+            .is_err());
+        set_template_prompt(
+            &db,
+            "t3",
+            template,
+            Some("Review behavior\nLink: {{pr_link}}"),
+        )
+        .await?;
+        set_template_prompt(
+            &db,
+            "t3",
+            template,
+            Some(" Review errors\nLink: {{pr_link}} "),
+        )
+        .await?;
+        set_template_prompt(
+            &db,
+            "another-provider",
+            template,
+            Some("Review {{pr_link}}"),
+        )
+        .await?;
+        db.close().await;
+
+        let db = crate::db::open(&path).await?;
+        let prompts = list_template_prompts(&db).await?;
+        assert_eq!(prompts.len(), 2);
+        let t3 = prompts
+            .iter()
+            .find(|prompt| prompt.provider_id == "t3")
+            .unwrap();
+        assert_eq!(t3.template_id, template);
+        assert_eq!(t3.prompt, "Review errors\nLink: {{pr_link}}");
+        set_template_prompt(&db, "t3", template, None).await?;
+        let remaining = list_template_prompts(&db).await?;
+        assert_eq!(remaining.len(), 1);
+        assert_eq!(remaining[0].provider_id, "another-provider");
+        db.close().await;
+        std::fs::remove_file(path)?;
+        Ok(())
     }
 
     #[tokio::test]

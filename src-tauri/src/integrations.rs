@@ -98,14 +98,21 @@ const WORKFLOW: &str = "gitdeck-session";
 const WORKFLOW_FILE: &str = "gitdeck-session.ts";
 const WORKFLOW_SOURCE: &str = include_str!("../t3/gitdeck-session.ts");
 
-pub fn new_thread_link(item_url: &str, prompt: Option<&str>) -> Result<String> {
+pub fn new_thread_link(item_url: &str, prompt: &str) -> Result<String> {
+    let prompt = prompt.trim();
+    if prompt.is_empty() {
+        bail!("Enter a prompt.");
+    }
     let (repo, _) = crate::details::parse_item_url(item_url)?;
     let mut item = reqwest::Url::parse(item_url.trim())?;
     item.set_query(None);
     item.set_fragment(None);
-    let draft = match prompt.map(str::trim) {
-        Some(prompt) if !prompt.is_empty() => format!("{prompt}\n\n{item}"),
-        _ => item.to_string(),
+    let draft = if prompt.contains("{{pr_link}}") || prompt.contains("{{issue_link}}") {
+        prompt
+            .replace("{{pr_link}}", item.as_str())
+            .replace("{{issue_link}}", item.as_str())
+    } else {
+        format!("{prompt}\n\n{item}")
     };
     let mut link = reqwest::Url::parse("t3code://new")?;
     link.query_pairs_mut()
@@ -919,15 +926,18 @@ mod tests {
 
     #[test]
     fn opens_a_new_t3_composer_with_the_repository_and_github_item() -> Result<()> {
-        for path in ["issues/2", "pull/6"] {
+        for (path, token) in [("issues/2", "{{issue_link}}"), ("pull/6", "{{pr_link}}")] {
             let item = format!("https://github.com/tiendvd01/herdsman/{path}");
             let input = format!("{item}?ignored=1#comment");
             let prompt = "Tóm tắt thay đổi & kiểm tra C++\nGhi chú #1? Kết quả = 100%";
-            for (action, expected) in [
-                (None, item.clone()),
-                (Some(prompt), format!("{prompt}\n\n{item}")),
+            for (text, expected) in [
+                (format!(" {prompt}\n"), format!("{prompt}\n\n{item}")),
+                (
+                    format!("{prompt}\nLink: {token}\nCheck the relevant code."),
+                    format!("{prompt}\nLink: {item}\nCheck the relevant code."),
+                ),
             ] {
-                let link = reqwest::Url::parse(&new_thread_link(&input, action)?)?;
+                let link = reqwest::Url::parse(&new_thread_link(&input, &text)?)?;
                 assert_eq!(link.scheme(), "t3code");
                 assert_eq!(link.host_str(), Some("new"));
                 assert_eq!(
@@ -938,8 +948,11 @@ mod tests {
                     ]
                 );
             }
+            assert!(new_thread_link(&input, " \n ").is_err());
         }
-        assert!(new_thread_link("https://example.com/tiendvd01/herdsman/issues/2", None).is_err());
+        assert!(
+            new_thread_link("https://example.com/tiendvd01/herdsman/issues/2", "Summarize").is_err()
+        );
         Ok(())
     }
 

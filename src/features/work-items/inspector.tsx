@@ -492,7 +492,7 @@ function IssueStatusControl({ planning, state, busy, onSelect }: {
  * review, close and reopen) change the item on GitHub with the GitHub CLI account, then reload. Inbox actions (pin, read,
  * archive, snooze) need a synced item.
  */
-export function Inspector({ subject, info, repositoryId, compact = false, expanded, onToggleExpand, pending, snoozeOpen, onSnoozeOpenChange, onTriage, onOpenLink, onLaunch, onClose, onNotice, onChanged, onCommands }: {
+export function Inspector({ subject, info, repositoryId, compact = false, expanded, onToggleExpand, snoozeOpen, onSnoozeOpenChange, onTriage, onOpenLink, onClose, onNotice, onChanged, onCommands }: {
   subject: PreviewSubject
   /** The synced work item, when the preview shows one: enables pin, read, archive and snooze. */
   info?: ItemInfo
@@ -500,12 +500,10 @@ export function Inspector({ subject, info, repositoryId, compact = false, expand
   compact?: boolean
   expanded?: boolean
   onToggleExpand?: () => void
-  pending: boolean
   snoozeOpen: boolean
   onSnoozeOpenChange: (open: boolean) => void
   onTriage: (action: TriageAction) => void
   onOpenLink: (url: string) => void
-  onLaunch: (prompt?: string) => void
   onClose?: () => void
   onNotice: (message: string, error?: boolean) => void
   /** After a merge, review, close or reopen: the list row of the item is out of date. */
@@ -668,7 +666,8 @@ export function Inspector({ subject, info, repositoryId, compact = false, expand
           className={cn('min-w-0 flex-1 truncate pl-1.5 text-[13px] font-semibold transition-opacity duration-200', collapsed ? 'opacity-100' : 'invisible opacity-0')}>
           {title}
         </span>
-        <AiActionsMenu repoId={repositoryId} kind={subject.kind} disabled={pending || !desktop} onLaunch={onLaunch} />
+        <AiActionsMenu repoId={repositoryId} kind={subject.kind} url={subject.url} disabled={!desktop}
+          onError={message => onNotice(message, true)} />
         {onToggleExpand && <IconButton label={expanded ? 'Collapse preview' : 'Expand preview'} onClick={onToggleExpand}>{expanded ? <Minimize2 size={15} /> : <Maximize2 size={15} />}</IconButton>}
         {onClose && <IconButton label="Close preview" title="Close (esc)" onClick={onClose}><PanelRightClose size={15} /></IconButton>}
       </div>

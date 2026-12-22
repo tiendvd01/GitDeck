@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { getVersion } from '@tauri-apps/api/app'
-import { ArrowLeft, Bell, Check, ChevronDown, CircleUser, FolderGit2, Keyboard, Minus, Monitor, Moon, Palette, Plus, Search, Sun, Terminal, TriangleAlert, type LucideIcon } from 'lucide-react'
+import { ArrowLeft, Bell, Check, ChevronDown, CircleUser, FolderGit2, Keyboard, Minus, Monitor, Moon, Palette, Plus, Search, Sparkles, Sun, Terminal, TriangleAlert, type LucideIcon } from 'lucide-react'
 import { api, type GitHubCliStatus, type NotificationSettings } from '@/api'
 import { Notice } from '@/components/shared/notice'
 import { SearchInput } from '@/components/shared/search-input'
@@ -8,6 +8,7 @@ import { Button, IconButton } from '@/components/ui/button'
 import { controlStyles } from '@/components/ui/input'
 import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover'
 import { ToggleGroup, ToggleGroupItem } from '@/components/ui/toggle-group'
+import { AiActionSettings } from '@/features/repositories/ai-action-settings'
 import { AddRepositoryButtons, Repositories } from '@/features/repositories/repositories'
 import { GitHubAccountMenu, type GitHubAccountList } from '@/features/workspace/github-account-menu'
 import { CODE_SIZE, ZOOM_STEPS, defaultFontLabel, fontChoices, fontFamilies, nextCodeSize, nextZoom, setDisplay, useDisplay, type FontKind } from '@/lib/display'
@@ -21,7 +22,8 @@ export const pages = {
   shortcuts: { group: 'App', title: 'Shortcuts', icon: Keyboard, description: 'Keys that work in the main window.', terms: 'keyboard keys shortcut j k archive snooze pin' },
   notifications: { group: 'App', title: 'Notifications', icon: Bell, description: 'Get GitHub notifications for your account, even while the window is closed.', terms: 'notification alert mention assign review request comment badge dock tray menu bar background close quit' },
   accounts: { group: 'Sources', title: 'Account settings', icon: CircleUser, description: 'Manage the accounts GitDeck uses to connect to your repositories.', terms: 'github account login gh cli token sign in switch' },
-  repositories: { group: 'Sources', title: 'Repositories', icon: FolderGit2, description: 'Manage repository connections, local checkouts and AI actions.', terms: 'repository folder checkout sync token connect git status ai action prompt template' },
+  repositories: { group: 'Sources', title: 'Repositories', icon: FolderGit2, description: 'Manage repository connections, local checkouts and custom AI actions.', terms: 'repository project folder checkout sync token connect git status' },
+  'ai-actions': { group: 'Integrations', title: 'AI actions', icon: Sparkles, description: 'Edit prompt templates used across all repositories.', terms: 'ade provider t3 code action prompt template shared default review summary' },
   t3: { group: 'Integrations', title: 'T3 Code', icon: Terminal, description: 'Open new T3 threads for issues and pull requests.', terms: 't3 workflow session thread link integration' },
 } satisfies Record<string, { group: string; title: string; icon: LucideIcon; description: string; terms: string }>
 
@@ -70,7 +72,6 @@ const shortcutGroups: { title: string; rows: [string, string[]][] }[] = [
     ['Select for a batch action (shift-click a checkbox for a range)', ['x']],
     ['Undo the last archive or snooze', [keys('⌘', 'Z')]],
     ['Open on GitHub', ['o']],
-    ['Open in T3', [keys('⌘', 'T')]],
     ['Post the comment you are writing', [keys('⌘', '↩')]],
     ['Sync now (and reload the project board)', [keys('⌘', 'R')]],
   ] },
@@ -322,8 +323,9 @@ export function Settings({ page, onPage, onBack, appearance, cli, accountList, c
   const groups = [...new Set(matching.map(key => pages[key].group))]
   const current = pages[page]
   const repoErrors = repositories.repositories.some(repo => repo.syncError)
+  const repositoryPage = page === 'repositories'
 
-  return <div className="flex h-full min-h-0">
+  return <div className={cn('flex h-full min-h-0', repositoryPage && 'min-w-0 flex-1')}>
     <nav aria-label="Settings sections" className="flex w-64 shrink-0 flex-col border-r bg-sidebar px-3 pb-3">
       <div data-tauri-drag-region className="flex h-[52px] shrink-0 items-center pl-1.5">
         {!overlayTitleBar && <span data-tauri-drag-region className="text-[13px] font-semibold">Settings</span>}
@@ -364,15 +366,15 @@ export function Settings({ page, onPage, onBack, appearance, cli, accountList, c
       <div className="mt-2 flex items-center gap-2 border-t px-2 pt-2.5 text-[11.5px] text-muted-foreground">GitDeck {version}</div>
     </nav>
 
-    <main className="min-w-0 flex-1 overflow-y-auto bg-background">
-      <div data-tauri-drag-region className="h-[52px]" />
-      <div className="mx-auto max-w-[760px] px-12 pb-10">
-        <div className="flex flex-wrap items-start gap-4">
+    <main className={cn('min-w-0 flex-1 bg-background', repositoryPage ? '@container flex min-h-0 flex-col' : 'overflow-y-auto')}>
+      <div data-tauri-drag-region className="h-[52px] shrink-0" />
+      <div className={repositoryPage ? 'flex min-h-0 flex-1 flex-col' : 'mx-auto max-w-[760px] px-12 pb-10'}>
+        <div className={cn('flex flex-wrap items-start gap-4', repositoryPage && 'shrink-0 px-6 pb-5')}>
           <div className="min-w-0 flex-1">
             <h1 className="text-[22px] font-semibold tracking-[-0.01em]">{current.title}</h1>
             <p className="mt-1.5 text-[13px] leading-[19px] text-subtle-foreground">{current.description}</p>
           </div>
-          {page === 'repositories' && repositories.repositories.length > 0 &&
+          {repositoryPage && repositories.repositories.length > 0 &&
             <AddRepositoryButtons adding={repositories.adding} onAddFolder={repositories.onAddFolder} onConnect={() => repositories.onConnect()} />}
         </div>
 
@@ -402,7 +404,11 @@ export function Settings({ page, onPage, onBack, appearance, cli, accountList, c
           </Group>
         </>}
 
-        {page === 'repositories' && <Repositories {...repositories} />}
+        {repositoryPage && <Repositories {...repositories} />}
+
+        {page === 'ai-actions' && <div className="mt-6">
+          {desktop ? <AiActionSettings /> : <p className="text-xs text-muted-foreground">Available in the desktop app.</p>}
+        </div>}
 
         {page === 't3' && <Group title="Sessions">
           <Row label="Thread links" description={t3.hasLink ? 'Older sessions use the environment of the saved thread link.' : 'Paste a thread link from T3 Code so older sessions can open in T3.'}>

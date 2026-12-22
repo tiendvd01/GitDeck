@@ -1,5 +1,6 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod ai_actions;
 mod credentials;
 mod db;
 mod details;
@@ -12,7 +13,6 @@ mod model;
 mod notification_activity;
 mod notifications;
 mod projects;
-mod repository_ai_actions;
 mod themes;
 mod tray;
 
@@ -867,8 +867,8 @@ fn open_link(app: AppHandle, url: String) -> CommandResult<()> {
 }
 
 #[tauri::command]
-fn open_t3_item(app: AppHandle, url: String, prompt: Option<String>) -> CommandResult<()> {
-    let link = integrations::new_thread_link(&url, prompt.as_deref()).map_err(command_error)?;
+fn open_t3_item(app: AppHandle, url: String, prompt: String) -> CommandResult<()> {
+    let link = integrations::new_thread_link(&url, &prompt).map_err(command_error)?;
     app.opener()
         .open_url(link, None::<&str>)
         .map_err(|_| {
@@ -1002,9 +1002,11 @@ fn main() {
             themes::font_families,
             display::display_settings,
             display::save_display_settings,
-            repository_ai_actions::list_repository_ai_actions,
-            repository_ai_actions::save_repository_ai_action,
-            repository_ai_actions::remove_repository_ai_action,
+            ai_actions::list_repository_ai_actions,
+            ai_actions::save_repository_ai_action,
+            ai_actions::remove_repository_ai_action,
+            ai_actions::list_ai_action_template_prompts,
+            ai_actions::set_ai_action_template_prompt,
             notifications::notification_settings,
             notifications::save_notification_settings,
             notifications::set_badge,
