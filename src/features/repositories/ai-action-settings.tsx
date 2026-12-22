@@ -1,6 +1,6 @@
 import { useId, useState } from 'react'
 import { Plus } from 'lucide-react'
-import { api, type RepositoryAiAction } from '@/api'
+import { api, type AiAction } from '@/api'
 import { AppDialog } from '@/components/shared/app-dialog'
 import { FormField } from '@/components/shared/form-field'
 import { Notice } from '@/components/shared/notice'
@@ -10,30 +10,22 @@ import { controlStyles, Input } from '@/components/ui/input'
 import { NativeSelect } from '@/components/ui/native-select'
 import { errorText } from '@/lib/format'
 import { cn } from '@/lib/utils'
-import { actionLinkTokens, aiActionProviders, savedTemplatePrompt, useAiActionTemplatePrompts, useRepositoryAiActions } from './ai-actions'
+import { actionLinkTokens, useAiActions } from './ai-actions'
 
-type TemplateDraft = { source: 'template'; providerId: string; templateId: string; customized: boolean }
-type ActionDraft = Omit<RepositoryAiAction, 'id'> & (TemplateDraft | { source: 'custom'; id?: number })
+type ActionDraft = Pick<AiAction, 'kind' | 'name' | 'prompt'> & Partial<AiAction>
 
-const kinds = ['pull_request', 'issue'] as const
 const kindLabels = { pull_request: 'Pull requests', issue: 'Issues' }
-const templateChoices = aiActionProviders.flatMap(provider => provider.templates.map(template => ({
-  providerId: provider.id, template, value: `${provider.id}/${template.id}`,
-})))
 
 export function AiActionSettings({ repoId }: { repoId?: number }) {
-  const shared = repoId === undefined
-  const repositoryActions = useRepositoryAiActions(repoId)
-  const templates = useAiActionTemplatePrompts()
-  const { data: actions, setData: setActions } = repositoryActions
-  const { data: templatePrompts, setData: setTemplatePrompts } = templates
-  const { loading, loadFailed, retry } = shared ? templates : repositoryActions
+  const { data: actions, setData: setActions, loading, loadFailed, retry } = useAiActions(repoId)
   const [draft, setDraft] = useState<ActionDraft | null>(null)
   const [removing, setRemoving] = useState(false)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
   const promptHint = useId()
-  const actionId = draft?.source === 'custom' ? draft.id : undefined
+  const actionId = draft?.id
+  const defaultPrompt = draft?.defaultPrompt
+  const affectsEveryRepository = repoId !== undefined && draft?.repositoryId === null
 
   function edit(action: ActionDraft | null) {
     setDraft(action)
@@ -55,35 +47,15 @@ export function AiActionSettings({ repoId }: { repoId?: number }) {
     }
   }
 
-  function updateTemplate({ providerId, templateId }: TemplateDraft, prompt: string | null) {
-    return update(async () => {
-      await api.setAiActionTemplatePrompt(providerId, templateId, prompt)
-      setTemplatePrompts(current => {
-        const others = (current ?? []).filter(entry => entry.providerId !== providerId || entry.templateId !== templateId)
-        return prompt === null ? others : [...others, { providerId, templateId, prompt }]
-      })
-    })
-  }
-
   function save() {
     if (!draft) return
-    const prompt = draft.prompt.trim()
-    if (!prompt) { setError('Enter a prompt.'); return }
-    if (draft.source === 'template') {
-      const token = actionLinkTokens[draft.kind]
-      if (!prompt.includes(token)) {
-        setError(`Include ${token} where the GitHub link should appear.`)
-        return
-      }
-      void updateTemplate(draft, prompt)
-      return
-    }
-    if (repoId === undefined) return
     const { id, kind } = draft
     const name = draft.name.trim()
+    const prompt = draft.prompt.trim()
     if (!name) { setError('Enter an action name.'); return }
+    if (!prompt) { setError('Enter a prompt.'); return }
     void update(async () => {
-      const saved = await api.saveRepositoryAiAction(repoId, { kind, name, prompt }, id)
+      const saved = await api.saveAiAction(repoId, { kind, name, prompt }, id)
       setActions(current => {
         const previous = current ?? []
         return id === undefined
@@ -94,64 +66,36 @@ export function AiActionSettings({ repoId }: { repoId?: number }) {
   }
 
   function remove(id: number) {
-    if (repoId === undefined) return
     void update(async () => {
-      await api.removeRepositoryAiAction(repoId, id)
+      await api.removeAiAction(repoId, id)
       setActions(current => current?.filter(action => action.id !== id) ?? [])
     })
   }
 
-  return <div className="grid gap-4">
+  return <div className="grid gap-3">
     {loadFailed && <Notice notice={{ message: 'Could not load AI actions.', error: true, action: { label: 'Try again', run: retry } }} />}
     {loading && <p role="status" className="text-xs text-muted-foreground">Loading AI actions…</p>}
-    {shared && aiActionProviders.map(provider => <div key={provider.id} role="group" aria-label={provider.name} className="rounded-lg border">
-      <h4 className="rounded-t-lg border-b bg-muted px-3 py-2 text-[13px] font-medium">{provider.name}</h4>
-      {kinds.map(kind => {
-        const templates = provider.templates.filter(template => template.kind === kind)
-        if (!templates.length) return null
-        return <div key={kind} className="px-3 pt-2.5 pb-0.5 not-first-of-type:border-t">
-          <h5 className="text-xs font-medium text-muted-foreground">{kindLabels[kind]}</h5>
-          <ul className="divide-y divide-border-subtle">
-            {templates.map(({ id, name, prompt: defaultPrompt }) => {
-              const saved = savedTemplatePrompt(templatePrompts, provider.id, id)
-              const prompt = saved ?? defaultPrompt
-              return <li key={id} className="flex items-center gap-3 py-2.5">
-                <div className="min-w-0 flex-1">
-                  <p className="wrap-anywhere text-[13px] font-medium">{name}</p>
-                  <p className="mt-0.5 truncate text-xs text-muted-foreground">{prompt}</p>
-                </div>
-                <Button size="sm" aria-label={`Edit prompt for ${name}`} disabled={loading || loadFailed}
-                  onClick={() => edit({ source: 'template', providerId: provider.id, templateId: id, customized: saved !== undefined, kind, name, prompt })}>
-                  Edit prompt
-                </Button>
-              </li>
-            })}
-          </ul>
-        </div>
-      })}
-    </div>)}
-    {actions && <div>
-      <div className="flex flex-wrap items-center justify-between gap-2 pb-2">
-        <h4 className="text-[13px] font-medium">Custom actions</h4>
-        <Button size="sm" onClick={() => edit({ source: 'custom', kind: 'issue', name: '', prompt: '' })}>
-          <Plus size={13} aria-hidden="true" />New action
-        </Button>
-      </div>
+    {actions && <>
       {actions.length ? <ul className="divide-y divide-border-subtle border-y border-border-subtle">
         {actions.map(action => <li key={action.id} className="flex items-center gap-3 py-2">
           <div className="min-w-0 flex-1">
             <p className="wrap-anywhere text-[13px] font-medium">{action.name}</p>
-            <p className="text-xs text-muted-foreground">{kindLabels[action.kind]}</p>
+            <p className="text-xs text-muted-foreground">
+              {kindLabels[action.kind]}
+              {repoId !== undefined && (action.repositoryId === null ? ' · All repositories' : ' · This repository')}
+            </p>
           </div>
-          <Button size="sm" aria-label={`Edit ${action.name}`} onClick={() => edit({ ...action, source: 'custom' })}>Edit</Button>
+          <Button size="sm" aria-label={`Edit ${action.name}`} onClick={() => edit(action)}>Edit</Button>
         </li>)}
-      </ul> : <p className="text-xs text-muted-foreground">No custom actions yet.</p>}
-    </div>}
+      </ul> : <p className="text-xs text-muted-foreground">No AI actions yet.</p>}
+      <Button size="sm" className="justify-self-start" onClick={() => edit({ kind: 'issue', name: '', prompt: '' })}>
+        <Plus size={13} aria-hidden="true" />New action
+      </Button>
+    </>}
 
-    {draft && <AppDialog title={draft.source === 'template' ? `Edit prompt · ${draft.name}` : actionId === undefined ? 'New AI action' : 'Edit AI action'}
-      busy={busy} onClose={() => edit(null)}>
+    {draft && <AppDialog title={actionId === undefined ? 'New AI action' : 'Edit AI action'} busy={busy} onClose={() => edit(null)}>
       {removing && actionId !== undefined ? <div className="grid gap-3.5">
-        <p className="text-[13px]">Remove this action from the repository?</p>
+        <p className="text-[13px]">Remove this action from {draft.repositoryId === null ? 'every repository' : 'the repository'}?</p>
         {error && <Notice notice={{ message: error, error: true }} />}
         <DialogFooter>
           <Button disabled={busy} onClick={() => { setError(''); setRemoving(false) }}>Cancel</Button>
@@ -160,42 +104,38 @@ export function AiActionSettings({ repoId }: { repoId?: number }) {
           </Button>
         </DialogFooter>
       </div> : <form className="grid gap-3.5" onSubmit={event => { event.preventDefault(); save() }}>
+        {affectsEveryRepository && <p className="text-xs text-muted-foreground">Changes apply to every repository.</p>}
         <fieldset className="grid min-w-0 gap-3.5" disabled={busy}>
-          {draft.source === 'custom' && <>
-            {actionId === undefined && <FormField label="Template">
-              <NativeSelect value="" disabled={templates.loading || templates.loadFailed} onChange={event => {
-                const choice = templateChoices.find(entry => entry.value === event.currentTarget.value)
-                if (!choice) return
-                const { providerId, template } = choice
-                const prompt = savedTemplatePrompt(templatePrompts, providerId, template.id) ?? template.prompt
-                edit({ source: 'custom', kind: template.kind, name: template.name, prompt })
-              }}>
-                <option value="" disabled>Choose a template…</option>
-                {templateChoices.map(({ value, template }) => <option key={value} value={value}>{template.name}</option>)}
-              </NativeSelect>
-            </FormField>}
-            <FormField label="Name">
-              <Input data-initial-focus required value={draft.name} onChange={event => setDraft({ ...draft, name: event.currentTarget.value })} />
-            </FormField>
-            <FormField label="Available on">
-              <NativeSelect value={draft.kind} onChange={event => {
-                const kind = event.currentTarget.value as RepositoryAiAction['kind']
-                const prompt = draft.prompt.replaceAll(actionLinkTokens[draft.kind], actionLinkTokens[kind])
-                setDraft({ ...draft, kind, prompt })
-              }}>
-                <option value="issue">{kindLabels.issue}</option>
-                <option value="pull_request">{kindLabels.pull_request}</option>
-              </NativeSelect>
-            </FormField>
-          </>}
+          {actionId === undefined && !!actions?.length && <FormField label="Copy from">
+            <NativeSelect value="" onChange={event => {
+              const source = actions.find(action => action.id === Number(event.currentTarget.value))
+              if (source) edit({ kind: source.kind, name: source.name, prompt: source.prompt })
+            }}>
+              <option value="" disabled>Choose an action…</option>
+              {actions.map(({ id, name }) => <option key={id} value={id}>{name}</option>)}
+            </NativeSelect>
+          </FormField>}
+          <FormField label="Name">
+            <Input data-initial-focus required value={draft.name} onChange={event => setDraft({ ...draft, name: event.currentTarget.value })} />
+          </FormField>
+          <FormField label="Available on">
+            <NativeSelect value={draft.kind} onChange={event => {
+              const kind = event.currentTarget.value as AiAction['kind']
+              const prompt = draft.prompt.replaceAll(actionLinkTokens[draft.kind], actionLinkTokens[kind])
+              setDraft({ ...draft, kind, prompt })
+            }}>
+              <option value="issue">{kindLabels.issue}</option>
+              <option value="pull_request">{kindLabels.pull_request}</option>
+            </NativeSelect>
+          </FormField>
           <div className="grid gap-1.5">
             <FormField label="Prompt">
-              <textarea data-initial-focus={draft.source === 'template' ? '' : undefined} required aria-describedby={promptHint}
+              <textarea required aria-describedby={promptHint}
                 className={cn(controlStyles, 'h-32 resize-y py-2 leading-relaxed')}
                 value={draft.prompt} onChange={event => setDraft({ ...draft, prompt: event.currentTarget.value })} />
             </FormField>
             <p id={promptHint} className="text-xs text-muted-foreground">
-              Place <code>{actionLinkTokens[draft.kind]}</code> where GitDeck should insert the GitHub link.
+              Place <code>{actionLinkTokens[draft.kind]}</code> where GitDeck should insert the GitHub link. Without it, the link goes at the end.
             </p>
           </div>
         </fieldset>
@@ -203,12 +143,10 @@ export function AiActionSettings({ repoId }: { repoId?: number }) {
         <DialogFooter>
           {actionId !== undefined && <Button className="mr-auto text-destructive" disabled={busy}
             onClick={() => { setError(''); setRemoving(true) }}>Remove…</Button>}
-          {draft.source === 'template' && draft.customized && <Button className="mr-auto" disabled={busy}
-            onClick={() => void updateTemplate(draft, null)}>Reset to default</Button>}
+          {defaultPrompt && draft.prompt !== defaultPrompt && <Button disabled={busy}
+            onClick={() => setDraft({ ...draft, prompt: defaultPrompt })}>Reset prompt</Button>}
           <Button disabled={busy} onClick={() => edit(null)}>Cancel</Button>
-          <Button type="submit" variant="default" disabled={busy}>
-            {busy ? 'Saving…' : draft.source === 'template' ? 'Save prompt' : 'Save action'}
-          </Button>
+          <Button type="submit" variant="default" disabled={busy}>{busy ? 'Saving…' : 'Save action'}</Button>
         </DialogFooter>
       </form>}
     </AppDialog>}

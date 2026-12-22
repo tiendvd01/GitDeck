@@ -49,16 +49,15 @@ export type WorkItem = {
     stateReason: string | null
   } | null
 }
-export type RepositoryAiAction = {
+export type AiAction = {
   id: number
+  /** Null when the action is available in every repository. */
+  repositoryId: number | null
   kind: WorkItem['kind']
   name: string
   prompt: string
-}
-export type AiActionTemplatePrompt = {
-  providerId: string
-  templateId: string
-  prompt: string
+  /** The prompt GitDeck shipped with, for the actions it adds itself. */
+  defaultPrompt: string | null
 }
 /** Local inbox state. Timestamps compare as text with WorkItem.updatedAt. */
 export type ItemTriage = {
@@ -317,13 +316,10 @@ export const api = {
   sync: (repoId: number | null = null, background = false) => invoke<Dashboard>('sync_repositories', { repoId, background }),
   chooseCheckout: () => invoke<string | null>('choose_checkout'),
   setCheckout: (repoId: number, path: string | null) => invoke<void>('set_checkout', { repoId, path }),
-  repositoryAiActions: (repoId: number) => invoke<RepositoryAiAction[]>('list_repository_ai_actions', { repoId }),
-  saveRepositoryAiAction: (repoId: number, action: Omit<RepositoryAiAction, 'id'>, actionId?: number) =>
-    invoke<RepositoryAiAction>('save_repository_ai_action', { repoId, action, actionId }),
-  removeRepositoryAiAction: (repoId: number, actionId: number) => invoke<void>('remove_repository_ai_action', { repoId, actionId }),
-  aiActionTemplatePrompts: () => invoke<AiActionTemplatePrompt[]>('list_ai_action_template_prompts'),
-  setAiActionTemplatePrompt: (providerId: string, templateId: string, prompt: string | null) =>
-    invoke<void>('set_ai_action_template_prompt', { providerId, templateId, prompt }),
+  aiActions: (repoId?: number) => invoke<AiAction[]>('list_ai_actions', { repoId }),
+  saveAiAction: (repoId: number | undefined, action: Pick<AiAction, 'kind' | 'name' | 'prompt'>, actionId?: number) =>
+    invoke<AiAction>('save_ai_action', { repoId, action, actionId }),
+  removeAiAction: (repoId: number | undefined, actionId: number) => invoke<void>('remove_ai_action', { repoId, actionId }),
   projects: (search: string) => invoke<ProjectRef[]>('github_projects', { search }),
   /** GitHub applies this project filter. Pass null to use the project's default filter. */
   projectBoard: (owner: string, number: number, filter: string | null) => invoke<ProjectBoard>('project_board', { owner, number, filter }),

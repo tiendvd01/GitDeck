@@ -7,32 +7,33 @@ Inspector mở item từ Inbox và từ board. GitDeck đã có lệnh Tauri g�
 ## Goals
 
 - Dùng cùng một menu cho PR và issue ở mọi nơi mở Inspector.
-- Nhóm action theo provider ADE và dùng chung nội dung mẫu giữa menu và form tạo action.
-- Lưu prompt mẫu dùng chung và action riêng của repository trong SQLite.
+- Nhóm action theo provider ADE trong menu.
+- Lưu mọi action trong SQLite và quản lý chúng theo cùng một cách.
 
 ## Decisions
 
 ### Mở bản nháp theo provider
 
-Mỗi provider cung cấp tên hiển thị, mẫu và hàm mở bản nháp. Chọn action gọi `open_t3_item` với prompt đã cấu hình. Backend xác thực URL GitHub, bỏ query và fragment, thay `{{pr_link}}` hoặc `{{issue_link}}` bằng URL rồi mã hoá nội dung cho deep link. Các action tuỳ chỉnh có prompt cũ dùng URL nối sau prompt. T3 Code khớp repository với project và mở bản nháp chờ người dùng gửi.
+Mỗi provider cung cấp tên hiển thị và hàm mở bản nháp. Chọn action gọi `open_t3_item` với prompt đã cấu hình. Backend xác thực URL GitHub, bỏ query và fragment, thay `{{pr_link}}` hoặc `{{issue_link}}` bằng URL rồi mã hoá nội dung cho deep link. Prompt thiếu token dùng URL nối ở cuối. T3 Code khớp repository với project và mở bản nháp chờ người dùng gửi.
 
-### Lưu từng action riêng
+### Một bảng cho mọi action
 
-Bảng `repository_ai_actions` liên kết với ID của repository. Mỗi lần lưu hoặc xoá tác động tới một action của repository đó. Ràng buộc khoá ngoại dọn action khi người dùng gỡ repository. Mở menu hoặc màn hình quản lý sẽ tải cấu hình hiện tại.
+Bảng `ai_actions` lưu action có sẵn lẫn action do người dùng tạo. `repository_id` là NULL thì action dùng cho mọi repository, ngược lại action thuộc về một repository. Ràng buộc khoá ngoại dọn action riêng khi người dùng gỡ repository. Người dùng sửa, đổi tên và xoá action có sẵn như các action khác.
 
-### Lưu prompt mẫu dùng chung
+Migration thêm bốn action có sẵn vào bảng. Cột `default_prompt` giữ prompt ban đầu của chúng để nút **Reset prompt** điền lại vào form.
 
-Settings › Repositories đặt danh sách project bên trái, cạnh cài đặt của repository đang chọn và các action tuỳ chỉnh. Trang **Settings › AI actions** hiện mẫu dùng chung theo provider và loại item. Bảng `ai_action_template_prompts` lưu prompt theo provider và ID ổn định của mẫu. **Reset to default** khôi phục prompt mặc định của app.
+### Hai nơi quản lý dùng chung giao diện
 
-### Mẫu và thiết lập dùng chung kiểu item
+**Settings › AI actions** hiện các action dùng cho mọi repository. Cài đặt của từng project hiện các action đó cùng action riêng của project, kèm phạm vi áp dụng trên mỗi dòng. Action tạo ở trang nào có phạm vi của trang đó. Sửa hoặc xoá action dùng chung từ một project có tác động tới mọi repository, và form báo trước điều này.
 
-Hai mẫu PR và hai mẫu issue dùng chung giữa menu và form. Chọn mẫu trong form tạo bản sao từ prompt dùng chung. Menu hiện cùng mẫu cho mọi repository, kể cả item đến từ board của repository chưa kết nối. Action tuỳ chỉnh được tải theo ID của repository đã sync hoặc slug của item đến từ board.
+Menu tải action theo ID của repository đã sync hoặc slug của item đến từ board. Item của repository chưa kết nối dùng các action chung.
 
 ## Risks / Trade-offs
 
-- Menu cho chọn mẫu khi tải được prompt chung. Người dùng có thể mở lại menu để thử lại nếu tải lỗi.
+- Menu cần đọc được SQLite để hiện action. Người dùng có thể mở lại menu để thử lại nếu tải lỗi.
+- Xoá action có sẵn là xoá hẳn. Người dùng tạo lại bằng **New action** nếu cần.
 - Khi T3 Code mở thất bại, GitDeck hiện lỗi và cho phép chọn action lại.
 
 ## Migration Plan
 
-Migration SQLite thêm bảng action tuỳ chỉnh và bảng prompt mẫu chung. GitDeck dùng prompt mặc định cho đến khi người dùng lưu prompt của mẫu.
+Migration tạo bảng `ai_actions`, thêm bốn action có sẵn với prompt người dùng đã sửa (nếu có), chuyển action riêng của từng repository sang, rồi xoá hai bảng cũ `repository_ai_actions` và `ai_action_template_prompts`.

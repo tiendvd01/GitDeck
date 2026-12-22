@@ -6,11 +6,16 @@ use tauri::State;
 use crate::{command_error, AppState, CommandResult};
 
 #[derive(FromRow, Serialize)]
-pub struct RepositoryAiAction {
+#[serde(rename_all = "camelCase")]
+pub struct AiAction {
     id: i64,
+    /// `None` makes the action available in every repository.
+    repository_id: Option<i64>,
     kind: String,
     name: String,
     prompt: String,
+    /// The prompt GitDeck shipped with, for the actions it adds itself.
+    default_prompt: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -20,17 +25,10 @@ pub struct AiActionInput {
     prompt: String,
 }
 
-#[derive(FromRow, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct AiActionTemplatePrompt {
-    provider_id: String,
-    template_id: String,
-    prompt: String,
-}
-
-async fn list(db: &SqlitePool, repo_id: i64) -> Result<Vec<RepositoryAiAction>> {
+/// The actions available in a repository, or only those shared by every repository.
+async fn list(db: &SqlitePool, repo_id: Option<i64>) -> Result<Vec<AiAction>> {
     sqlx::query_as(
-        "SELECT id, kind, name, prompt FROM repository_ai_actions WHERE repository_id = ? ORDER BY id",
+        "SELECT * FROM ai_actions WHERE repository_id IS NULL OR repository_id = ? ORDER BY id",
     )
     .bind(repo_id)
     .fetch_all(db)
@@ -40,10 +38,10 @@ async fn list(db: &SqlitePool, repo_id: i64) -> Result<Vec<RepositoryAiAction>> 
 
 async fn save(
     db: &SqlitePool,
-    repo_id: i64,
+    repo_id: Option<i64>,
     action_id: Option<i64>,
     action: AiActionInput,
-) -> Result<RepositoryAiAction> {
+) -> Result<AiAction> {
     let name = action.name.trim();
     let prompt = action.prompt.trim();
     ensure!(!name.is_empty(), "Enter an action name.");
@@ -56,8 +54,8 @@ async fn save(
     let saved = match action_id {
         Some(id) => {
             sqlx::query_as(
-                "UPDATE repository_ai_actions SET kind = ?, name = ?, prompt = ?
-             WHERE repository_id = ? AND id = ? RETURNING id, kind, name, prompt",
+                "UPDATE ai_actions SET kind = ?, name = ?, prompt = ?
+             WHERE (repository_id IS NULL OR repository_id = ?) AND id = ? RETURNING *",
             )
             .bind(&action.kind)
             .bind(name)
@@ -69,8 +67,8 @@ async fn save(
         }
         None => {
             sqlx::query_as(
-                "INSERT INTO repository_ai_actions (kind, name, prompt, repository_id)
-             VALUES (?, ?, ?, ?) RETURNING id, kind, name, prompt",
+                "INSERT INTO ai_actions (kind, name, prompt, repository_id)
+             VALUES (?, ?, ?, ?) RETURNING *",
             )
             .bind(&action.kind)
             .bind(name)
@@ -84,108 +82,45 @@ async fn save(
     saved.context("This AI action is no longer available. Reopen AI actions to refresh the list.")
 }
 
-async fn remove(db: &SqlitePool, repo_id: i64, action_id: i64) -> Result<()> {
-    sqlx::query("DELETE FROM repository_ai_actions WHERE repository_id = ? AND id = ?")
-        .bind(repo_id)
-        .bind(action_id)
-        .execute(db)
-        .await
-        .map_err(|_| anyhow!("Could not remove the AI action. Try again."))?;
-    Ok(())
-}
-
-async fn list_template_prompts(db: &SqlitePool) -> Result<Vec<AiActionTemplatePrompt>> {
-    sqlx::query_as("SELECT provider_id, template_id, prompt FROM ai_action_template_prompts")
-        .fetch_all(db)
-        .await
-        .map_err(|_| anyhow!("Could not load AI action templates. Try again."))
-}
-
-async fn set_template_prompt(
-    db: &SqlitePool,
-    provider_id: &str,
-    template_id: &str,
-    prompt: Option<&str>,
-) -> Result<()> {
-    ensure!(
-        !provider_id.trim().is_empty() && !template_id.trim().is_empty(),
-        "Choose an AI action template."
-    );
-    let result = if let Some(prompt) = prompt {
-        let prompt = prompt.trim();
-        ensure!(!prompt.is_empty(), "Enter a prompt.");
-        sqlx::query(
-            "INSERT INTO ai_action_template_prompts (provider_id, template_id, prompt)
-             VALUES (?, ?, ?)
-             ON CONFLICT (provider_id, template_id)
-             DO UPDATE SET prompt = excluded.prompt",
-        )
-        .bind(provider_id)
-        .bind(template_id)
-        .bind(prompt)
-        .execute(db)
-        .await
-    } else {
-        sqlx::query(
-            "DELETE FROM ai_action_template_prompts WHERE provider_id = ? AND template_id = ?",
-        )
-        .bind(provider_id)
-        .bind(template_id)
-        .execute(db)
-        .await
-    };
-    result.map_err(|_| anyhow!("Could not update the prompt template. Try again."))?;
+async fn remove(db: &SqlitePool, repo_id: Option<i64>, action_id: i64) -> Result<()> {
+    sqlx::query(
+        "DELETE FROM ai_actions WHERE (repository_id IS NULL OR repository_id = ?) AND id = ?",
+    )
+    .bind(repo_id)
+    .bind(action_id)
+    .execute(db)
+    .await
+    .map_err(|_| anyhow!("Could not remove the AI action. Try again."))?;
     Ok(())
 }
 
 #[tauri::command]
-pub async fn list_repository_ai_actions(
+pub async fn list_ai_actions(
     state: State<'_, AppState>,
-    repo_id: i64,
-) -> CommandResult<Vec<RepositoryAiAction>> {
+    repo_id: Option<i64>,
+) -> CommandResult<Vec<AiAction>> {
     list(&state.db, repo_id).await.map_err(command_error)
 }
 
 #[tauri::command]
-pub async fn save_repository_ai_action(
+pub async fn save_ai_action(
     state: State<'_, AppState>,
-    repo_id: i64,
+    repo_id: Option<i64>,
     action_id: Option<i64>,
     action: AiActionInput,
-) -> CommandResult<RepositoryAiAction> {
+) -> CommandResult<AiAction> {
     save(&state.db, repo_id, action_id, action)
         .await
         .map_err(command_error)
 }
 
 #[tauri::command]
-pub async fn remove_repository_ai_action(
+pub async fn remove_ai_action(
     state: State<'_, AppState>,
-    repo_id: i64,
+    repo_id: Option<i64>,
     action_id: i64,
 ) -> CommandResult<()> {
     remove(&state.db, repo_id, action_id)
-        .await
-        .map_err(command_error)
-}
-
-#[tauri::command]
-pub async fn list_ai_action_template_prompts(
-    state: State<'_, AppState>,
-) -> CommandResult<Vec<AiActionTemplatePrompt>> {
-    list_template_prompts(&state.db)
-        .await
-        .map_err(command_error)
-}
-
-#[tauri::command]
-pub async fn set_ai_action_template_prompt(
-    state: State<'_, AppState>,
-    provider_id: String,
-    template_id: String,
-    prompt: Option<String>,
-) -> CommandResult<()> {
-    set_template_prompt(&state.db, &provider_id, &template_id, prompt.as_deref())
         .await
         .map_err(command_error)
 }
@@ -202,53 +137,98 @@ mod tests {
         }
     }
 
+    async fn names(db: &SqlitePool, repo_id: Option<i64>) -> Result<Vec<String>> {
+        Ok(list(db, repo_id)
+            .await?
+            .into_iter()
+            .map(|action| action.name)
+            .collect())
+    }
+
+    const DEFAULTS: [&str; 4] = [
+        "Summarize pull request",
+        "Review changes",
+        "Summarize issue",
+        "Plan a fix",
+    ];
+
     #[tokio::test]
-    async fn shared_template_prompts_persist_and_reset_by_provider_and_template() -> Result<()> {
+    async fn the_migration_keeps_edited_prompts_and_repository_actions() -> Result<()> {
+        let db = sqlx::sqlite::SqlitePoolOptions::new()
+            .max_connections(1)
+            .connect("sqlite::memory:")
+            .await?;
+        for sql in [
+            "CREATE TABLE repositories (id INTEGER PRIMARY KEY); INSERT INTO repositories VALUES (2);",
+            include_str!("../migrations/0015_repository_ai_actions.sql"),
+            include_str!("../migrations/0016_ai_action_template_prompts.sql"),
+            "INSERT INTO repository_ai_actions (repository_id, kind, name, prompt)
+                VALUES (2, 'pull_request', 'Review in T3', 'Review it');
+             INSERT INTO ai_action_template_prompts VALUES ('t3', 'review-changes', 'My review {{pr_link}}');",
+            include_str!("../migrations/0017_ai_actions.sql"),
+        ] {
+            sqlx::raw_sql(sql).execute(&db).await?;
+        }
+
+        let shared = list(&db, None).await?;
+        assert_eq!(names(&db, None).await?, DEFAULTS);
+        for action in &shared {
+            let default = action.default_prompt.as_deref().unwrap();
+            let token = if action.kind == "issue" {
+                "\n\nLink: {{issue_link}}"
+            } else {
+                "\n\nLink: {{pr_link}}"
+            };
+            assert!(default.ends_with(token));
+            if action.name == "Review changes" {
+                assert_eq!(action.prompt, "My review {{pr_link}}");
+            } else {
+                assert_eq!(action.prompt, default);
+            }
+        }
+        let all = list(&db, Some(2)).await?;
+        assert_eq!(all.len(), 5);
+        assert_eq!(all[4].repository_id, Some(2));
+        assert_eq!(all[4].name, "Review in T3");
+        assert_eq!(all[4].prompt, "Review it");
+        assert_eq!(all[4].default_prompt, None);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn default_actions_change_like_any_other_in_every_repository() -> Result<()> {
         let path = std::env::temp_dir().join(format!(
-            "gitdeck-template-prompts-{}.sqlite3",
+            "gitdeck-default-actions-{}.sqlite3",
             uuid::Uuid::new_v4()
         ));
         let db = crate::db::open(&path).await?;
-        let template = "review-changes";
-        assert!(set_template_prompt(&db, "t3", template, Some(" \n "))
-            .await
-            .is_err());
-        set_template_prompt(
+        sqlx::query(
+            "INSERT INTO repositories (id, slug, web_url, default_branch) VALUES
+                (1, 'acme/widgets', 'https://github.com/acme/widgets', 'main')",
+        )
+        .execute(&db)
+        .await?;
+        let review = list(&db, Some(1)).await?.remove(1);
+        let edited = save(
             &db,
-            "t3",
-            template,
-            Some("Review behavior\nLink: {{pr_link}}"),
+            Some(1),
+            Some(review.id),
+            action("pull_request", "Review", "Review errors"),
         )
         .await?;
-        set_template_prompt(
-            &db,
-            "t3",
-            template,
-            Some(" Review errors\nLink: {{pr_link}} "),
-        )
-        .await?;
-        set_template_prompt(
-            &db,
-            "another-provider",
-            template,
-            Some("Review {{pr_link}}"),
-        )
-        .await?;
+        assert_eq!(edited.repository_id, None);
+        assert_eq!(edited.default_prompt, review.default_prompt);
+        save(&db, None, None, action("issue", "Triage", "Triage it")).await?;
+        remove(&db, Some(1), list(&db, None).await?[0].id).await?;
         db.close().await;
 
         let db = crate::db::open(&path).await?;
-        let prompts = list_template_prompts(&db).await?;
-        assert_eq!(prompts.len(), 2);
-        let t3 = prompts
-            .iter()
-            .find(|prompt| prompt.provider_id == "t3")
-            .unwrap();
-        assert_eq!(t3.template_id, template);
-        assert_eq!(t3.prompt, "Review errors\nLink: {{pr_link}}");
-        set_template_prompt(&db, "t3", template, None).await?;
-        let remaining = list_template_prompts(&db).await?;
-        assert_eq!(remaining.len(), 1);
-        assert_eq!(remaining[0].provider_id, "another-provider");
+        for repo_id in [None, Some(1)] {
+            assert_eq!(
+                names(&db, repo_id).await?,
+                ["Review", "Summarize issue", "Plan a fix", "Triage"]
+            );
+        }
         db.close().await;
         std::fs::remove_file(path)?;
         Ok(())
@@ -268,43 +248,51 @@ mod tests {
         )
         .execute(&db)
         .await?;
-        assert!(save(&db, 1, None, action("issue", "  ", "Summarize"))
-            .await
-            .is_err());
-        assert!(save(&db, 1, None, action("issue", "Summarize", "\n  "))
+        assert!(save(&db, Some(1), None, action("issue", "  ", "Summarize"))
             .await
             .is_err());
         assert!(
-            save(&db, 1, None, action("draft_issue", "Summarize", "Describe"))
+            save(&db, Some(1), None, action("issue", "Summarize", "\n  "))
                 .await
                 .is_err()
         );
+        assert!(save(
+            &db,
+            Some(1),
+            None,
+            action("draft_issue", "Summarize", "Describe")
+        )
+        .await
+        .is_err());
         let first = save(
             &db,
-            1,
+            Some(1),
             None,
             action("issue", " Read issue ", " Find blockers "),
         )
         .await?;
         let second = save(
             &db,
-            2,
+            Some(2),
             None,
             action("issue", "Read issue", "List questions"),
         )
         .await?;
         assert_eq!(first.name, "Read issue");
         assert_eq!(first.prompt, "Find blockers");
-        assert!(
-            save(&db, 2, Some(first.id), action("issue", "Other", "Other"))
-                .await
-                .is_err()
-        );
-        remove(&db, 2, first.id).await?;
-        assert_eq!(list(&db, 2).await?[0].id, second.id);
+        assert!(save(
+            &db,
+            Some(2),
+            Some(first.id),
+            action("issue", "Other", "Other")
+        )
+        .await
+        .is_err());
+        remove(&db, Some(2), first.id).await?;
+        assert_eq!(list(&db, Some(2)).await?[4].id, second.id);
         let changed = save(
             &db,
-            1,
+            Some(1),
             Some(first.id),
             action(
                 "pull_request",
@@ -317,17 +305,17 @@ mod tests {
         db.close().await;
 
         let db = crate::db::open(&path).await?;
-        let reloaded = list(&db, 1).await?;
-        assert_eq!(reloaded.len(), 1);
-        assert_eq!(reloaded[0].kind, "pull_request");
-        assert_eq!(reloaded[0].name, "Review");
-        assert_eq!(reloaded[0].prompt, "Review behavior\nList missing tests");
-        remove(&db, 1, first.id).await?;
-        assert!(list(&db, 1).await?.is_empty());
+        let reloaded = list(&db, Some(1)).await?;
+        assert_eq!(reloaded.len(), 5);
+        assert_eq!(reloaded[4].kind, "pull_request");
+        assert_eq!(reloaded[4].name, "Review");
+        assert_eq!(reloaded[4].prompt, "Review behavior\nList missing tests");
+        remove(&db, Some(1), first.id).await?;
+        assert_eq!(names(&db, Some(1)).await?, DEFAULTS);
         sqlx::query("DELETE FROM repositories WHERE id = 2")
             .execute(&db)
             .await?;
-        assert!(list(&db, 2).await?.is_empty());
+        assert_eq!(names(&db, Some(2)).await?, DEFAULTS);
         db.close().await;
         std::fs::remove_file(path)?;
         Ok(())

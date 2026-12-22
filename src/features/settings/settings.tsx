@@ -22,8 +22,8 @@ export const pages = {
   shortcuts: { group: 'App', title: 'Shortcuts', icon: Keyboard, description: 'Keys that work in the main window.', terms: 'keyboard keys shortcut j k archive snooze pin' },
   notifications: { group: 'App', title: 'Notifications', icon: Bell, description: 'Get GitHub notifications for your account, even while the window is closed.', terms: 'notification alert mention assign review request comment badge dock tray menu bar background close quit' },
   accounts: { group: 'Sources', title: 'Account settings', icon: CircleUser, description: 'Manage the accounts GitDeck uses to connect to your repositories.', terms: 'github account login gh cli token sign in switch' },
-  repositories: { group: 'Sources', title: 'Repositories', icon: FolderGit2, description: 'Manage repository connections, local checkouts and custom AI actions.', terms: 'repository project folder checkout sync token connect git status' },
-  'ai-actions': { group: 'Integrations', title: 'AI actions', icon: Sparkles, description: 'Edit prompt templates used across all repositories.', terms: 'ade provider t3 code action prompt template shared default review summary' },
+  repositories: { group: 'Sources', title: 'Repositories', icon: FolderGit2, description: 'Manage repository connections, local checkouts and AI actions.', terms: 'repository project folder checkout sync token connect git status' },
+  'ai-actions': { group: 'Integrations', title: 'AI actions', icon: Sparkles, description: 'Edit the actions available in every repository.', terms: 'ade provider t3 code action prompt template shared default review summary' },
   t3: { group: 'Integrations', title: 'T3 Code', icon: Terminal, description: 'Open new T3 threads for issues and pull requests.', terms: 't3 workflow session thread link integration' },
 } satisfies Record<string, { group: string; title: string; icon: LucideIcon; description: string; terms: string }>
 

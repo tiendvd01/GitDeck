@@ -1,8 +1,7 @@
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { aiActionTemplates } from '@/features/repositories/ai-actions'
-import type { AiActionTemplatePrompt, Dashboard, ItemDetails, ItemTriage, NotifiedEvent, Repository, RepositoryAiAction, WorkItem } from '@/api'
+import type { AiAction, Dashboard, ItemDetails, ItemTriage, NotifiedEvent, Repository, WorkItem } from '@/api'
 import { fakeBoard, fakeIssue, fakePull } from '@/test/fixtures'
 import { App } from './App'
 
@@ -23,11 +22,9 @@ const api = vi.hoisted(() => ({
   archive: vi.fn(),
   snooze: vi.fn(),
   markSeen: vi.fn(),
-  repositoryAiActions: vi.fn(),
-  saveRepositoryAiAction: vi.fn(),
-  removeRepositoryAiAction: vi.fn(),
-  aiActionTemplatePrompts: vi.fn(),
-  setAiActionTemplatePrompt: vi.fn(),
+  aiActions: vi.fn(),
+  saveAiAction: vi.fn(),
+  removeAiAction: vi.fn(),
   openT3Item: vi.fn(),
   itemDetails: vi.fn(),
   pullFiles: vi.fn(async () => []),
@@ -95,6 +92,26 @@ async function openItem(title: string) {
   return panel()!
 }
 
+const defaultActions: AiAction[] = ([
+  [1, 'pull_request', 'Summarize pull request', 'Summarize this PR.\n\nLink: {{pr_link}}'],
+  [2, 'pull_request', 'Review changes', 'Review this PR.\n\nLink: {{pr_link}}'],
+  [3, 'issue', 'Summarize issue', 'Summarize this issue.\n\nLink: {{issue_link}}'],
+] as const).map(([id, kind, name, prompt]) => ({ id, repositoryId: null, kind, name, prompt, defaultPrompt: prompt }))
+
+/** Keeps AI actions in memory the way the backend stores them. */
+function storeAiActions() {
+  let stored = defaultActions
+  const available = (action: AiAction, repoId?: number) => action.repositoryId === null || action.repositoryId === repoId
+  api.aiActions.mockImplementation(async (repoId?: number) => stored.filter(action => available(action, repoId)))
+  api.saveAiAction.mockImplementation(async (repoId: number | undefined, input: Pick<AiAction, 'kind' | 'name' | 'prompt'>, id?: number) => {
+    const previous = stored.find(action => action.id === id)
+    const saved = { ...(previous ?? { id: 25, repositoryId: repoId ?? null, defaultPrompt: null }), ...input }
+    stored = previous ? stored.map(action => action.id === id ? saved : action) : [...stored, saved]
+    return saved
+  })
+  api.removeAiAction.mockImplementation(async (_repoId: number | undefined, id: number) => { stored = stored.filter(action => action.id !== id) })
+}
+
 function openSettingsPage(name: string) {
   mod(',')
   fireEvent.click(within(screen.getByRole('navigation', { name: 'Settings sections' })).getByRole('button', { name }))
@@ -109,8 +126,7 @@ beforeEach(() => {
   api.githubCliAccounts.mockResolvedValue(['ann'])
   api.githubCliRepositories.mockResolvedValue([])
   api.t3LinkPrefix.mockResolvedValue(null)
-  api.repositoryAiActions.mockResolvedValue([])
-  api.aiActionTemplatePrompts.mockResolvedValue([])
+  api.aiActions.mockResolvedValue(defaultActions)
   api.gitStatusStamps.mockResolvedValue([])
   api.repoLabels.mockResolvedValue([])
   api.repoPeople.mockResolvedValue([])
@@ -133,9 +149,10 @@ describe('App with fake data', () => {
   ] as const)('opens T3 directly when selecting %s', async (template, title, url, kind, otherTemplate) => {
     const customPrompt = 'Describe the impact.\nList questions for the author.'
     api.openT3Item.mockResolvedValue(undefined)
-    api.repositoryAiActions.mockResolvedValue([
-      { id: 1, kind, name: 'Describe impact', prompt: customPrompt },
-      { id: 2, kind: kind === 'issue' ? 'pull_request' : 'issue', name: 'Other item type', prompt: 'Not relevant here.' },
+    api.aiActions.mockResolvedValue([
+      ...defaultActions,
+      { id: 11, repositoryId: repo.id, kind, name: 'Describe impact', prompt: customPrompt, defaultPrompt: null },
+      { id: 12, repositoryId: repo.id, kind: kind === 'issue' ? 'pull_request' : 'issue', name: 'Other item type', prompt: 'Not relevant here.', defaultPrompt: null },
     ])
     await renderApp()
     const preview = await openItem(title)
@@ -143,17 +160,14 @@ describe('App with fake data', () => {
     const popover = within(screen.getByRole('dialog', { name: 'Action with AI' }))
     const menu = within(popover.getByRole('group', { name: 'T3 Code' }))
     expect(await menu.findByRole('button', { name: 'Describe impact' })).toBeVisible()
-    expect(api.repositoryAiActions).toHaveBeenCalledWith(repo.id)
+    expect(api.aiActions).toHaveBeenCalledWith(repo.id)
     expect(menu.queryByRole('button', { name: otherTemplate })).toBeNull()
     expect(menu.queryByRole('button', { name: 'Other item type' })).toBeNull()
     expect(popover.queryByRole('button', { name: /Open in T3/ })).toBeNull()
 
-    const action = menu.getByRole('button', { name: template })
-    await waitFor(() => expect(action).toBeEnabled())
-    const templatePrompt = aiActionTemplates.find(action => action.name === template)!.prompt
-    expect(templatePrompt).toContain(kind === 'issue' ? '{{issue_link}}' : '{{pr_link}}')
-    fireEvent.click(action)
-    await waitFor(() => expect(api.openT3Item).toHaveBeenCalledExactlyOnceWith(url, templatePrompt))
+    fireEvent.click(menu.getByRole('button', { name: template }))
+    const { prompt } = defaultActions.find(action => action.name === template)!
+    await waitFor(() => expect(api.openT3Item).toHaveBeenCalledExactlyOnceWith(url, prompt))
     expect(screen.queryByRole('dialog', { name: template })).toBeNull()
   }, 10_000)
 
@@ -179,33 +193,25 @@ describe('App with fake data', () => {
     const launchReview = async () => {
       await waitFor(() => expect(menu).toBeEnabled())
       fireEvent.click(menu)
-      const action = screen.getByRole('button', { name: 'Review changes' })
-      await waitFor(() => expect(action).toBeEnabled())
-      fireEvent.click(action)
+      fireEvent.click(await screen.findByRole('button', { name: 'Review changes' }))
     }
     await launchReview()
     expect(await screen.findByText('Could not open T3 Code.')).toBeVisible()
     await launchReview()
     await waitFor(() => expect(api.openT3Item).toHaveBeenCalledTimes(2))
-    expect(api.openT3Item).toHaveBeenLastCalledWith(fakePull.url, aiActionTemplates.find(template => template.name === 'Review changes')!.prompt)
+    expect(api.openT3Item).toHaveBeenLastCalledWith(fakePull.url, defaultActions[1].prompt)
   })
 
-  it('edits shared templates in Settings and opens them directly from PRs in both projects', async () => {
+  it('edits a default action from one project and uses it on PRs in both', async () => {
     const other = { ...repo, id: 2, slug: 'acme/gadgets', webUrl: 'https://github.com/acme/gadgets' }
     const otherPull = { ...item(4, 'pull_request', 3, 'Add the gadget picker', `${other.webUrl}/pull/3`), repositoryId: other.id }
     const otherDetails = { ...fakePull, repo: other.slug, url: otherPull.url, number: otherPull.number, summary: { ...fakePull.summary, title: otherPull.title } }
     const dashboard = { ...fakeDashboard, repositories: [repo, other], items: [...fakeItems, otherPull] }
-    let stored: AiActionTemplatePrompt[] = []
     api.dashboard.mockResolvedValue(dashboard)
     api.sync.mockResolvedValue(dashboard)
     api.itemDetails.mockImplementation(async (url: string) => url === otherPull.url ? otherDetails : fakePull)
     api.openT3Item.mockResolvedValue(undefined)
-    api.aiActionTemplatePrompts.mockImplementation(async () => stored)
-    api.setAiActionTemplatePrompt.mockImplementation(async (providerId: string, templateId: string, prompt: string | null) => {
-      stored = stored.filter(entry => entry.providerId !== providerId || entry.templateId !== templateId)
-      if (prompt !== null) stored.push({ providerId, templateId, prompt })
-    })
-    const template = aiActionTemplates.find(template => template.id === 'review-changes')!
+    storeAiActions()
     const prompt = 'Review this PR.\nLink: {{pr_link}}\nList missing tests.'
     await renderApp()
     openSettingsPage('Repositories')
@@ -216,29 +222,16 @@ describe('App with fake data', () => {
     expect(screen.queryByRole('region', { name: repo.slug })).toBeNull()
     const project = within(screen.getByRole('region', { name: other.slug }))
     expect(project.getByRole('heading', { name: 'Local checkout' })).toBeVisible()
-    expect(project.queryByRole('button', { name: 'Edit prompt for Review changes' })).toBeNull()
-    openSettingsPage('AI actions')
 
-    async function editReviewTemplate() {
-      const edit = screen.getByRole('button', { name: 'Edit prompt for Review changes' })
-      await waitFor(() => expect(edit).toBeEnabled())
-      fireEvent.click(edit)
-      return within(screen.getByRole('dialog', { name: 'Edit prompt · Review changes' }))
-    }
-    expect(screen.getByRole('button', { name: 'Edit prompt for Summarize pull request' })).toBeVisible()
-    const editor = await editReviewTemplate()
-    const field = editor.getByRole('textbox', { name: 'Prompt' })
-    const save = editor.getByRole('button', { name: 'Save prompt' })
-    expect(field).toHaveValue(template.prompt)
-    fireEvent.change(field, { target: { value: 'Review this PR.' } })
-    fireEvent.click(save)
-    expect(editor.getByRole('alert')).toHaveTextContent('Include {{pr_link}}')
-    expect(api.setAiActionTemplatePrompt).not.toHaveBeenCalled()
-    fireEvent.change(field, { target: { value: prompt } })
-    fireEvent.click(save)
-    await waitFor(() => expect(screen.queryByRole('dialog', { name: 'Edit prompt · Review changes' })).toBeNull())
-    expect(api.setAiActionTemplatePrompt).toHaveBeenLastCalledWith('t3', template.id, prompt)
-    expect(api.saveRepositoryAiAction).not.toHaveBeenCalled()
+    for (const { name } of defaultActions) expect(await project.findByRole('button', { name: `Edit ${name}` })).toBeVisible()
+    fireEvent.click(project.getByRole('button', { name: 'Edit Review changes' }))
+    const editor = within(screen.getByRole('dialog', { name: 'Edit AI action' }))
+    expect(editor.getByText('Changes apply to every repository.')).toBeVisible()
+    expect(editor.queryByRole('button', { name: 'Reset prompt' })).toBeNull()
+    fireEvent.change(editor.getByRole('textbox', { name: 'Prompt' }), { target: { value: prompt } })
+    fireEvent.click(editor.getByRole('button', { name: 'Save action' }))
+    await waitFor(() => expect(screen.queryByRole('dialog', { name: 'Edit AI action' })).toBeNull())
+    expect(api.saveAiAction).toHaveBeenLastCalledWith(other.id, { kind: 'pull_request', name: 'Review changes', prompt }, 2)
     fireEvent.click(screen.getByRole('button', { name: /Back to Inbox/ }))
 
     for (const pull of [fakeItems[1], otherPull]) {
@@ -246,29 +239,23 @@ describe('App with fake data', () => {
       const menu = within(preview).getByRole('button', { name: 'Action with AI' })
       await waitFor(() => expect(menu).toBeEnabled())
       fireEvent.click(menu)
-      const action = screen.getByRole('button', { name: 'Review changes' })
-      await waitFor(() => expect(action).toBeEnabled())
-      fireEvent.click(action)
+      fireEvent.click(await screen.findByRole('button', { name: 'Review changes' }))
       await waitFor(() => expect(api.openT3Item).toHaveBeenLastCalledWith(pull.url, prompt))
-      expect(screen.queryByRole('dialog', { name: 'Review changes' })).toBeNull()
     }
 
     openSettingsPage('AI actions')
-    const reset = await editReviewTemplate()
+    fireEvent.click(await screen.findByRole('button', { name: 'Edit Review changes' }))
+    const reset = within(screen.getByRole('dialog', { name: 'Edit AI action' }))
     expect(reset.getByRole('textbox', { name: 'Prompt' })).toHaveValue(prompt)
-    fireEvent.click(reset.getByRole('button', { name: 'Reset to default' }))
-    await waitFor(() => expect(screen.queryByRole('dialog', { name: 'Edit prompt · Review changes' })).toBeNull())
-    expect(api.setAiActionTemplatePrompt).toHaveBeenLastCalledWith('t3', template.id, null)
+    fireEvent.click(reset.getByRole('button', { name: 'Reset prompt' }))
+    expect(reset.getByRole('textbox', { name: 'Prompt' })).toHaveValue(defaultActions[1].prompt)
+    fireEvent.click(reset.getByRole('button', { name: 'Save action' }))
+    await waitFor(() => expect(screen.queryByRole('dialog', { name: 'Edit AI action' })).toBeNull())
+    expect(api.saveAiAction).toHaveBeenLastCalledWith(undefined, { kind: 'pull_request', name: 'Review changes', prompt: defaultActions[1].prompt }, 2)
   }, 15_000)
 
   it('creates, edits and removes a repository AI action from Settings', async () => {
-    let saved: RepositoryAiAction | undefined
-    api.repositoryAiActions.mockImplementation(async (repoId: number) => repoId === repo.id && saved ? [saved] : [])
-    api.saveRepositoryAiAction.mockImplementation(async (_repoId: number, action: Omit<RepositoryAiAction, 'id'>, id?: number) => {
-      saved = { id: id ?? 25, ...action }
-      return saved
-    })
-    api.removeRepositoryAiAction.mockImplementation(async () => { saved = undefined })
+    storeAiActions()
     api.openT3Item.mockResolvedValue(undefined)
     await renderApp()
 
@@ -276,23 +263,21 @@ describe('App with fake data', () => {
     openSettingsPage('Repositories')
     fireEvent.click(await projectSettings().findByRole('button', { name: 'New action' }))
     const settings = within(screen.getByRole('dialog', { name: 'New AI action' }))
-    await waitFor(() => expect(settings.getByRole('combobox', { name: 'Template' })).toBeEnabled())
-    const template = settings.getByRole('option', { name: 'Review changes' }) as HTMLOptionElement
-    fireEvent.change(settings.getByRole('combobox', { name: 'Template' }), { target: { value: template.value } })
+    fireEvent.change(settings.getByRole('combobox', { name: 'Copy from' }), { target: { value: '2' } })
     expect(settings.getByRole('textbox', { name: 'Name' })).toHaveValue('Review changes')
     expect(settings.getByRole('combobox', { name: 'Available on' })).toHaveValue('pull_request')
-    expect(settings.getByRole('textbox', { name: 'Prompt' })).toHaveValue(aiActionTemplates.find(action => action.name === 'Review changes')!.prompt)
+    expect(settings.getByRole('textbox', { name: 'Prompt' })).toHaveValue(defaultActions[1].prompt)
     const prompt = 'Review handling of empty results.\nSuggest a test.'
     fireEvent.change(settings.getByRole('textbox', { name: 'Name' }), { target: { value: 'Check empty results' } })
     fireEvent.change(settings.getByRole('textbox', { name: 'Prompt' }), { target: { value: prompt } })
-    api.saveRepositoryAiAction.mockRejectedValueOnce('Could not save the AI action. Try again.')
+    api.saveAiAction.mockRejectedValueOnce('Could not save the AI action. Try again.')
     fireEvent.click(settings.getByRole('button', { name: 'Save action' }))
     expect(await settings.findByRole('alert')).toHaveTextContent('Try again.')
     expect(settings.getByRole('textbox', { name: 'Prompt' })).toHaveValue(prompt)
     fireEvent.click(settings.getByRole('button', { name: 'Save action' }))
     await waitFor(() => expect(screen.queryByRole('dialog', { name: 'New AI action' })).toBeNull())
     expect(projectSettings().getByRole('button', { name: 'Edit Check empty results' })).toBeVisible()
-    expect(api.saveRepositoryAiAction).toHaveBeenLastCalledWith(repo.id, { kind: 'pull_request', name: 'Check empty results', prompt }, undefined)
+    expect(api.saveAiAction).toHaveBeenLastCalledWith(repo.id, { kind: 'pull_request', name: 'Check empty results', prompt }, undefined)
     fireEvent.click(screen.getByRole('button', { name: /Back to Inbox/ }))
 
     const preview = await openItem('Add the widget picker')
@@ -310,13 +295,14 @@ describe('App with fake data', () => {
     fireEvent.click(editor.getByRole('button', { name: 'Save action' }))
     await waitFor(() => expect(screen.queryByRole('dialog', { name: 'Edit AI action' })).toBeNull())
     fireEvent.click(projectSettings().getByRole('button', { name: 'Edit Check empty results' }))
-    expect(api.saveRepositoryAiAction).toHaveBeenLastCalledWith(repo.id, { kind: 'issue', name: 'Check empty results', prompt: 'Check issue details.' }, 25)
+    expect(api.saveAiAction).toHaveBeenLastCalledWith(repo.id, { kind: 'issue', name: 'Check empty results', prompt: 'Check issue details.' }, 25)
     const reopened = within(screen.getByRole('dialog', { name: 'Edit AI action' }))
     fireEvent.click(reopened.getByRole('button', { name: 'Remove…' }))
     fireEvent.click(reopened.getByRole('button', { name: 'Remove action' }))
     await waitFor(() => expect(screen.queryByRole('dialog', { name: 'Edit AI action' })).toBeNull())
-    expect(projectSettings().getByText('No custom actions yet.')).toBeVisible()
-    expect(api.removeRepositoryAiAction).toHaveBeenCalledWith(repo.id, 25)
+    expect(projectSettings().queryByRole('button', { name: 'Edit Check empty results' })).toBeNull()
+    expect(projectSettings().getByRole('button', { name: 'Edit Review changes' })).toBeVisible()
+    expect(api.removeAiAction).toHaveBeenCalledWith(repo.id, 25)
   }, 10_000)
 
   it('lists the fake items with the panel closed', async () => {
@@ -694,7 +680,7 @@ describe('Detail panel layout', () => {
     localStorage.setItem('gitdeck.layout', JSON.stringify({ mode: 'board' }))
     localStorage.setItem('gitdeck.project', JSON.stringify({ owner: 'acme', number: 1, title: 'Widgets roadmap', filter: '' }))
     api.dashboard.mockResolvedValue({ ...fakeDashboard, items: fakeItems.slice(1) })
-    api.repositoryAiActions.mockResolvedValue([{ id: 3, kind: 'issue', name: 'Draft a response', prompt: 'Draft a response to this issue.' }])
+    api.aiActions.mockResolvedValue([{ id: 3, repositoryId: repo.id, kind: 'issue', name: 'Draft a response', prompt: 'Draft a response to this issue.', defaultPrompt: null }])
     wide = true
     render(<App />)
     const draft = await screen.findByRole('button', { name: /Think about themes/ })
@@ -705,7 +691,7 @@ describe('Detail panel layout', () => {
     expect(within(open).getByRole('separator', { name: 'Resize detail panel' })).toBeInTheDocument()
     fireEvent.click(within(open).getByRole('button', { name: 'Action with AI' }))
     expect(await screen.findByRole('button', { name: 'Draft a response' })).toBeVisible()
-    expect(api.repositoryAiActions).toHaveBeenCalledWith(repo.id)
+    expect(api.aiActions).toHaveBeenCalledWith(repo.id)
   })
 
   it('shows the project as a board or a timeline from the sidebar, keeping the filter', async () => {
