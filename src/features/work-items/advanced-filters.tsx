@@ -15,15 +15,16 @@ export function advancedFilterCount(filters: WorkFilters) {
   ).length + Number(filters.status !== 'open' && filters.status !== 'closed' && filters.status !== 'all')
 }
 
-function filterFields(items: WorkItem[], repositories: Repository[], login: string | null, statusApplies: boolean, assigneeApplies: boolean): FilterField[] {
+function filterFields(items: WorkItem[], repositories: Repository[], login: string | null, statusApplies: boolean, openOnly: boolean, assigneeApplies: boolean): FilterField[] {
   const values = (entries: (string | null | undefined)[]) => [...new Set(entries.filter((entry): entry is string => !!entry))]
     .sort((a, b) => a.localeCompare(b))
   const people = (entries: (string | null | undefined)[]) => [...(login ? ['@me'] : []), ...values(entries)]
+  const states = !statusApplies ? [] : openOnly ? ['open', 'draft'] : localFilterValues.states
   const today = new Date().toISOString().slice(0, 10)
   return [
     { key: 'repo', label: 'Repository', icon: GitBranch, values: values(repositories.map(repo => repo.slug)) },
-    { key: 'is', label: 'Is', icon: CircleDot, values: ['issue', 'pr', ...(statusApplies ? localFilterValues.states : []), 'locked', 'unlocked'] },
-    ...(statusApplies ? [{ key: 'state', label: 'State', icon: CircleDot, values: localFilterValues.states }] : []),
+    { key: 'is', label: 'Is', icon: CircleDot, values: ['issue', 'pr', ...states, 'locked', 'unlocked'] },
+    ...(statusApplies ? [{ key: 'state', label: 'State', icon: CircleDot, values: states }] : []),
     ...(assigneeApplies ? [{ key: 'assignee', label: 'Assignee', icon: User, values: people(items.flatMap(item => item.assignees)) }] : []),
     { key: 'author', label: 'Author', icon: User, values: people(items.map(item => item.author)) },
     { key: 'label', label: 'Label', icon: Tag, values: values(items.flatMap(item => item.labels)) },
@@ -41,12 +42,13 @@ function filterFields(items: WorkItem[], repositories: Repository[], login: stri
   ]
 }
 
-export function AdvancedFilters({ id, items, repositories, login, statusApplies, assigneeApplies, filters, onSearchGitHub, serializedQuery, onApplyQuery }: {
+export function AdvancedFilters({ id, items, repositories, login, statusApplies, openOnly, assigneeApplies, filters, onSearchGitHub, serializedQuery, onApplyQuery }: {
   id: string
   items: WorkItem[]
   repositories: Repository[]
   login: string | null
   statusApplies: boolean
+  openOnly: boolean
   assigneeApplies: boolean
   filters: WorkFilters
   onSearchGitHub: (query: string) => void
@@ -54,7 +56,7 @@ export function AdvancedFilters({ id, items, repositories, login, statusApplies,
   onApplyQuery: (query: string) => FilterApplyResult
 }) {
   const inputRef = useRef<HTMLInputElement>(null)
-  const fields = useMemo(() => filterFields(items, repositories, login, statusApplies, assigneeApplies), [items, repositories, login, statusApplies, assigneeApplies])
+  const fields = useMemo(() => filterFields(items, repositories, login, statusApplies, openOnly, assigneeApplies), [items, repositories, login, statusApplies, openOnly, assigneeApplies])
   const invalidRange = !!filters.from && !!filters.to && filters.from > filters.to
   return <div id={id} role="group" aria-label="Advanced filters"
     className="flex min-w-0 flex-col gap-1.5 border-t border-border-subtle px-4 py-2.5">

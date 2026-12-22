@@ -411,6 +411,46 @@ describe('App with fake data', () => {
     expect(advanced.getByRole('alert')).toHaveTextContent('Assignee filters are available in other Inbox views.')
     expect(row('Add the widget picker')).toBeVisible()
   })
+
+  it('always lists open pull requests in Review requests, without a status choice', async () => {
+    const dashboard = { ...fakeDashboard, items: [fakeItems[0], { ...fakeItems[1], requestedReviewers: ['ann'], labels: ['ui'] }] }
+    api.dashboard.mockResolvedValue(dashboard)
+    api.sync.mockResolvedValue(dashboard)
+    const user = userEvent.setup()
+    await renderApp()
+    const nav = within(sidebar()!)
+
+    await user.click(screen.getByRole('radio', { name: 'Closed' }))
+    expect(within(list()).queryByText('Add the widget picker')).not.toBeInTheDocument()
+
+    await user.click(nav.getByRole('button', { name: /^Review requests/ }))
+    expect(screen.queryByRole('radiogroup', { name: 'Status' })).not.toBeInTheDocument()
+    expect(screen.queryByText('All statuses')).not.toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'Reset filter options' })).not.toBeInTheDocument()
+    expect(row('Add the widget picker')).toBeVisible()
+
+    await user.click(screen.getByRole('button', { name: 'More filters' }))
+    const advanced = within(screen.getByRole('group', { name: 'Advanced filters' }))
+    const query = advanced.getByRole('combobox', { name: 'Filter query' })
+    const apply = async (value: string) => {
+      fireEvent.change(query, { target: { value } })
+      await user.click(advanced.getByRole('button', { name: 'Apply' }))
+    }
+    await apply('is:merged')
+    expect(advanced.getByRole('alert')).toHaveTextContent('This view includes open pull requests only.')
+    await apply('label:ui')
+    expect(query).toHaveValue('is:open label:ui sort:updated-desc')
+    expect(row('Add the widget picker')).toBeVisible()
+
+    await user.click(nav.getByRole('button', { name: /^All/ }))
+    expect(screen.getByRole('radio', { name: 'Closed' })).toBeChecked()
+
+    await user.click(nav.getByRole('button', { name: /^Review requests/ }))
+    await apply('is:draft')
+    expect(within(list()).queryByText('Add the widget picker')).not.toBeInTheDocument()
+    await user.click(screen.getByRole('button', { name: 'Reset filter options' }))
+    expect(row('Add the widget picker')).toBeVisible()
+  })
 })
 
 it('runs the toolbar sync after a background sync already in progress', async () => {

@@ -102,7 +102,7 @@ export function activeFilterCount(filters: WorkFilters) {
   return (Object.keys(defaultFilters) as (keyof WorkFilters)[]).filter(key => isActiveFilter(filters, key)).length
 }
 
-export function FilterBar({ searchRef, query, onSearch, busy, filters, onChange, labels, assignees, assigneeApplies, statusApplies, items, repositories, login,
+export function FilterBar({ searchRef, query, onSearch, busy, filters, onChange, labels, assignees, assigneeApplies, statusApplies, openOnly, items, repositories, login,
   repoSlugs, onSaveView, onSearchGitHub, onApplyQuery }: {
   searchRef: RefObject<HTMLInputElement>
   query: string
@@ -114,6 +114,7 @@ export function FilterBar({ searchRef, query, onSearch, busy, filters, onChange,
   assignees: string[]
   assigneeApplies: boolean
   statusApplies: boolean
+  openOnly: boolean
   items: WorkItem[]
   repositories: Repository[]
   login: string | null
@@ -139,7 +140,7 @@ export function FilterBar({ searchRef, query, onSearch, busy, filters, onChange,
           if (query) onSearch('')
           else event.currentTarget.blur()
         }} />
-      {statusApplies ? <ToggleGroup type="single" aria-label="Status" value={filters.status}
+      {openOnly ? null : statusApplies ? <ToggleGroup type="single" aria-label="Status" value={filters.status}
         onValueChange={value => { if (value) onChange({ ...filters, status: value as StatusScope }) }}>
         {Object.entries(statusLabels).map(([value, label]) => <ToggleGroupItem key={value} value={value}>{label}</ToggleGroupItem>)}
       </ToggleGroup> : <span className="text-xs text-muted-foreground">All statuses</span>}
@@ -158,7 +159,7 @@ export function FilterBar({ searchRef, query, onSearch, busy, filters, onChange,
         </Button>
       </div>
     </div>
-    {expanded && <AdvancedFilters id={advancedId} items={items} repositories={repositories} login={login} statusApplies={statusApplies} assigneeApplies={assigneeApplies}
+    {expanded && <AdvancedFilters id={advancedId} items={items} repositories={repositories} login={login} statusApplies={statusApplies} openOnly={openOnly} assigneeApplies={assigneeApplies}
       filters={filters} onSearchGitHub={onSearchGitHub} onApplyQuery={onApplyQuery}
       serializedQuery={filterQuery(query, filters, statusApplies, repoSlugs)} />}
   </div>

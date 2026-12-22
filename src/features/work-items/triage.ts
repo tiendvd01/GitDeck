@@ -121,9 +121,14 @@ export const usesStatus = (view: InboxView) => view !== 'snoozed' && view !== 'a
 
 export const usesAssignee = (view: InboxView) => view !== 'assigned' && view !== 'created' && view !== 'reviews'
 
+/** Review requests lists open pull requests only, so a status there can only narrow it to drafts. */
+export const isOpenOnly = (view: InboxView) => view === 'reviews'
+
+/** The filters as the view applies them: without the ones it does not offer. */
 export function filtersForView(filters: WorkFilters, view: InboxView): WorkFilters {
-  if (usesAssignee(view) || (!filters.assignee && !filters.missingAssignee)) return filters
-  return { ...filters, assignee: '', missingAssignee: false }
+  if (usesAssignee(view)) return filters
+  const status = isOpenOnly(view) && filters.status !== 'draft' ? 'open' : filters.status
+  return { ...filters, status, assignee: '', missingAssignee: false }
 }
 
 function matchesStatus(item: WorkItem, status: StatusScope) {
