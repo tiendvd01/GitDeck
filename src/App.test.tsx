@@ -1,7 +1,8 @@
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import type { Dashboard, ItemDetails, ItemTriage, Repository, WorkItem } from '@/api'
+import { aiActionTemplates } from '@/features/repositories/ai-actions'
+import type { Dashboard, ItemDetails, ItemTriage, Repository, RepositoryAiAction, WorkItem } from '@/api'
 import { fakeBoard, fakeIssue, fakePull } from '@/test/fixtures'
 import { App } from './App'
 
@@ -22,6 +23,9 @@ const api = vi.hoisted(() => ({
   archive: vi.fn(),
   snooze: vi.fn(),
   markSeen: vi.fn(),
+  repositoryAiActions: vi.fn(),
+  saveRepositoryAiAction: vi.fn(),
+  removeRepositoryAiAction: vi.fn(),
   openT3Item: vi.fn(),
   itemDetails: vi.fn(),
   pullFiles: vi.fn(async () => []),
@@ -98,6 +102,7 @@ beforeEach(() => {
   api.githubCliAccounts.mockResolvedValue(['ann'])
   api.githubCliRepositories.mockResolvedValue([])
   api.t3LinkPrefix.mockResolvedValue(null)
+  api.repositoryAiActions.mockResolvedValue([])
   api.gitStatusStamps.mockResolvedValue([])
   api.repoLabels.mockResolvedValue([])
   api.repoPeople.mockResolvedValue([])
@@ -114,23 +119,110 @@ afterEach(() => vi.useRealTimers())
 
 describe('App with fake data', () => {
   it.each([
-    ['Widgets flicker', fakeIssue.url],
-    ['Add the widget picker', fakePull.url],
-  ] as const)('opens a new T3 composer for %s', async (title, url) => {
+    ['Widgets flicker', fakeIssue.url, 'issue', 'Summarize issue', 'Review changes'],
+    ['Add the widget picker', fakePull.url, 'pull_request', 'Review changes', 'Summarize issue'],
+  ] as const)('opens a new T3 composer from Action with AI for %s', async (title, url, kind, template, otherTemplate) => {
+    const customPrompt = 'Describe the impact.\nList questions for the author.'
+    api.openT3Item.mockResolvedValue(undefined)
+    api.repositoryAiActions.mockResolvedValue([
+      { id: 1, kind, name: 'Describe impact', prompt: customPrompt },
+      { id: 2, kind: kind === 'issue' ? 'pull_request' : 'issue', name: 'Other item type', prompt: 'Not relevant here.' },
+    ])
+    await renderApp()
+    const preview = await openItem(title)
+    fireEvent.click(within(preview).getByRole('button', { name: 'Action with AI' }))
+    const menu = within(screen.getByRole('dialog', { name: 'Action with AI' }))
+    expect(await menu.findByRole('button', { name: 'Describe impact' })).toBeVisible()
+    expect(api.repositoryAiActions).toHaveBeenCalledWith(repo.id)
+    expect(menu.queryByRole('button', { name: otherTemplate })).toBeNull()
+    expect(menu.queryByRole('button', { name: 'Other item type' })).toBeNull()
+    expect(api.openT3Item).not.toHaveBeenCalled()
+
+    await act(async () => { fireEvent.click(menu.getByRole('button', { name: template })) })
+    const templatePrompt = aiActionTemplates.find(action => action.name === template)!.prompt
+    expect(api.openT3Item).toHaveBeenCalledExactlyOnceWith(url, templatePrompt)
+  }, 10_000)
+
+  it('dismisses Action with AI before the panel and keeps the URL-only T3 command', async () => {
     api.openT3Item.mockResolvedValue(undefined)
     await renderApp()
     mod('t')
     expect(api.openT3Item).not.toHaveBeenCalled()
-    const preview = await openItem(title)
-    const button = within(preview).getByRole('button', { name: 'Open in T3' })
-    expect(button).toBeEnabled()
-    fireEvent.click(button)
-    await waitFor(() => expect(api.openT3Item).toHaveBeenNthCalledWith(1, url))
-    await waitFor(() => expect(button).toBeEnabled())
+    const preview = await openItem('Widgets flicker')
+    const button = within(preview).getByRole('button', { name: 'Action with AI' })
+    await act(async () => { fireEvent.click(button) })
+    press('Escape')
+    await waitFor(() => expect(screen.queryByRole('dialog', { name: 'Action with AI' })).toBeNull())
+    expect(panel()).toBeInTheDocument()
+    expect(api.openT3Item).not.toHaveBeenCalled()
+
+    await act(async () => { fireEvent.click(button) })
+    await act(async () => { fireEvent.click(screen.getByRole('button', { name: /Open in T3/ })) })
+    expect(api.openT3Item).toHaveBeenCalledExactlyOnceWith(fakeIssue.url, undefined)
     mod('t', { repeat: true })
     expect(api.openT3Item).toHaveBeenCalledTimes(1)
-    mod('t')
-    await waitFor(() => expect(api.openT3Item).toHaveBeenNthCalledWith(2, url))
+    await act(async () => { mod('t') })
+    expect(api.openT3Item).toHaveBeenNthCalledWith(2, fakeIssue.url, undefined)
+  })
+
+  it('creates, edits and removes a repository AI action from Settings', async () => {
+    let saved: RepositoryAiAction | undefined
+    api.repositoryAiActions.mockImplementation(async (repoId: number) => repoId === repo.id && saved ? [saved] : [])
+    api.saveRepositoryAiAction.mockImplementation(async (_repoId: number, action: Omit<RepositoryAiAction, 'id'>, id?: number) => {
+      saved = { id: id ?? 25, ...action }
+      return saved
+    })
+    api.removeRepositoryAiAction.mockImplementation(async () => { saved = undefined })
+    api.openT3Item.mockResolvedValue(undefined)
+    await renderApp()
+
+    const openActionsSettings = () => {
+      mod(',')
+      fireEvent.click(within(screen.getByRole('navigation', { name: 'Settings sections' })).getByRole('button', { name: 'Repositories' }))
+      fireEvent.click(within(screen.getByRole('region', { name: repo.slug })).getByRole('button', { name: 'AI actions…' }))
+      return within(screen.getByRole('dialog', { name: `AI actions · ${repo.slug}` }))
+    }
+    const backToInbox = async () => {
+      fireEvent.click(screen.getByRole('button', { name: 'Close' }))
+      await waitFor(() => expect(screen.queryByRole('dialog', { name: `AI actions · ${repo.slug}` })).toBeNull())
+      fireEvent.click(screen.getByRole('button', { name: /Back to Inbox/ }))
+    }
+
+    const settings = openActionsSettings()
+    fireEvent.click(await settings.findByRole('button', { name: 'New action' }))
+    fireEvent.change(settings.getByRole('combobox', { name: 'Template' }), { target: { value: 'Review changes' } })
+    expect(settings.getByRole('textbox', { name: 'Name' })).toHaveValue('Review changes')
+    expect(settings.getByRole('combobox', { name: 'Available on' })).toHaveValue('pull_request')
+    expect(settings.getByRole('textbox', { name: 'Prompt' })).toHaveValue(aiActionTemplates.find(action => action.name === 'Review changes')!.prompt)
+    const prompt = 'Review handling of empty results.\nSuggest a test.'
+    fireEvent.change(settings.getByRole('textbox', { name: 'Name' }), { target: { value: 'Check empty results' } })
+    fireEvent.change(settings.getByRole('textbox', { name: 'Prompt' }), { target: { value: prompt } })
+    api.saveRepositoryAiAction.mockRejectedValueOnce('Could not save the AI action. Try again.')
+    fireEvent.click(settings.getByRole('button', { name: 'Save action' }))
+    expect(await settings.findByRole('alert')).toHaveTextContent('Try again.')
+    expect(settings.getByRole('textbox', { name: 'Prompt' })).toHaveValue(prompt)
+    fireEvent.click(settings.getByRole('button', { name: 'Save action' }))
+    await settings.findByRole('button', { name: 'Edit Check empty results' })
+    expect(api.saveRepositoryAiAction).toHaveBeenLastCalledWith(repo.id, { kind: 'pull_request', name: 'Check empty results', prompt }, undefined)
+    await backToInbox()
+
+    const preview = await openItem('Add the widget picker')
+    fireEvent.click(within(preview).getByRole('button', { name: 'Action with AI' }))
+    fireEvent.click(await screen.findByRole('button', { name: 'Check empty results' }))
+    await waitFor(() => expect(api.openT3Item).toHaveBeenCalledWith(fakePull.url, prompt))
+
+    const editor = openActionsSettings()
+    fireEvent.click(await editor.findByRole('button', { name: 'Edit Check empty results' }))
+    expect(editor.getByRole('textbox', { name: 'Prompt' })).toHaveValue(prompt)
+    fireEvent.change(editor.getByRole('combobox', { name: 'Available on' }), { target: { value: 'issue' } })
+    fireEvent.change(editor.getByRole('textbox', { name: 'Prompt' }), { target: { value: 'Check issue details.' } })
+    fireEvent.click(editor.getByRole('button', { name: 'Save action' }))
+    fireEvent.click(await editor.findByRole('button', { name: 'Edit Check empty results' }))
+    expect(api.saveRepositoryAiAction).toHaveBeenLastCalledWith(repo.id, { kind: 'issue', name: 'Check empty results', prompt: 'Check issue details.' }, 25)
+    fireEvent.click(editor.getByRole('button', { name: 'Remove…' }))
+    fireEvent.click(editor.getByRole('button', { name: 'Remove action' }))
+    expect(await editor.findByText('No custom actions yet.')).toBeVisible()
+    expect(api.removeRepositoryAiAction).toHaveBeenCalledWith(repo.id, 25)
   })
 
   it('lists the fake items with the panel closed', async () => {
@@ -503,6 +595,8 @@ describe('Detail panel layout', () => {
   it('opens a board card in the same panel, and ignores draft issue cards', async () => {
     localStorage.setItem('gitdeck.layout', JSON.stringify({ mode: 'board' }))
     localStorage.setItem('gitdeck.project', JSON.stringify({ owner: 'acme', number: 1, title: 'Widgets roadmap', filter: '' }))
+    api.dashboard.mockResolvedValue({ ...fakeDashboard, items: fakeItems.slice(1) })
+    api.repositoryAiActions.mockResolvedValue([{ id: 3, kind: 'issue', name: 'Draft a response', prompt: 'Draft a response to this issue.' }])
     wide = true
     render(<App />)
     const draft = await screen.findByRole('button', { name: /Think about themes/ })
@@ -511,6 +605,9 @@ describe('Detail panel layout', () => {
     fireEvent.click(screen.getByRole('button', { name: /Widgets flicker/ }))
     const open = await waitFor(() => panel()!)
     expect(within(open).getByRole('separator', { name: 'Resize detail panel' })).toBeInTheDocument()
+    fireEvent.click(within(open).getByRole('button', { name: 'Action with AI' }))
+    expect(await screen.findByRole('button', { name: 'Draft a response' })).toBeVisible()
+    expect(api.repositoryAiActions).toHaveBeenCalledWith(repo.id)
   })
 
   it('shows the project as a board or a timeline from the sidebar, keeping the filter', async () => {

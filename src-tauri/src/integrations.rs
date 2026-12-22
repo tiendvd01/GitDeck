@@ -98,15 +98,19 @@ const WORKFLOW: &str = "gitdeck-session";
 const WORKFLOW_FILE: &str = "gitdeck-session.ts";
 const WORKFLOW_SOURCE: &str = include_str!("../t3/gitdeck-session.ts");
 
-pub fn new_thread_link(item_url: &str) -> Result<String> {
+pub fn new_thread_link(item_url: &str, prompt: Option<&str>) -> Result<String> {
     let (repo, _) = crate::details::parse_item_url(item_url)?;
     let mut item = reqwest::Url::parse(item_url.trim())?;
     item.set_query(None);
     item.set_fragment(None);
+    let draft = match prompt.map(str::trim) {
+        Some(prompt) if !prompt.is_empty() => format!("{prompt}\n\n{item}"),
+        _ => item.to_string(),
+    };
     let mut link = reqwest::Url::parse("t3code://new")?;
     link.query_pairs_mut()
         .append_pair("repo", &repo)
-        .append_pair("prompt", item.as_str());
+        .append_pair("prompt", &draft);
     Ok(link.into())
 }
 
@@ -917,15 +921,25 @@ mod tests {
     fn opens_a_new_t3_composer_with_the_repository_and_github_item() -> Result<()> {
         for path in ["issues/2", "pull/6"] {
             let item = format!("https://github.com/tiendvd01/herdsman/{path}");
-            let link = reqwest::Url::parse(&new_thread_link(&format!("{item}?ignored=1#comment"))?)?;
-            assert_eq!(link.scheme(), "t3code");
-            assert_eq!(link.host_str(), Some("new"));
-            assert_eq!(
-                link.query_pairs().into_owned().collect::<Vec<_>>(),
-                vec![("repo".into(), "tiendvd01/herdsman".into()), ("prompt".into(), item)]
-            );
+            let input = format!("{item}?ignored=1#comment");
+            let prompt = "Tóm tắt thay đổi & kiểm tra C++\nGhi chú #1? Kết quả = 100%";
+            for (action, expected) in [
+                (None, item.clone()),
+                (Some(prompt), format!("{prompt}\n\n{item}")),
+            ] {
+                let link = reqwest::Url::parse(&new_thread_link(&input, action)?)?;
+                assert_eq!(link.scheme(), "t3code");
+                assert_eq!(link.host_str(), Some("new"));
+                assert_eq!(
+                    link.query_pairs().into_owned().collect::<Vec<_>>(),
+                    vec![
+                        ("repo".into(), "tiendvd01/herdsman".into()),
+                        ("prompt".into(), expected),
+                    ]
+                );
+            }
         }
-        assert!(new_thread_link("https://example.com/tiendvd01/herdsman/issues/2").is_err());
+        assert!(new_thread_link("https://example.com/tiendvd01/herdsman/issues/2", None).is_err());
         Ok(())
     }
 

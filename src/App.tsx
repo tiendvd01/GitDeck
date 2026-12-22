@@ -520,17 +520,17 @@ export function App() {
     } catch (error) { setNotice({ message: errorText(error), error: true }) }
   }
 
-  async function openT3Item(url: string) {
+  async function openT3Item(url: string, prompt?: string) {
     if (launchLock.current) return
     launchLock.current = true
     setPending(true)
     try {
-      await api.openT3Item(url)
+      await api.openT3Item(url, prompt)
     } catch (error) {
       setNotice({ message: errorText(error), error: true })
     } finally { launchLock.current = false; setPending(false) }
   }
-  const launchPreviewInT3 = () => { if (preview) void openT3Item(preview.subject.url) }
+  const launchPreviewInT3 = (prompt?: string) => { if (preview) void openT3Item(preview.subject.url, prompt) }
 
   const snoozeCurrent = () => {
     setPanelOpen(true)
@@ -775,6 +775,7 @@ export function App() {
     setPanelOpen(true)
   }
   const previewPane = (compact: boolean) => preview && <Inspector key={`${login ?? ''}:${preview.subject.url}`} subject={preview.subject} info={preview.info} compact={compact}
+    repositoryId={preview.info?.item.repositoryId ?? data.repositories.find(repo => repo.slug === preview.subject.repo.toLowerCase())?.id}
     expanded={expanded} onToggleExpand={() => setExpanded(!expanded)}
     pending={pending} snoozeOpen={snoozeOpen} onSnoozeOpenChange={setSnoozeOpen}
     onTriage={action => { if (preview.info) void triage(preview.info, action) }}

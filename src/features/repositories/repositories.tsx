@@ -1,9 +1,11 @@
-import { FolderGit2, FolderPlus, GitBranch, Link2, RefreshCw, Trash } from 'lucide-react'
-import type { GitStatus, Repository } from '@/api'
+import { useState } from 'react'
+import { FolderGit2, FolderPlus, GitBranch, Link2, RefreshCw, Sparkles, Trash } from 'lucide-react'
+import { desktop, type GitStatus, type Repository } from '@/api'
 import { EmptyState } from '@/components/shared/empty-state'
 import { Notice } from '@/components/shared/notice'
 import { Button } from '@/components/ui/button'
 import { relativeTime } from '@/lib/format'
+import { RepositoryAiActionsDialog } from './ai-actions-dialog'
 import { GitStatusPanel } from './git-status'
 
 export function AddRepositoryButtons({ onAddFolder, onConnect, adding, size = 'default' }: {
@@ -32,6 +34,8 @@ export function Repositories({ repositories, gitStatuses, gitChecking, onRefresh
   onCheckout: (repo: Repository, unlink?: boolean) => void
   onRemove: (repo: Repository) => void
 }) {
+  const [aiActionsRepoId, setAiActionsRepoId] = useState<number | null>(null)
+  const aiActionsRepo = repositories.find(repo => repo.id === aiActionsRepoId)
   if (!repositories.length) return <div className="mt-6 rounded-lg border border-dashed">
     <EmptyState icon={FolderGit2} title="Add your first project" description="Choose a local Git folder with a GitHub remote, or connect a repository by name.">
       <AddRepositoryButtons adding={adding} onAddFolder={onAddFolder} onConnect={() => onConnect()} />
@@ -51,6 +55,7 @@ export function Repositories({ repositories, gitStatuses, gitChecking, onRefresh
         </div>
         <Button size="sm" disabled={syncing} onClick={() => onSync(repo.id)}><RefreshCw size={12} /> Sync</Button>
         <Button size="sm" onClick={() => onConnect(repo)}>Connection…</Button>
+        <Button size="sm" disabled={!desktop} onClick={() => setAiActionsRepoId(repo.id)}><Sparkles size={12} aria-hidden="true" /> AI actions…</Button>
         <Button size="sm" className="text-destructive" onClick={() => onRemove(repo)}><Trash size={12} /> Remove repository…</Button>
       </div>
       <div className="flex flex-wrap items-center gap-2.5 pl-11">
@@ -65,5 +70,6 @@ export function Repositories({ repositories, gitStatuses, gitChecking, onRefresh
       {repo.checkoutPath && <div className="pl-11"><GitStatusPanel status={gitStatuses[repo.id]} checking={!!gitChecking[repo.id]} onRefresh={() => onRefreshGit(repo.id)} /></div>}
       {repo.syncError && <div className="pl-11"><Notice notice={{ message: repo.syncError, error: true }} /></div>}
     </section>)}
+    {aiActionsRepo && <RepositoryAiActionsDialog key={aiActionsRepo.id} repo={aiActionsRepo} onClose={() => setAiActionsRepoId(null)} />}
   </div>
 }
