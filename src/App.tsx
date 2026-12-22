@@ -118,13 +118,14 @@ export function App() {
   const detailPanel = useRef<HTMLElement>(null)
   const syncQueue = useRef<Promise<void> | null>(null)
   const foregroundSyncs = useRef(0)
-  const removalVersion = useRef(0)
+  const dashboardVersion = useRef(0)
   const launchLock = useRef(false)
   const syncStarted = useRef(false)
   /** When the last sync of any kind ended; the background schedule counts from it. */
   const lastSyncAt = useRef(0)
   /** Items the user marked unread while open; they stay unread until another item is opened. */
   const keepUnread = useRef(new Set<number>())
+  const markingRead = useRef(new Map<number, Promise<ItemTriage>>())
   const goPending = useRef(0)
   /** Items checked in the list for a batch action. */
   const [checked, setChecked] = useState<Set<number>>(() => new Set())
@@ -158,6 +159,8 @@ export function App() {
     }
     return data.items.map(item => describe(item, repositories.get(item.repositoryId), triage.get(item.id), login, now, notified.get(item.url)))
   }, [data.items, data.triage, data.notifications, repositories, login, now])
+  const unreadNotifications = useMemo(() => new Set(infos.filter(info =>
+    info.event && inView(info, 'notifications')).map(info => info.item.id)), [infos])
   const infoById = useMemo(() => new Map(infos.map(info => [info.item.id, info])), [infos])
   const current = selected === null ? undefined : infoById.get(selected)
   const preview: { subject: PreviewSubject; info?: ItemInfo } | null = current ? { subject: { ...current.item, repo: current.repo?.slug ?? '' }, info: current }
@@ -169,14 +172,15 @@ export function App() {
     const result = Object.fromEntries(Object.keys(inboxViews).map(key => [key, { total: 0, unread: 0 }])) as Record<InboxView, ViewCount>
     for (const info of infos) {
       if (mode === 'list' && appliedRepositoryIds.size && !appliedRepositoryIds.has(info.item.repositoryId)) continue
+      const unread = unreadNotifications.has(info.item.id)
       for (const key of Object.keys(inboxViews) as InboxView[]) {
         if (!inView(info, key) || (usesStatus(key) && !isOpen(info.item))) continue
         result[key].total += 1
-        if (key === 'notifications' ? info.event : info.unread) result[key].unread += 1
+        if (unread) result[key].unread += 1
       }
     }
     return result
-  }, [infos, mode, appliedRepositoryIds])
+  }, [infos, mode, appliedRepositoryIds, unreadNotifications])
   const repoCounts = useMemo(() => {
     const result = new Map<number, number>()
     for (const info of infos) if (inView(info, 'all') && isOpen(info.item)) result.set(info.item.repositoryId, (result.get(info.item.repositoryId) ?? 0) + 1)
@@ -227,9 +231,13 @@ export function App() {
 
   const refresh = useCallback(async () => {
     if (!desktop) return
-    const version = removalVersion.current
-    const snapshot = await api.dashboard()
-    if (version === removalVersion.current) setData(snapshot)
+    let version: number
+    let snapshot: Dashboard
+    do {
+      version = dashboardVersion.current
+      snapshot = await api.dashboard()
+    } while (version !== dashboardVersion.current)
+    setData(snapshot)
   }, [])
 
   const checkCli = useCallback(async (removed?: string) => {
@@ -284,10 +292,13 @@ export function App() {
 
     // Keep foreground requests that arrive during a background sync.
     const task = (syncQueue.current ?? Promise.resolve()).then(async () => {
-      const version = removalVersion.current
+      const version = dashboardVersion.current
       try {
         const result = await api.sync(repoId, background)
-        if (version !== removalVersion.current) return
+        if (version !== dashboardVersion.current) {
+          await refresh()
+          return
+        }
         setData(result)
         const failures = result.repositories.filter(repo => (repoId === null || repo.id === repoId) && repo.syncError)
         if (!quiet) setNotice(failures.length
@@ -309,7 +320,7 @@ export function App() {
       }
       lastSyncAt.current = Date.now()
     }
-  }, [])
+  }, [refresh])
 
   useEffect(() => {
     if (!desktop) return
@@ -357,16 +368,26 @@ export function App() {
   useEffect(() => { if (!hasPreview) setPanelOpen(false) }, [hasPreview])
 
   const applyTriage = useCallback((entry: ItemTriage) => {
+    // A snapshot requested before this write may still contain the previous state.
+    dashboardVersion.current++
     setData(current => ({ ...current, triage: [...current.triage.filter(other => other.itemId !== entry.itemId), entry] }))
   }, [])
 
-  // An item shown in the inspector for a moment counts as read, as does a snooze that ended.
-  const unseen = inspectorShown && current && (current.unread || current.snoozeEnded) && !keepUnread.current.has(current.item.id) ? current.item : null
+  const markRead = useCallback((id: number) => {
+    const pending = markingRead.current.get(id)
+    if (pending) return pending
+    const request = api.markSeen(id, true).finally(() => markingRead.current.delete(id))
+    markingRead.current.set(id, request)
+    return request
+  }, [])
+
+  // Opening the inspector reads the item and acknowledges a snooze that has ended.
+  const unseen = !settingsPage && inspectorShown && current && (current.unread || current.snoozeEnded) && !keepUnread.current.has(current.item.id) ? current : undefined
+  const unseenId = unseen?.item.id
   useEffect(() => {
-    if (!unseen || !desktop) return
-    const timer = window.setTimeout(() => { void api.markSeen(unseen.id, true).then(applyTriage, () => {}) }, 600)
-    return () => window.clearTimeout(timer)
-  }, [unseen?.id, unseen?.updatedAt, applyTriage])
+    if (unseenId === undefined || !desktop) return
+    void markRead(unseenId).then(applyTriage, () => {})
+  }, [unseenId, unseen?.item.updatedAt, unseen?.triage?.seenAt, markRead, applyTriage])
 
   /** ⌘R and the sync button: sync repositories, and reload the project when the board is shown. */
   const syncAll = () => {
@@ -390,17 +411,17 @@ export function App() {
     const results = await Promise.allSettled(infos.map(({ item }) => action.type === 'pin' ? api.pin(item.id, action.value)
       : action.type === 'archive' ? api.archive(item.id, action.value)
         : action.type === 'snooze' ? api.snooze(item.id, action.until)
-          : api.markSeen(item.id, action.value)))
+          : action.value ? markRead(item.id) : api.markSeen(item.id, false)))
     const done: { info: ItemInfo; next: ItemTriage }[] = []
     results.forEach((result, index) => { if (result.status === 'fulfilled') done.push({ info: infos[index], next: result.value }) })
     if (done.length) {
       const leaving = new Set<number>()
-      for (const { info: { item, repo }, next } of done) {
+      for (const { info: { item, repo, notifications }, next } of done) {
         if (action.type === 'seen') {
           if (action.value) keepUnread.current.delete(item.id)
           else keepUnread.current.add(item.id)
         }
-        if (!inView(describe(item, repo, next, login, now), view)) leaving.add(item.id)
+        if (!inView(describe(item, repo, next, login, now, notifications), view)) leaving.add(item.id)
       }
       // When the selected item leaves the list, the selection moves on to its nearest neighbor that stays, as in Mail.
       if (mode === 'list' && selected !== null && leaving.has(selected)) {
@@ -464,7 +485,7 @@ export function App() {
         const { repo } = modal
         if (!desktop) throw new Error('Open the GitDeck desktop app to remove a repository.')
         const result = await api.removeRepository(repo.id)
-        removalVersion.current++
+        dashboardVersion.current++
         setData(result)
         setLayout(current => ({ repositorySlugs: current.repositorySlugs.filter(slug => slug !== repo.slug) }))
         if (current?.item.repositoryId === repo.id) {
@@ -603,10 +624,13 @@ export function App() {
   }
   useEffect(() => api.onMenu(id => { if (!document.querySelector(openDialog)) runCommand.current(id, 'menu') }), [])
 
-  const badge = useMemo(() => infos.filter(info => info.event && inView(info, 'notifications')).length, [infos])
+  const badge = unreadNotifications.size
   useEffect(() => { if (desktop) void api.setBadge(badge).catch(() => {}) }, [badge])
-  // A notification poll raised events and synced their repositories.
-  useEffect(() => api.onNotified(() => void refresh().catch(() => {})), [refresh])
+  useEffect(() => api.onNotified(() => {
+    // Older snapshots may contain events from before a settings or account change.
+    dashboardVersion.current++
+    void refresh().catch(() => {})
+  }), [refresh])
   /** The URL of the item a clicked notification or tray menu item asks for, until the item is loaded. */
   const [wanted, setWanted] = useState<string | null>(null)
   useEffect(() => api.onOpenItem(setWanted), [])
@@ -742,7 +766,7 @@ export function App() {
   }
 
   const listCount = listed.length
-  const listUnread = useMemo(() => listed.reduce((total, info) => total + Number(view === 'notifications' ? !!info.event : info.unread), 0), [listed, view])
+  const listUnread = useMemo(() => listed.reduce((total, info) => total + Number(info.unread), 0), [listed])
   const title = mode === 'board' ? project.selection?.title ?? 'Board' : inboxViews[view].title
   const subtitle = mode === 'list' && filteringItems ? 'Filtering items…'
     : isSyncing || isBackgroundSyncing ? 'Syncing repositories…' : !isLoaded ? 'Loading…'

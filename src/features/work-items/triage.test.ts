@@ -269,4 +269,16 @@ describe('notification events', () => {
     expect(reason(merged).label).toBe('PR merged')
     expect(inView(merged, 'notifications')).toBe(true)
   })
+  it('counts a notification by someone else even after newer activity by you', () => {
+    const events = [{ ...notified('reopened', '2026-03-10T11:00:00Z'), actor: 'ANN' }, notified('mention')]
+    const reportedAt = (seenAt: string) => describeItem(item(), repo, triage({ seenAt }), 'Ann', NOW, events)
+    expect(reportedAt('2026-03-10T09:00:00Z')).toMatchObject({ event: 'mention', unread: true })
+    expect(reportedAt('2026-03-10T10:00:00Z')).toMatchObject({ event: undefined, unread: false })
+  })
+  it('uses the same row state in Notifications after a regular work item update', () => {
+    const updated = withEvent('mention', { seenAt: '2026-03-10T10:00:00Z' }, { updatedAt: '2026-03-10T11:00:00Z' })
+    expect(updated.event).toBeUndefined()
+    expect(groupItems([updated], 'notifications')[0].items[0]).toBe(updated)
+    expect(updated.unread).toBe(true)
+  })
 })

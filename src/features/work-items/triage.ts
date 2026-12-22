@@ -80,13 +80,15 @@ export type ItemInfo = {
 export function describe(item: WorkItem, repo: Repository | undefined, triage: ItemTriage | undefined, login: string | null, now: string, notifications: readonly NotifiedThread[] = []): ItemInfo {
   const me = login?.toLowerCase()
   const latest = notifications[0]
-  const event = latest && (!triage?.seenAt || latest.updatedAt > triage.seenAt) ? latest.event : undefined
+  const seenAt = triage?.seenAt
+  const event = me ? notifications.find(({ actor, updatedAt }) =>
+    actor && actor.toLowerCase() !== me && (!seenAt || updatedAt > seenAt))?.event : undefined
   return {
     item,
     repo,
     triage,
     pinned: !!triage?.pinnedAt,
-    unread: !!event || !triage?.seenAt || item.updatedAt > triage.seenAt,
+    unread: !!event || !seenAt || item.updatedAt > seenAt,
     archived: !!triage?.archivedAt && item.updatedAt <= triage.archivedAt && (!latest || latest.updatedAt <= triage.archivedAt),
     snoozed: !!triage?.snoozedUntil && triage.snoozedUntil > now,
     snoozeEnded: !!triage?.snoozedUntil && triage.snoozedUntil <= now,
@@ -216,7 +218,7 @@ export function groupItems(items: ItemInfo[], view: InboxView, sort: WorkSort = 
   }
   if (view === 'archived') return [{ id: 'archived', title: 'Archived', items: [...items].sort(order) }]
   if (view === 'notifications') {
-    const recent = items.map(info => ({ ...info, unread: !!info.event })).sort((a, b) =>
+    const recent = [...items].sort((a, b) =>
       sort === defaultFilters.sort
         ? b.notifications[0].updatedAt.localeCompare(a.notifications[0].updatedAt) || order(a, b)
         : order(a, b))

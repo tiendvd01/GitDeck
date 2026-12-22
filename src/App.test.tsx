@@ -2,7 +2,7 @@ import { act, fireEvent, render, screen, waitFor, within } from '@testing-librar
 import userEvent from '@testing-library/user-event'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { aiActionTemplates } from '@/features/repositories/ai-actions'
-import type { Dashboard, ItemDetails, ItemTriage, Repository, RepositoryAiAction, WorkItem } from '@/api'
+import type { Dashboard, ItemDetails, ItemTriage, NotifiedEvent, Repository, RepositoryAiAction, WorkItem } from '@/api'
 import { fakeBoard, fakeIssue, fakePull } from '@/test/fixtures'
 import { App } from './App'
 
@@ -513,15 +513,19 @@ describe('Opening and closing the detail panel', () => {
     expect(api.markSeen).not.toHaveBeenCalled()
   })
 
-  it('marks an unread item read after it has been shown in the panel for 600ms', async () => {
-    vi.useFakeTimers({ shouldAdvanceTime: true })
+  it('marks an unread item read immediately when shown in the panel', async () => {
     await renderApp()
-    await openItem('Widgets flicker')
-    await act(async () => { vi.advanceTimersByTime(700) })
+    fireEvent.click(row('Widgets flicker'))
     expect(api.markSeen).toHaveBeenCalledWith(1, true)
+    await waitFor(() => expect(row('Widgets flicker')).not.toHaveTextContent('Unread:'))
   })
 
   it('follows the selection with j while open', async () => {
+    const newest = { ...fakeItems[0], updatedAt: '2026-01-04T00:00:00Z' }
+    const dashboard = { ...fakeDashboard, items: [newest, ...fakeItems.slice(1)] }
+    api.dashboard.mockResolvedValue(dashboard)
+    api.sync.mockResolvedValue(dashboard)
+    api.markSeen.mockResolvedValueOnce({ ...seen(newest.id), seenAt: newest.updatedAt })
     await renderApp()
     const open = await openItem('Widgets flicker')
     press('j')
@@ -1239,6 +1243,84 @@ describe('Pull request status', () => {
 })
 
 describe('Notifications', () => {
+  it('marks an item read once across Inbox tabs and updates the notification badges', async () => {
+    const updatedAt = '2026-01-04T00:00:00Z'
+    const notifications = fakeItems.slice(0, 2).map((work): Dashboard['notifications'][number] => ({
+      eventId: `mention-${work.id}`, url: work.url, repo: repo.slug, number: work.number, title: work.title,
+      event: 'mention', actor: 'bob', updatedAt,
+    }))
+    const dashboard = { ...fakeDashboard, notifications }
+    api.dashboard.mockResolvedValue(dashboard)
+    api.sync.mockResolvedValue(dashboard)
+    api.markSeen.mockImplementation(async (id: number) => ({ ...seen(id), seenAt: updatedAt }))
+    await renderApp()
+
+    const nav = within(sidebar()!)
+    const inbox = nav.getByRole('button', { name: /^All/ })
+    const activity = nav.getByRole('button', { name: /^Notifications/ })
+    expect(await within(activity).findByLabelText('2 unread')).toBeVisible()
+    fireEvent.click(activity)
+    const issueActions = within(screen.getByRole('group', { name: 'Actions for Widgets flicker' }))
+    fireEvent.click(issueActions.getByRole('button', { name: 'Mark as read' }))
+    expect(await within(inbox).findByLabelText('1 unread')).toBeVisible()
+    expect(within(activity).getByLabelText('1 unread')).toBeVisible()
+    expect(api.setBadge).toHaveBeenLastCalledWith(1)
+    expect(row(fakeItems[0].title)).not.toHaveTextContent('Unread:')
+
+    fireEvent.click(inbox)
+    expect(row(fakeItems[0].title)).not.toHaveTextContent('Unread:')
+    await openItem(fakeItems[0].title)
+    expect(api.markSeen).toHaveBeenCalledTimes(1)
+
+    await openItem(fakeItems[1].title)
+    await waitFor(() => expect(api.setBadge).toHaveBeenLastCalledWith(0))
+    fireEvent.click(activity)
+    expect(row(fakeItems[1].title)).not.toHaveTextContent('Unread:')
+    expect(activity).toHaveTextContent(/^Notifications$/)
+    expect(api.markSeen.mock.calls).toEqual([[1, true], [2, true]])
+  })
+
+  it('counts only unread notifications for the repositories selected in the sidebar', async () => {
+    const gadgets = { ...repo, id: 2, slug: 'acme/gadgets', webUrl: 'https://github.com/acme/gadgets' }
+    const gadgetPull = {
+      ...item(4, 'pull_request', 9, 'Fix gadgets', `${gadgets.webUrl}/pull/9`), repositoryId: gadgets.id,
+      requestedReviewers: ['ann'],
+    }
+    const event = (work: WorkItem, repo: Repository, event: NotifiedEvent, updatedAt = '2026-01-03T00:00:00Z') => ({
+      eventId: `${work.id}:${event}`, event, actor: 'bob', updatedAt,
+      url: work.url, title: work.title, repo: repo.slug, number: work.number,
+    })
+    const dashboard: Dashboard = {
+      ...fakeDashboard, repositories: [repo, gadgets], items: [...fakeItems, gadgetPull],
+      notifications: [
+        event(fakeItems[0], repo, 'mention'),
+        event(fakeItems[1], repo, 'comment'),
+        event(gadgetPull, gadgets, 'review_requested'),
+        event(gadgetPull, gadgets, 'review_commented'),
+      ],
+    }
+    api.dashboard.mockResolvedValue(dashboard)
+    api.sync.mockResolvedValue(dashboard)
+    await renderApp()
+    const nav = within(sidebar()!)
+    const all = () => within(nav.getByRole('button', { name: /^All/ }))
+    const pulls = () => within(nav.getByRole('button', { name: /^Pull requests/ }))
+    expect(await all().findByLabelText('2 unread')).toBeVisible()
+    fireEvent.click(nav.getByRole('button', { name: /^widgets/ }))
+    expect(await all().findByLabelText('1 unread')).toBeVisible()
+    expect(pulls().queryByLabelText(/unread/)).toBeNull()
+    fireEvent.click(nav.getByRole('button', { name: /^gadgets/ }))
+    expect(await all().findByLabelText('2 unread')).toBeVisible()
+    fireEvent.click(nav.getByRole('button', { name: /^widgets/ }))
+    expect(await all().findByLabelText('1 unread')).toBeVisible()
+    expect(pulls().getByLabelText('1 unread')).toBeVisible()
+
+    await openItem(gadgetPull.title)
+    await waitFor(() => expect(all().queryByLabelText(/unread/)).toBeNull())
+    fireEvent.click(nav.getByRole('button', { name: 'Clear repository filter' }))
+    expect(await all().findByLabelText('1 unread')).toBeVisible()
+  })
+
   it('names the event on the row, counts it on the app icon and opens the item a notification asks for', async () => {
     const mention = { eventId: 'mention', url: fakeIssue.url, repo: 'acme/widgets', number: 7, title: 'Widgets flicker',
       event: 'mention' as const, actor: 'bob', updatedAt: '2026-01-03T00:00:00Z' }
@@ -1278,7 +1360,8 @@ describe('Notifications', () => {
     api.sync.mockResolvedValue(notified)
     wide = true
     render(<App />)
-    fireEvent.click(within(sidebar()!).getByRole('button', { name: /^Notifications/ }))
+    const notifications = within(sidebar()!).getByRole('button', { name: /^Notifications/ })
+    fireEvent.click(notifications)
     expect(await within(list()).findByText(merged.title)).toBeVisible()
     const pull = within(row(merged.title)!)
     for (const text of ['PR merged', 'Review requested', 'Changes requested', 'New comment', '@bob', '@dee', '@sam', '@lee']) {
@@ -1286,6 +1369,7 @@ describe('Notifications', () => {
     }
     expect(within(row(closed.title)!).getByText('Issue closed')).toBeVisible()
     expect(within(row(closed.title)!).getByText('@alice')).toBeVisible()
+    expect(await within(notifications).findByLabelText('2 unread')).toBeVisible()
     await waitFor(() => expect(api.setBadge).toHaveBeenLastCalledWith(2))
   })
 

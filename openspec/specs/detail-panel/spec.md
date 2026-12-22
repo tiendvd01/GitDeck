@@ -193,11 +193,11 @@ Panel đang mở SHALL phủ lên list hoặc board và giữ nguyên độ rộ
 
 ### Requirement: Item hiện trong panel được tính là đã đọc
 
-Một item đã sync SHALL được đánh dấu đã đọc sau khi hiện trong panel đang mở hoặc đang phóng to một lúc (600 mili giây). Chọn một item khi panel đang đóng SHALL NOT đánh dấu nó đã đọc. Item mà người dùng đánh dấu chưa đọc trong lúc nó đang hiện SHALL vẫn là chưa đọc cho tới khi một item khác được hiện.
+Một item đã sync SHALL được đánh dấu đã đọc ngay khi hiện trong panel đang mở hoặc đang phóng to. Trạng thái đã đọc dùng chung giữa các tab và cập nhật cả số thông báo chưa đọc. Chọn một item khi panel đang đóng SHALL NOT đánh dấu nó đã đọc. Item mà người dùng đánh dấu chưa đọc trong lúc nó đang hiện SHALL vẫn là chưa đọc cho tới khi một item khác được hiện.
 
 #### Scenario: Hiện trong panel
 
-- **WHEN** một item chưa đọc nằm trong panel đang mở được 600 mili giây
+- **WHEN** một item chưa đọc xuất hiện trong panel
 - **THEN** nó được đánh dấu đã đọc
 
 #### Scenario: Chọn khi panel đóng

@@ -66,15 +66,13 @@ function WorkRow({ info, selected, checked, onSelect, onCheck, onTriage, showNot
 }) {
   const { item, repo, unread, pinned } = info
   const [snoozeOpen, setSnoozeOpen] = useState(false)
-  // Unread rows are tinted and bold rather than marked with a dot, so every row lines up the same.
   return <div className={cn('group/row relative flex border-b border-border-subtle',
-    selected ? 'bg-selection' : checked ? 'bg-accent'
-      : unread ? 'bg-[color-mix(in_oklab,var(--primary)_8%,var(--background))] hover:bg-accent' : 'bg-background hover:bg-accent')}>
+    selected ? 'bg-selection' : checked ? 'bg-accent' : 'bg-background hover:bg-accent')}>
     <label className="flex shrink-0 cursor-pointer items-start py-2.5 pr-1 pl-2.5">
       <Checkbox className="mt-px" aria-label={`Select ${item.title}`} checked={checked} onChange={onCheck} />
     </label>
     <button type="button" data-item-id={item.id} aria-current={selected || undefined} onClick={onSelect}
-      className={cn('group flex min-w-0 flex-1 gap-[9px] py-2.5 pr-3.5 pl-1 text-left outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset',
+      className={cn('group flex min-w-0 flex-1 gap-[9px] py-2.5 pr-9 pl-1 text-left outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset',
         // While the actions show, the text stops short of them instead of running underneath.
         'group-focus-within/row:pr-32 group-hover/row:pr-32', snoozeOpen && 'pr-32')}>
       <span className="shrink-0 pt-px"><WorkKindIcon item={item} /></span>
@@ -96,6 +94,8 @@ function WorkRow({ info, selected, checked, onSelect, onCheck, onTriage, showNot
             title={new Date(event.updatedAt).toLocaleString()}>{shortTime(event.updatedAt)}</time>
         </span>)}
       </span>
+      {unread && <span aria-hidden="true" className={cn('pointer-events-none absolute top-1/2 right-4 size-[7px] -translate-y-1/2 rounded-full bg-primary',
+        'group-hover/row:hidden group-focus-within/row:hidden', snoozeOpen && 'hidden')} />}
     </button>
     <div role="group" aria-label={`Actions for ${item.title}`}
       className={cn('absolute top-1/2 right-2 hidden -translate-y-1/2 items-center gap-0.5 group-focus-within/row:flex group-hover/row:flex', snoozeOpen && 'flex')}>

@@ -37,8 +37,9 @@ function SidebarItem({ icon: Icon, label, selected, onClick, title, collapsed, c
   </button>
 }
 
-function Count({ count }: { count: ViewCount }) {
+function Count({ count, unreadOnly = false }: { count: ViewCount; unreadOnly?: boolean }) {
   if (count.unread) return <Badge variant="count" aria-label={`${count.unread} unread`}>{count.unread}</Badge>
+  if (unreadOnly) return null
   return <span className="text-xs text-muted-foreground tabular-nums group-aria-[current=page]:text-foreground">{count.total || ''}</span>
 }
 
@@ -103,7 +104,7 @@ export function WorkspaceSidebar({ view, onView, savedViews, onSavedView, board,
           const needsLogin = (key === 'assigned' || key === 'created' || key === 'reviews') && !login
           return <SidebarItem key={key} icon={entry.icon} label={entry.title} collapsed={collapsed} selected={!board.selected && !savedShown && view === key} onClick={() => onView(key)}
             title={needsLogin ? 'Sign in with the GitHub CLI to use this view' : entry.description}>
-            <Count count={key === 'snoozed' || key === 'archived' ? { total: counts[key].total, unread: 0 } : counts[key]} />
+            <Count count={key === 'snoozed' || key === 'archived' ? { total: counts[key].total, unread: 0 } : counts[key]} unreadOnly={key === 'notifications'} />
           </SidebarItem>
         })}
       </div>
