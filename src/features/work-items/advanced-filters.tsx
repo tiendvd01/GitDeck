@@ -66,7 +66,7 @@ export function AdvancedFilters({ id, items, repositories, login, statusApplies,
       actions={draft => {
         const changed = draft.trim() !== serializedQuery
         return <Button className="h-8" disabled={invalidRange && !changed} onClick={() => onSearchGitHub(changed ? draft : '')}>
-          <ExternalLink aria-hidden="true" /> Search on GitHub
+          <ExternalLink size={13} aria-hidden="true" />Search on GitHub
         </Button>
       }} />
   </div>
