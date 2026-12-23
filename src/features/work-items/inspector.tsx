@@ -574,6 +574,8 @@ export function Inspector({ subject, info, login, repositoryId, compact = false,
   const [busy, setBusy] = useState(false)
   const [dialog, setDialog] = useState<'merge' | 'changes' | { status: PlanningStatus } | null>(null)
   const [dialogError, setDialogError] = useState('')
+  /** The method chosen in the Merge dialog. A sync that lands meanwhile has the details read again and the dialog drawn anew. */
+  const mergeMethod = useRef<string>()
   const [scrolled, setScrolled] = useState(false)
   const collapsible = useRef<HTMLDivElement>(null)
   // The snooze menu needs its button, so an open menu brings the full header back.
@@ -652,7 +654,7 @@ export function Inspector({ subject, info, login, repositoryId, compact = false,
     setDialogError('')
     if (await change(run, done, setDialogError, dialog === 'merge' ? 'merged' : undefined)) setDialog(null)
   }
-  const openDialog = (next: NonNullable<typeof dialog>) => { setDialogError(''); setDialog(next) }
+  const openDialog = (next: NonNullable<typeof dialog>) => { setDialogError(''); mergeMethod.current = undefined; setDialog(next) }
   const approve = () => void change(id => api.reviewPull(id, 'APPROVE'), 'Pull request approved.')
   const setOpen = (open: boolean) => void change(id => api.setOpen(id, subject.kind, open), `${isPull ? 'Pull request' : 'Issue'} ${open ? 'reopened' : 'closed'}.`)
   const selectIssueStatus = (status: PlanningStatus) => {
@@ -934,7 +936,7 @@ export function Inspector({ subject, info, login, repositoryId, compact = false,
           <TriangleAlert size={13} className="shrink-0" aria-hidden="true" />{unfinishedChecks(checks)}
         </p>}
         <FormField label="Merge method">
-          <NativeSelect name="method">{pull.mergeMethods.map(method => <option key={method} value={method}>{mergeMethodNames[method]}</option>)}</NativeSelect>
+          <NativeSelect name="method" defaultValue={mergeMethod.current} onChange={event => { mergeMethod.current = event.target.value }}>{pull.mergeMethods.map(method => <option key={method} value={method}>{mergeMethodNames[method]}</option>)}</NativeSelect>
         </FormField>
       </FormDialog>}
       {dialog === 'changes' && <FormDialog key="changes" title="Request changes" submitLabel="Request changes" busyLabel="Sending…" busy={busy} error={dialogError}

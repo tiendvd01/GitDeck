@@ -722,6 +722,26 @@ describe('merge', () => {
     expect(screen.getByText('Merged')).toBeVisible()
   })
 
+  it('keeps the chosen method when a sync lands while the dialog is open', async () => {
+    let answer!: (details: ItemDetails) => void
+    api.itemDetails.mockResolvedValueOnce(pullIn('open')).mockImplementationOnce(() => new Promise<ItemDetails>(resolve => { answer = resolve }))
+    const { user, sync } = showSynced(pullIn('open'))
+    await loaded()
+    await user.click(screen.getByRole('button', { name: 'Merge' }))
+    const method = () => screen.findByRole('combobox', { name: 'Merge method' })
+    await user.selectOptions(await method(), 'Squash and merge')
+    sync({ labels: ['ui'] })
+    await waitFor(() => expect(dialog('Merge pull request')).toBeNull())
+    answer(pullIn('open'))
+    expect(await method()).toHaveDisplayValue('Squash and merge')
+
+    // Opened again, it starts at the first method the repository allows.
+    await user.click(within(dialog('Merge pull request')!).getByRole('button', { name: 'Cancel' }))
+    await waitFor(() => expect(dialog('Merge pull request')).toBeNull())
+    await user.click(screen.getByRole('button', { name: 'Merge' }))
+    expect(await method()).toHaveDisplayValue('Create a merge commit')
+  })
+
   it('keeps the dialog open with the error when GitHub refuses', async () => {
     api.mergePull.mockRejectedValueOnce(new Error('GitHub: Required status check "test" is failing'))
     const { user, onNotice, onChanged } = showLoaded(pullIn('open'))
