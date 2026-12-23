@@ -111,10 +111,22 @@ describe('timeline view', () => {
     expect(marker.firstElementChild).not.toHaveClass('absolute')
   })
 
+  it('keeps the today line clear of the item column and the axis as it scrolls into view', () => {
+    show()
+    const { style } = screen.getByTestId('today')
+    expect(style.scrollMarginLeft).toBe('var(--timeline-label-width, 260px)')
+    expect(style.scrollMarginTop).toBe('57px')
+  })
+
   it('marks the item the preview shows', () => {
     show(fakePull.url)
     expect(screen.getByRole('button', { name: /^#42 Add the widget picker,/ })).toHaveAttribute('aria-current', 'true')
     expect(screen.getByRole('button', { name: /^#7 Widgets flicker,/ })).not.toHaveAttribute('aria-current')
+    // The label of its row: all its text in the foreground color, which reads on the selection fill.
+    const label = screen.getByRole('button', { name: /Add the widget picker.*Todo/ })
+    expect(label).toHaveAttribute('aria-current', 'true')
+    expect(within(label).getByText('#42')).toHaveClass('group-aria-[current=true]:text-foreground')
+    expect(within(label).getByText('Todo').parentElement).toHaveClass('group-aria-[current=true]:text-foreground')
   })
 
   it('shows groups with counts, iterations and the unscheduled items', () => {

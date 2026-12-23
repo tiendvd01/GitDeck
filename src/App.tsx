@@ -1,5 +1,6 @@
-import { useCallback, useDeferredValue, useEffect, useMemo, useRef, useState } from 'react'
-import { CircleCheckBig, Moon, Archive, Search, UserRound, RefreshCw } from 'lucide-react'
+import { startTransition, useCallback, useDeferredValue, useEffect, useMemo, useRef, useState } from 'react'
+import { flushSync } from 'react-dom'
+import { CircleCheckBig, Search, UserRound, RefreshCw } from 'lucide-react'
 import { AnimatePresence, motion, useReducedMotion } from 'motion/react'
 import { api, desktop, type Dashboard, type GitHubCliStatus, type ItemTriage, type ProjectCard, type Repository, type WorkItem } from '@/api'
 import { EmptyState } from '@/components/shared/empty-state'
@@ -8,7 +9,6 @@ import { Notice, type NoticeData } from '@/components/shared/notice'
 import { Button } from '@/components/ui/button'
 import { ConnectionDialog } from '@/features/repositories/connection-dialog'
 import { useGitStatus } from '@/features/repositories/use-git-status'
-import { T3LinkDialog } from '@/features/sessions/session-dialogs'
 import { Settings, pages as settingsPages, type SettingsPage } from '@/features/settings/settings'
 import { activeFilterCount, FilterBar, SavedViewDialog } from '@/features/work-items/filters'
 import { filterQuery, githubSearchUrl, parseFilterQuery } from '@/features/work-items/github-search'
@@ -16,20 +16,20 @@ import { Inspector, type PreviewSubject, type TriageAction } from '@/features/wo
 import { WorkList, type ListTriage } from '@/features/work-items/list'
 import { ProjectBoardControls, ProjectBoardView, useProjectBoard } from '@/features/work-items/project-board'
 import { isSavedViewShown, resolveRepositoryIds, savedViewNameProblem, savedViewState, toSavedView, useSavedViews, type SavedView } from '@/features/work-items/saved-views'
-import { defaultFilters, describe, filtersForView, groupItems, inboxViews, inView, isOpen, isOpenOnly, matchesFilters, usesAssignee, usesStatus, type InboxView, type ItemInfo, type WorkFilters } from '@/features/work-items/triage'
+import { defaultFilters, describe, filtersForView, groupItems, inboxViews, inView, isOpen, isOpenOnly, matchesFilters, shownItems, usesAssignee, usesStatus, type HeldRow, type InboxView, type ItemInfo, type WorkFilters } from '@/features/work-items/triage'
 import { CommandPalette, type Command } from '@/features/workspace/command-palette'
 import type { GitHubAccountList } from '@/features/workspace/github-account-menu'
 import { WorkspaceSidebar, WorkspaceToolbar, type Mode, type ViewCount } from '@/features/workspace/layout'
 import { DETAIL, PaneResizer, SIDEBAR, usePaneWidth } from '@/features/workspace/pane-resizer'
 import { SyncBanner, Welcome } from '@/features/workspace/states'
-import { errorText } from '@/lib/format'
+import { errorText, plural, repoName } from '@/lib/format'
 import { handleZoomKey } from '@/lib/display'
 import { isMac, isTyping, keys } from '@/lib/platform'
 import { syncDue } from '@/lib/sync-schedule'
 import { useTheme } from '@/lib/theme'
+import { cn } from '@/lib/utils'
 
-type Modal = { type: 't3' }
-  | { type: 'connect'; repo?: Repository }
+type Modal = { type: 'connect'; repo?: Repository }
   | { type: 'remove-repository'; repo: Repository }
   | { type: 'save-view'; rename?: string }
 
@@ -39,10 +39,10 @@ const empty: Dashboard = { repositories: [], items: [], runs: [], pendingRuns: [
 const layoutKey = 'gitdeck.layout'
 const defaultLayout: Layout = { mode: 'list', view: 'all', sidebar: true, collapsed: [], repositorySlugs: [] }
 const allRepositories: ReadonlySet<number> = new Set()
-/** Wide windows keep more of the workspace visible beside the detail overlay. */
-const wideQuery = '(min-width: 1000px)'
 const goKeys: Record<string, InboxView> = { a: 'all', m: 'assigned', c: 'created', r: 'reviews', p: 'pulls', i: 'issues', n: 'notifications', s: 'snoozed', e: 'archived' }
 const openDialog = '[data-slot=dialog-content],[data-slot=sheet-content]'
+/** The banner under the toolbar and Settings › Repositories name a repository that did not sync; the other pages need a notice. */
+const showsSyncErrors = (page: SettingsPage | null) => !page || page === 'repositories'
 
 // Drop data left by earlier builds: the sample board and the list column's width.
 for (const key of ['gitdeck.demo-board', 'gitdeck.show-demo', 'gitdeck.list-width']) localStorage.removeItem(key)
@@ -64,17 +64,6 @@ function loadLayout(): Layout {
   }
 }
 
-function useMediaQuery(query: string) {
-  const [matches, setMatches] = useState(() => window.matchMedia(query).matches)
-  useEffect(() => {
-    const media = window.matchMedia(query)
-    const update = () => setMatches(media.matches)
-    media.addEventListener('change', update)
-    return () => media.removeEventListener('change', update)
-  }, [query])
-  return matches
-}
-
 export function App() {
   const [data, setData] = useState<Dashboard>(empty)
   const [isLoaded, setLoaded] = useState(!desktop)
@@ -88,6 +77,7 @@ export function App() {
   const accountCheck = useRef(0)
   const [cliRepositories, setCliRepositories] = useState<string[]>([])
   const [selected, setSelected] = useState<number | null>(null)
+  const [held, setHeld] = useState<HeldRow | null>(null)
   /** Whether the detail panel shows the selection; it is not saved, as the selection is not. */
   const [panelOpen, setPanelOpen] = useState(false)
   /** A board card that is not a synced item: the preview reads it from GitHub. */
@@ -102,19 +92,22 @@ export function App() {
   const [requestedFilters, setFilters] = useState<WorkFilters>(defaultFilters)
   const [savedViews, updateSavedViews] = useSavedViews()
   const [modal, setModal] = useState<Modal | null>(null)
-  const [notice, setNotice] = useState<NoticeData | null>(null)
+  /** `sync` marks what a sync said, of the whole run or of one repository that failed: the next sync takes it back. */
+  const [notice, setNotice] = useState<NoticeData & { sync?: 'run' | 'repository' } | null>(null)
   const [isSyncing, setSyncing] = useState(false)
   const [isBackgroundSyncing, setBackgroundSyncing] = useState(false)
   const [saving, setSaving] = useState(false)
   const [formError, setFormError] = useState('')
-  const [t3LinkPrefix, setT3LinkPrefix] = useState<string | null>(null)
   const [addingFolder, setAddingFolder] = useState(false)
   const [now, setNow] = useState(() => new Date().toISOString())
-  const wide = useMediaQuery(wideQuery)
   const reduceMotion = useReducedMotion()
   const git = useGitStatus(data.repositories)
   const search = useRef<HTMLInputElement>(null)
   const detailPanel = useRef<HTMLElement>(null)
+  const settingsPageRef = useRef(settingsPage)
+  settingsPageRef.current = settingsPage
+  const selectedRef = useRef(selected)
+  selectedRef.current = selected
   const syncQueue = useRef<Promise<void> | null>(null)
   const foregroundSyncs = useRef(0)
   const dashboardVersion = useRef(0)
@@ -160,9 +153,6 @@ export function App() {
   const unreadNotifications = useMemo(() => new Set(infos.filter(info =>
     info.event && inView(info, 'notifications')).map(info => info.item.id)), [infos])
   const infoById = useMemo(() => new Map(infos.map(info => [info.item.id, info])), [infos])
-  const current = selected === null ? undefined : infoById.get(selected)
-  const preview: { subject: PreviewSubject; info?: ItemInfo } | null = current ? { subject: { ...current.item, repo: current.repo?.slug ?? '' }, info: current }
-    : layout.mode === 'board' && external ? { subject: external } : null
   const updated = data.repositories.map(repo => repo.lastSyncedAt).filter(Boolean).sort().at(-1)
   const failed = data.repositories.filter(repo => repo.syncError)
 
@@ -193,13 +183,18 @@ export function App() {
   const filteringItems = query !== appliedQuery || requestedFilters !== deferredFilters || layout.repositorySlugs !== appliedRepositorySlugs
   const listed = useMemo(() => infos.filter(info => inView(info, view) && matchesFilters(info, appliedQuery, appliedFilters, appliedRepositoryIds, usesStatus(view))),
     [infos, view, appliedQuery, appliedFilters, appliedRepositoryIds])
-  const groups = useMemo(() => groupItems(listed, view, appliedFilters.sort), [listed, view, appliedFilters.sort])
-  // Checked items that leave the list are no longer checked, so a batch never acts on rows out of sight.
+  const groups = useMemo(() => groupItems(listed, view, appliedFilters.sort, held), [listed, view, appliedFilters.sort, held])
+  // Behind the board no row is on screen, so an item read there holds none in place.
+  const groupsRef = useRef(groups)
+  groupsRef.current = mode === 'board' ? [] : groups
+  const collapsed = useMemo(() => new Set(layout.collapsed), [layout.collapsed])
+  const rows = useMemo(() => shownItems(groups, collapsed).map(info => info.item.id), [groups, collapsed])
+  // Checked items whose row is gone are no longer checked, so a batch never acts on rows out of sight.
   useEffect(() => setChecked(current => {
     if (!current.size) return current
-    const next = new Set(listed.filter(info => current.has(info.item.id)).map(info => info.item.id))
+    const next = new Set(rows.filter(id => current.has(id)))
     return next.size === current.size ? current : next
-  }), [listed])
+  }), [rows])
   const savedCounts = useMemo(() => savedViews.map(saved => {
     const target = savedViewState(saved, data.repositories)
     return {
@@ -207,24 +202,30 @@ export function App() {
       count: infos.filter(info => inView(info, target.view) && matchesFilters(info, target.query, target.filters, target.repositoryIds, usesStatus(target.view))).length,
     }
   }), [savedViews, data.repositories, infos])
+  const isFiltered = !!query.trim() || activeFilterCount(filters) > 0 || repositoryIds.size > 0
   const savedRows = savedCounts.map(row => ({
     ...row,
-    selected: mode === 'list' && isSavedViewShown(row.view, { view, query, filters, repositoryIds }, data.repositories),
+    // Without its repositories a saved view may have nothing left to filter by: the list then shows the plain view.
+    selected: isFiltered && isSavedViewShown(row.view, { view, query, filters, repositoryIds }, data.repositories),
   }))
-  const shownSaved = savedRows.find(row => row.selected)?.view
-  const collapsed = useMemo(() => new Set(layout.collapsed), [layout.collapsed])
+  /** The saved view whose filters are set. The list shows it; behind the board they wait for the list. */
+  const appliedSaved = savedRows.find(row => row.selected)?.view
+  const shownSaved = mode === 'list' ? appliedSaved : undefined
   const toggleGroup = useCallback((id: string) => {
     setLayout({ collapsed: collapsed.has(id) ? layout.collapsed.filter(entry => entry !== id) : [...layout.collapsed, id] })
   }, [setLayout, collapsed, layout.collapsed])
   const project = useProjectBoard(mode === 'board', login)
   const itemIdsByUrl = useMemo(() => new Map(data.items.map(item => [item.url, item.id])), [data.items])
   /** Items in the order j and k walk through them; the board has none. */
-  const order = useMemo(() => mode === 'board' ? []
-    : groups.filter(group => !collapsed.has(group.id)).flatMap(group => group.items.map(info => info.item.id)),
-  [mode, groups, collapsed])
+  const order = mode === 'board' ? [] : rows
 
+  const chosen = selected === null ? undefined : infoById.get(selected)
+  const onBoard = (url: string) => mode === 'board' && !!project.board?.cards.some(card => card.url === url)
+  /** The selection while the user sees it: in the open panel, as a row or as a card. Keys and commands act on nothing else. */
+  const current = chosen && (panelOpen || order.includes(chosen.item.id) || onBoard(chosen.item.url)) ? chosen : undefined
+  const preview: { subject: PreviewSubject; info?: ItemInfo } | null = current ? { subject: { ...current.item, repo: current.repo?.slug ?? '' }, info: current }
+    : external && mode === 'board' && (panelOpen || onBoard(external.url)) ? { subject: external } : null
   const panelShown = !!preview && panelOpen
-  const inspectorShown = !!preview && (expanded || panelOpen)
   const welcome = isLoaded && !data.repositories.length
 
   const refresh = useCallback(async () => {
@@ -298,12 +299,13 @@ export function App() {
           return
         }
         setData(result)
-        const failures = result.repositories.filter(repo => (repoId === null || repo.id === repoId) && repo.syncError)
-        if (!quiet) setNotice(failures.length
-          ? { message: `${failures[0].slug}: ${failures[0].syncError}`, error: true }
-          : { message: 'Repositories synced.' })
+        if (quiet) return
+        const failure = result.repositories.find(repo => (repoId === null || repo.id === repoId) && repo.syncError)
+        if (!failure) setNotice({ message: 'Repositories synced.', sync: 'run' })
+        else if (!showsSyncErrors(settingsPageRef.current)) setNotice({ message: `${failure.slug}: ${failure.syncError}`, error: true, sync: 'repository' })
+        else setNotice(current => current?.sync ? null : current)
       } catch (error) {
-        setNotice({ message: errorText(error), error: true })
+        setNotice({ message: errorText(error), error: true, sync: 'run' })
       }
     })
     syncQueue.current = task
@@ -321,10 +323,13 @@ export function App() {
   }, [refresh])
 
   useEffect(() => {
+    if (showsSyncErrors(settingsPage)) setNotice(current => current?.sync === 'repository' ? null : current)
+  }, [settingsPage])
+
+  useEffect(() => {
     if (!desktop) return
     refresh().catch(error => setNotice({ message: errorText(error), error: true })).finally(() => setLoaded(true))
     void checkCli()
-    void api.t3LinkPrefix().then(setT3LinkPrefix, () => {})
   }, [refresh, checkCli])
 
   useEffect(() => {
@@ -364,6 +369,7 @@ export function App() {
 
   const hasPreview = !!preview
   useEffect(() => { if (!hasPreview) setPanelOpen(false) }, [hasPreview])
+  useEffect(() => { if (!panelOpen) setExpanded(false) }, [panelOpen])
 
   const applyTriage = useCallback((entry: ItemTriage) => {
     // A snapshot requested before this write may still contain the previous state.
@@ -379,8 +385,15 @@ export function App() {
     return request
   }, [])
 
+  /** Keeps the row of an item in the group it is in now, until another item is selected or another view is shown. */
+  const hold = useCallback((id: number | null) => {
+    const group = groupsRef.current.find(entry => entry.items.some(info => info.item.id === id))
+    // An unchanged hold stays the same object, so that the list is not drawn again.
+    setHeld(current => !group || id === null ? null : current?.id === id && current.group === group.id ? current : { id, group: group.id })
+  }, [])
+
   // Opening the inspector reads the item and acknowledges a snooze that has ended.
-  const unseen = !settingsPage && inspectorShown && current && (current.unread || current.snoozeEnded) && !keepUnread.current.has(current.item.id) ? current : undefined
+  const unseen = !settingsPage && panelShown && current && (current.unread || current.snoozeEnded) && !keepUnread.current.has(current.item.id) ? current : undefined
   const unseenId = unseen?.item.id
   useEffect(() => {
     if (unseenId === undefined || !desktop) return
@@ -398,10 +411,13 @@ export function App() {
 
   const select = useCallback((id: number | null, open = false) => {
     setSelected(id)
+    hold(id)
     setExternal(null)
     if (open && id !== null) setPanelOpen(true)
-  }, [])
+  }, [hold])
   const selectListItem = useCallback((id: number) => select(id, true), [select])
+  // Since it was selected, a sync may have moved its row, or another view may have been shown.
+  useEffect(() => { if (panelShown) hold(selected) }, [panelShown])
 
   async function triage(targets: ItemInfo | ItemInfo[], action: TriageAction, undoable = true) {
     if (!desktop) { setNotice({ message: 'Open the GitDeck desktop app to triage items.', error: true }); return }
@@ -417,20 +433,25 @@ export function App() {
       for (const { info: { item, repo, notifications }, next } of done) {
         if (action.type === 'seen') {
           if (action.value) keepUnread.current.delete(item.id)
-          else keepUnread.current.add(item.id)
+          else if (item.id === selectedRef.current) keepUnread.current.add(item.id)
         }
         if (!inView(describe(item, repo, next, login, now, notifications), view)) leaving.add(item.id)
       }
-      // When the selected item leaves the list, the selection moves on to its nearest neighbor that stays, as in Mail.
-      if (mode === 'list' && selected !== null && leaving.has(selected)) {
+      // The answer moves the selection only while it is still on the same item.
+      if (mode === 'list' && selected !== null && selected === selectedRef.current && done.some(({ info }) => info.item.id === selected)) {
         const index = order.indexOf(selected)
         const stays = (id: number) => !leaving.has(id)
-        select(order.slice(index + 1).find(stays) ?? order.slice(0, Math.max(index, 0)).reverse().find(stays) ?? null)
+        // When the selected item leaves the list, the selection moves on to its nearest neighbor that stays, as in Mail.
+        if (index >= 0 && leaving.has(selected)) select(order.slice(index + 1).find(stays) ?? order.slice(0, index).reverse().find(stays) ?? null)
+        // An item opened from a notification may have no row here: hiding it closes the panel instead of opening some other item.
+        else if (index < 0 && ((action.type === 'archive' && action.value) || (action.type === 'snooze' && action.until))) select(null)
+        else hold(selected)
       }
       for (const { next } of done) applyTriage(next)
-      const count = done.length > 1 ? ` ${done.length} items` : ''
-      const message = action.type === 'archive' && action.value ? `Archived${count}. ${done.length > 1 ? 'They come' : 'It comes'} back when ${done.length > 1 ? 'they change' : 'it changes'}.`
-        : action.type === 'snooze' && action.until ? `Snoozed${count} until ${new Date(action.until).toLocaleString(undefined, { weekday: 'short', hour: '2-digit', minute: '2-digit' })}.` : null
+      const several = done.length > 1
+      const name = several ? `${done.length} items` : `${done[0].info.repo?.slug ?? ''} #${done[0].info.item.number}`
+      const message = action.type === 'archive' && action.value ? `Archived ${name}. ${several ? 'They come' : 'It comes'} back when ${several ? 'they change' : 'it changes'}.`
+        : action.type === 'snooze' && action.until ? `Snoozed ${name} until ${new Date(action.until).toLocaleString(undefined, { weekday: 'short', hour: '2-digit', minute: '2-digit' })}.` : null
       if (message) {
         const previous = done.map(({ info }) => ({ item: info.item, previous: info.triage ?? { itemId: info.item.id, pinnedAt: null, archivedAt: null, snoozedUntil: null, seenAt: null } }))
         const undo = undoable ? () => { undoLast.current = null; void restore(previous) } : null
@@ -453,9 +474,11 @@ export function App() {
       const until = previous.snoozedUntil && previous.snoozedUntil > new Date().toISOString() ? previous.snoozedUntil : null
       entry = await api.snooze(item.id, until)
       if (!previous.seenAt || item.updatedAt > previous.seenAt) entry = await api.markSeen(item.id, false)
-      applyTriage(entry)
+      return entry
     }))
-    if (results[0]?.status === 'fulfilled') setSelected(entries[0].item.id)
+    // Drawn before one of them is selected, which holds its row in its group.
+    flushSync(() => { for (const result of results) if (result.status === 'fulfilled') applyTriage(result.value) })
+    if (results[0]?.status === 'fulfilled') select(entries[0].item.id)
     const failure = results.find(result => result.status === 'rejected')
     if (failure) setNotice({ message: errorText(failure.reason), error: true })
   }
@@ -465,14 +488,7 @@ export function App() {
     setSaving(true)
     setFormError('')
     try {
-      if (modal.type === 't3') {
-        const link = fields.get('exampleLink')
-        if (typeof link !== 'string') throw new Error('Enter a T3 thread link.')
-        await api.saveT3Link(link)
-        setT3LinkPrefix(await api.t3LinkPrefix())
-        setModal(null)
-        setNotice({ message: link.trim() ? 'T3 thread links enabled.' : 'T3 thread link removed.' })
-      } else if (modal.type === 'connect') {
+      if (modal.type === 'connect') {
         if (!desktop) throw new Error('Open the GitDeck desktop app to connect a repository.')
         const repo = await api.saveRepository(String(fields.get('slug')), String(fields.get('token') || ''))
         syncStarted.current = true
@@ -485,7 +501,8 @@ export function App() {
         const result = await api.removeRepository(repo.id)
         dashboardVersion.current++
         setData(result)
-        setLayout(current => ({ repositorySlugs: current.repositorySlugs.filter(slug => slug !== repo.slug) }))
+        // The list stays as it is when the repository did not filter it.
+        setLayout(current => current.repositorySlugs.includes(repo.slug) ? { repositorySlugs: current.repositorySlugs.filter(slug => slug !== repo.slug) } : {})
         if (current?.item.repositoryId === repo.id) {
           setSelected(null)
           setExpanded(false)
@@ -544,14 +561,28 @@ export function App() {
     // Wait for the inspector to render its snooze button before opening the menu.
     window.setTimeout(() => setSnoozeOpen(true), 0)
   }
-  /** Leaves Settings for the inbox or the board. */
-  const go = (next: Partial<Layout>) => { setSettingsPage(null); setLayout(next) }
+  const closeExpanded = () => { if (expanded) { setExpanded(false); setPanelOpen(false) } }
+  /** Leaves Settings and an expanded preview for the inbox or the board. */
+  const go = (next: Partial<Layout>) => {
+    setSettingsPage(null)
+    closeExpanded()
+    if ((next.mode ?? mode) !== mode || (next.view ?? view) !== view) setHeld(null)
+    setLayout(next)
+  }
+  /** Leaving a saved view takes the filters it set with it; filters the user set stay. */
+  const showView = (next: InboxView) => {
+    if (appliedSaved) { setQuery(''); setFilters(defaultFilters); setHeld(null) }
+    go({ view: next, mode: 'list', ...(appliedSaved && { repositorySlugs: [] }) })
+  }
+  // The list or the board is behind an expanded preview, so a new filter or project closes it.
+  useEffect(closeExpanded, [query, requestedFilters, layout.repositorySlugs, project.selection])
   const showBoard = (next: 'board' | 'timeline') => {
     go({ mode: 'board' })
     if (project.selection && project.selection.layout !== next) project.choose({ ...project.selection, layout: next })
   }
-  const canSaveView = mode === 'list' && (!!query.trim() || activeFilterCount(filters) > 0 || repositoryIds.size > 0)
+  const canSaveView = mode === 'list' && isFiltered
   const showSavedView = (saved: SavedView) => {
+    if (saved !== shownSaved) setHeld(null)
     const next = savedViewState(saved, data.repositories)
     setQuery(next.query)
     setFilters(next.filters)
@@ -571,7 +602,7 @@ export function App() {
     { id: 'go-inbox', title: 'Go to Inbox', keys: keys('⌘', '1'), run: () => go({ mode: 'list' }) },
     { id: 'go-board', title: 'Go to Board', keys: keys('⌘', '2'), run: () => showBoard('board') },
     ...(project.selection ? [{ id: 'go-timeline', title: 'Go to Timeline', run: () => showBoard('timeline') }] : []),
-    ...(Object.keys(inboxViews) as InboxView[]).map(name => ({ id: `view-${name}`, title: `Go to ${inboxViews[name].title}`, keys: viewKeys[name], run: () => go({ view: name, mode: 'list' }) })),
+    ...(Object.keys(inboxViews) as InboxView[]).map(name => ({ id: `view-${name}`, title: `Go to ${inboxViews[name].title}`, keys: viewKeys[name], run: () => showView(name) })),
     ...savedViews.map((saved, index) => ({ id: `saved-view-${index}`, title: `Go to ${saved.name}`, run: () => showSavedView(saved) })),
     ...(canSaveView && !settingsPage ? [{ id: 'save-view', title: 'Save current filters as view…', run: () => openModal({ type: 'save-view' }) }] : []),
     ...(shownSaved && !settingsPage ? [{ id: 'delete-saved-view', title: `Delete saved view ${shownSaved.name}`, run: () => deleteSavedView(shownSaved) }] : []),
@@ -643,7 +674,14 @@ export function App() {
       if (event.key === 'Escape' && !isTyping(event.target)) { event.preventDefault(); setSettingsPage(null) }
       return
     }
-    if (mod && !event.altKey && !event.shiftKey && key === 'f') { event.preventDefault(); search.current?.focus(); search.current?.select(); return }
+    if (mod && !event.altKey && !event.shiftKey && key === 'f') {
+      event.preventDefault()
+      // The filter of the board is behind an expanded preview too, where it cannot take the focus.
+      if (mode === 'board') flushSync(closeExpanded)
+      search.current?.focus()
+      search.current?.select()
+      return
+    }
     if (mod && event.altKey && event.code === 'KeyI') { command('toggle-panel'); return }
     if (mod && !event.altKey && !event.shiftKey && key === 'b') { command('toggle-sidebar'); return }
     if (event.key === 'Escape') {
@@ -662,7 +700,7 @@ export function App() {
     if (Date.now() - goPending.current < 1500 && goKeys[key]) {
       goPending.current = 0
       event.preventDefault()
-      setLayout({ view: goKeys[key], mode: 'list' })
+      showView(goKeys[key])
       return
     }
     goPending.current = 0
@@ -687,7 +725,7 @@ export function App() {
     if (key === 'e') { event.preventDefault(); void triage(current, { type: 'archive', value: !current.archived }); return }
     if (key === 'p') { event.preventDefault(); void triage(current, { type: 'pin', value: !current.pinned }); return }
     if (key === 'u') { event.preventDefault(); void triage(current, { type: 'seen', value: current.unread }); return }
-    if (key === 'x' && mode === 'list') {
+    if (key === 'x' && order.includes(current.item.id)) {
       event.preventDefault()
       const id = current.item.id
       setChecked(previous => { const next = new Set(previous); if (!next.delete(id)) next.add(id); return next })
@@ -710,21 +748,20 @@ export function App() {
   const connect = (repo?: Repository) => openModal({ type: 'connect', repo })
   const removeRepository = (repo: Repository) => openModal({ type: 'remove-repository', repo })
   const repoSlugs = data.repositories.filter(repo => repositoryIds.has(repo.id)).map(repo => repo.slug)
-  const repoScope = repoSlugs.length > 1 ? `${repoSlugs.length} repositories` : repoSlugs[0]?.split('/').at(-1)
+  const repoScope = repoSlugs.length > 1 ? `${repoSlugs.length} repositories` : repoSlugs[0] && repoName(repoSlugs[0], data.repositories.map(repo => repo.slug))
   const labels = useMemo(() => [...new Set(data.items.flatMap(item => item.labels))].sort(), [data.items])
   const assignees = useMemo(() => [...new Set(data.items.flatMap(item => item.assignees))].sort(), [data.items])
-  const filtering = !!appliedQuery.trim() || activeFilterCount(appliedFilters) > 0 || appliedRepositoryIds.size > 0
+  const narrowed = !!appliedQuery.trim() || activeFilterCount(appliedFilters) > 0
   const changeFilters = (next: WorkFilters) => setFilters(current => {
-    if (assigneeApplies) return next
     // What this view hides or overrides stays set for the other views.
     const { status } = filtersForView(next, view)
     return {
-      ...next, assignee: current.assignee, missingAssignee: current.missingAssignee,
+      ...next, ...(!assigneeApplies && { assignee: current.assignee, missingAssignee: current.missingAssignee }),
       status: status === filtersForView(current, view).status ? current.status : status,
     }
   })
   const clearRepositories = () => setLayout({ repositorySlugs: [] })
-  const resetFilters = () => { setQuery(''); changeFilters(defaultFilters); clearRepositories() }
+  const resetFilters = () => { setQuery(''); changeFilters(defaultFilters) }
   const toggleRepository = (slug: string) => {
     setLayout(current => {
       const selected = new Set(current.mode === 'list' ? current.repositorySlugs : [])
@@ -752,26 +789,32 @@ export function App() {
 
   const listCount = listed.length
   const listUnread = useMemo(() => listed.reduce((total, info) => total + Number(info.unread), 0), [listed])
-  const title = mode === 'board' ? project.selection?.title ?? 'Board' : inboxViews[view].title
+  const title = mode === 'board' ? project.selection?.title ?? 'Board' : shownSaved?.name ?? inboxViews[view].title
   const subtitle = mode === 'list' && filteringItems ? 'Filtering items…'
     : isSyncing || isBackgroundSyncing ? 'Syncing repositories…' : !isLoaded ? 'Loading…'
-    : mode === 'board' ? (project.loading ? 'Loading project…' : project.board ? `${project.board.cards.length} items · GitHub project` : 'GitHub project')
+    : mode === 'board' ? (project.loading ? 'Loading project…' : project.board ? `${plural(project.board.cards.length, 'item')} · GitHub project` : 'GitHub project')
       : view === 'snoozed' ? `${listCount} snoozed` : view === 'archived' ? `${listCount} archived`
-        : `${listCount} ${usesStatus(view) && filters.status === 'open' ? 'open ' : ''}items · ${listUnread} unread`
+        : `${plural(listCount, usesStatus(view) && filters.status === 'open' ? 'open item' : 'item')} · ${listUnread} unread`
 
-  const emptyList = filtering
-    ? <EmptyState icon={Search} title="No matching items" description="Nothing in this view matches the filter."><Button onClick={resetFilters}>Reset filters</Button></EmptyState>
+  const emptyView = inboxViews[view]
+  const syncButton = <Button disabled={isSyncing || !data.repositories.length} onClick={() => void sync()}><RefreshCw size={13} /> Sync <kbd className="kbd">{keys('⌘', 'R')}</kbd></Button>
+  const emptyList = narrowed || appliedRepositoryIds.size > 0
+    ? <EmptyState icon={Search} title="No matching items" description="Nothing in this view matches the filter.">
+      {narrowed && <Button onClick={resetFilters}>Reset filters</Button>}
+      {appliedRepositoryIds.size > 0 && <Button onClick={clearRepositories}>Show all repositories</Button>}
+    </EmptyState>
     : view === 'notifications'
-      ? <EmptyState icon={inboxViews.notifications.icon} title="No notifications" description="Activity involving your GitHub account will appear here." />
+      ? <EmptyState icon={emptyView.icon} title={emptyView.empty} description="Activity involving your GitHub account will appear here." />
     : view === 'snoozed'
-    ? <EmptyState icon={Moon} title="Nothing snoozed" description={<>Snooze an item with <kbd className="kbd">s</kbd> to hide it until later.</>} />
+    ? <EmptyState icon={emptyView.icon} title={emptyView.empty} description={<>Snooze an item with <kbd className="kbd">s</kbd> to hide it until later.</>} />
     : view === 'archived'
-      ? <EmptyState icon={Archive} title="Nothing archived" description={<>Archive an item with <kbd className="kbd">e</kbd>. It comes back when it changes.</>} />
+      ? <EmptyState icon={emptyView.icon} title={emptyView.empty} description={<>Archive an item with <kbd className="kbd">e</kbd>. It comes back when it changes.</>} />
       : (view === 'assigned' || view === 'created' || view === 'reviews') && !login
           ? <EmptyState icon={UserRound} title="Sign in to the GitHub CLI" description="This view uses your GitHub account to find your work."><Button onClick={() => openSettings('accounts')}>Account settings</Button></EmptyState>
-          : <EmptyState icon={CircleCheckBig} title="Inbox zero" description={`Nothing needs you right now.${counts.snoozed.total ? ` ${counts.snoozed.total} snoozed ${counts.snoozed.total === 1 ? 'item comes' : 'items come'} back later.` : ''}`}>
-            {counts.snoozed.total > 0 && <Button onClick={() => setLayout({ view: 'snoozed', mode: 'list' })}>Show snoozed</Button>}
-            <Button disabled={isSyncing || !data.repositories.length} onClick={() => void sync()}><RefreshCw size={13} /> Sync <kbd className="kbd">{keys('⌘', 'R')}</kbd></Button>
+          : view !== 'all' ? <EmptyState icon={emptyView.icon} title={emptyView.empty} description="New items appear here after a sync.">{syncButton}</EmptyState>
+          : <EmptyState icon={CircleCheckBig} title={emptyView.empty} description={`Nothing needs you right now.${counts.snoozed.total ? ` ${counts.snoozed.total} snoozed ${counts.snoozed.total === 1 ? 'item comes' : 'items come'} back later.` : ''}`}>
+            {counts.snoozed.total > 0 && <Button onClick={() => showView('snoozed')}>Show snoozed</Button>}
+            {syncButton}
           </EmptyState>
 
   /** Board cards that are synced items select them; the rest preview straight from GitHub. */
@@ -779,114 +822,121 @@ export function App() {
     const id = card.url ? itemIdsByUrl.get(card.url) : undefined
     if (id !== undefined) { select(id, true); return }
     if (!card.url || card.kind === 'draft_issue' || card.number === null) return
-    setSelected(null)
+    select(null)
     setExternal({ url: card.url, kind: card.kind, number: card.number, title: card.title, repo: card.repo ?? '', state: card.state })
     setPanelOpen(true)
   }
-  const previewPane = (compact: boolean) => preview && <Inspector key={`${login ?? ''}:${preview.subject.url}`} subject={preview.subject} info={preview.info} compact={compact}
-    repositoryId={preview.info?.item.repositoryId ?? data.repositories.find(repo => repo.slug === preview.subject.repo.toLowerCase())?.id}
-    expanded={expanded} onToggleExpand={() => setExpanded(!expanded)}
-    snoozeOpen={snoozeOpen} onSnoozeOpenChange={setSnoozeOpen}
-    onTriage={action => { if (preview.info) void triage(preview.info, action) }}
-    onOpenLink={openLink}
-    onClose={expanded ? () => setExpanded(false) : () => setPanelOpen(false)} onNotice={(message, error) => setNotice({ message, error })}
-    onCommands={setItemCommands} onChanged={() => { if (preview.info) void sync(preview.info.item.repositoryId, true) }} />
+  return <>
+    <div className="peer flex h-full min-h-0" data-sidebar-collapsed={!layout.sidebar} onClickCapture={event => {
+      const panel = detailPanel.current
+      const target = event.target
+      // Portaled controls such as the panel's review menu live outside the workspace DOM. A drag that starts or ends in the
+      // panel, such as selecting text, clicks what contains both ends.
+      if (expanded || !panel || !(target instanceof Node) || !event.currentTarget.contains(target) || panel.contains(target) || target.contains(panel)) return
+      // The first click of a double-click opened an item, and something else may lie under the pointer now.
+      if (event.detail > 1 && panelOpen) { event.stopPropagation(); return }
+      // React draws other updates before the clicked row gets its own click. As a transition this one waits for it, so a row
+      // that opens an item keeps the panel where it is.
+      startTransition(() => setPanelOpen(false))
+    }}>
+      {settingsPage ? <Settings page={settingsPage} onPage={setSettingsPage} onBack={() => setSettingsPage(null)}
+        appearance={appearance} desktop={desktop} cli={cli} accountList={accountList} checkingCli={checkingCli} onCheckCli={checkCli}
+        onSwitchAccount={account => void switchGitHubAccount(account)}
+        repositories={{
+          repositories: data.repositories, gitStatuses: git.statuses, gitChecking: git.checking, onRefreshGit: git.refresh,
+          syncing: isSyncing, adding: addingFolder, onAddFolder: () => void addFolder(), onConnect: connect,
+          onSync: repoId => void sync(repoId), onCheckout: (repo, unlink) => void checkout(repo, unlink), onRemove: removeRepository,
+        }} />
+        : <>
+          <WorkspaceSidebar view={view} onView={showView} counts={counts}
+            savedViews={savedRows} onSavedView={(saved, action) => action === 'select' ? showSavedView(saved) : action === 'delete' ? deleteSavedView(saved) : openModal({ type: 'save-view', rename: saved.name })}
+            board={{ selected: mode === 'board', layout: project.selection?.layout ?? 'board', title: project.selection?.title ?? null }}
+            onBoard={showBoard}
+            repositories={data.repositories} repoCounts={repoCounts} gitStatuses={git.statuses}
+            selectedRepositories={mode === 'list' ? repositoryIds : allRepositories}
+            onToggleRepository={toggleRepository} onClearRepositories={clearRepositories} onAddFolder={() => void addFolder()}
+            onRemoveRepository={removeRepository}
+            login={login} syncing={isSyncing || isBackgroundSyncing} updated={updated} onSettings={() => openSettings()}
+            onAccountSettings={() => openSettings('accounts')} accountList={accountList} accountBusy={checkingCli}
+            onSwitchAccount={account => void switchGitHubAccount(account)}
+            onAccountsChanged={checkCli}
+            collapsed={!layout.sidebar} width={sidebarWidth} onResize={setSidebarWidth} />
 
-  return <div className="flex h-full min-h-0" data-sidebar-collapsed={!layout.sidebar} onClickCapture={event => {
-    const panel = detailPanel.current
-    const target = event.target
-    // Portaled controls such as the panel's review menu live outside the workspace DOM.
-    if (panel && target instanceof Node && event.currentTarget.contains(target) && !panel.contains(target)) setPanelOpen(false)
-  }}>
-    {settingsPage ? <Settings page={settingsPage} onPage={setSettingsPage} onBack={() => setSettingsPage(null)}
-      appearance={appearance} desktop={desktop} cli={cli} accountList={accountList} checkingCli={checkingCli} onCheckCli={checkCli}
-      onSwitchAccount={account => void switchGitHubAccount(account)}
-      repositories={{
-        repositories: data.repositories, gitStatuses: git.statuses, gitChecking: git.checking, onRefreshGit: git.refresh,
-        syncing: isSyncing, adding: addingFolder, onAddFolder: () => void addFolder(), onConnect: connect,
-        onSync: repoId => void sync(repoId), onCheckout: (repo, unlink) => void checkout(repo, unlink), onRemove: removeRepository,
-      }}
-      t3={{ onConfigure: () => openModal({ type: 't3' }), hasLink: !!t3LinkPrefix }} />
-      : <>
-        <WorkspaceSidebar view={view} onView={next => setLayout({ view: next, mode: 'list' })} counts={counts}
-          savedViews={savedRows} onSavedView={(saved, action) => action === 'select' ? showSavedView(saved) : action === 'delete' ? deleteSavedView(saved) : openModal({ type: 'save-view', rename: saved.name })}
-          board={{ selected: mode === 'board', layout: project.selection?.layout ?? 'board', title: project.selection?.title ?? null }}
-          onBoard={showBoard}
-          repositories={data.repositories} repoCounts={repoCounts} gitStatuses={git.statuses}
-          selectedRepositories={mode === 'list' ? repositoryIds : allRepositories}
-          onToggleRepository={toggleRepository} onClearRepositories={clearRepositories} onAddFolder={() => void addFolder()}
-          onRemoveRepository={removeRepository}
-          login={login} syncing={isSyncing || isBackgroundSyncing} updated={updated} onSettings={() => openSettings()}
-          onAccountSettings={() => openSettings('accounts')} accountList={accountList} accountBusy={checkingCli}
-          onSwitchAccount={account => void switchGitHubAccount(account)}
-          onAccountsChanged={checkCli}
-          collapsed={!layout.sidebar} width={sidebarWidth} onResize={setSidebarWidth} />
+          <div className="flex min-w-0 flex-1 flex-col">
+            <WorkspaceToolbar title={repoScope && mode === 'list' ? `${title} · ${repoScope}` : title} subtitle={subtitle}
+              actions={mode === 'board' ? <ProjectBoardControls key={login} state={project} /> : undefined}
+              syncing={isSyncing} canSync={data.repositories.length > 0 || mode === 'board'} updated={updated} onSync={syncAll}
+              sidebarExpanded={layout.sidebar} onToggleSidebar={() => setLayout({ sidebar: !layout.sidebar })} />
+            {failed.length > 0 && <SyncBanner failed={failed} syncing={isSyncing} onRetry={() => void sync()} onOpenRepositories={() => openSettings('repositories')} />}
+            {mode === 'list' && !welcome && <FilterBar searchRef={search} query={query} onSearch={setQuery} busy={filteringItems}
+              filters={filters} onChange={changeFilters} labels={labels} assignees={assignees} assigneeApplies={assigneeApplies} statusApplies={usesStatus(view)} openOnly={isOpenOnly(view)}
+              items={data.items} repositories={data.repositories} login={login}
+              repoSlugs={repoSlugs} onReset={resetFilters} onApplyQuery={applyFilterQuery}
+              onSearchGitHub={custom => openLink(githubSearchUrl(custom, query, filters, view, repoSlugs))}
+              onSaveView={canSaveView ? () => openModal({ type: 'save-view' }) : undefined} />}
 
-        <div className="flex min-w-0 flex-1 flex-col">
-          <WorkspaceToolbar title={repoScope && mode === 'list' ? `${title} · ${repoScope}` : title} subtitle={subtitle}
-            actions={mode === 'board' ? <ProjectBoardControls key={login} state={project} /> : undefined}
-            syncing={isSyncing} canSync={data.repositories.length > 0 || mode === 'board'} updated={updated} onSync={syncAll}
-            sidebarExpanded={layout.sidebar} onToggleSidebar={() => setLayout({ sidebar: !layout.sidebar })} />
-          {failed.length > 0 && <SyncBanner failed={failed} syncing={isSyncing} onRetry={() => void sync()} onOpenRepositories={() => openSettings('repositories')} />}
-          {mode === 'list' && <FilterBar searchRef={search} query={query} onSearch={setQuery} busy={filteringItems}
-            filters={filters} onChange={changeFilters} labels={labels} assignees={assignees} assigneeApplies={assigneeApplies} statusApplies={usesStatus(view)} openOnly={isOpenOnly(view)}
-            items={data.items} repositories={data.repositories} login={login}
-            repoSlugs={repoSlugs} onApplyQuery={applyFilterQuery}
-            onSearchGitHub={custom => openLink(githubSearchUrl(custom, query, filters, view, repoSlugs))}
-            onSaveView={canSaveView ? () => openModal({ type: 'save-view' }) : undefined} />}
-
-          <div className="relative isolate flex min-h-0 flex-1 overflow-hidden">
-            {expanded && preview ? <div className="flex min-w-0 flex-1 flex-col">{previewPane(false)}</div>
-              : welcome ? <Welcome cli={cli} adding={addingFolder} onAddFolder={() => void addFolder()} onConnect={() => connect()} onOpenAccountSettings={() => openSettings('accounts')} />
-              : <>
-                {mode === 'list'
-                  ? <WorkList groups={groups} selected={selected} onSelect={selectListItem} collapsed={collapsed} onToggleGroup={toggleGroup}
-                    checked={checked} onCheckedChange={setChecked} onTriage={listTriage}
-                    showNotifications={view === 'notifications'}
-                    loading={!isLoaded} filtering={filteringItems} empty={emptyList} className="min-w-0 flex-1" />
-                  : <ProjectBoardView state={project} filterRef={search} selectedUrl={preview?.subject.url ?? null} onPreview={previewCard} />}
-                <AnimatePresence initial={false}>
-                  {panelShown && <motion.div key="scrim" className="absolute inset-0 z-20 bg-scrim/15" aria-hidden="true"
-                    initial={{ opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0 }} transition={{ duration: reduceMotion ? 0 : 0.15 }} />}
-                  {panelShown && <motion.aside key="panel" ref={detailPanel} aria-label="Detail panel"
-                    className="absolute inset-y-0 right-0 z-30 flex w-(--detail-width) max-w-full flex-col border-l bg-background shadow-2xl"
-                    style={{ maxWidth: wide ? 'calc(100% - 320px)' : undefined }}
-                    initial={reduceMotion ? false : { x: '100%' }} animate={{ x: 0 }}
-                    exit={{ x: '100%', transition: reduceMotion ? { duration: 0 } : { duration: 0.18, ease: 'easeIn' } }}
-                    transition={{ type: 'spring', stiffness: 420, damping: 38 }}>
-                    {previewPane(detailWidth < 420)}
-                    <PaneResizer size={DETAIL} label="Resize detail panel" edge="left" width={detailWidth} onResize={setDetailWidth} />
-                  </motion.aside>}
-                </AnimatePresence>
-              </>}
+            {/* `clip`, because scrolling something into view also scrolls a box that only hides its overflow.
+                --panel-width is what the detail panel gets of its width here: a wide window leaves 320px of the list or board. */}
+            <div className="@container relative isolate flex min-h-0 flex-1 overflow-clip [--panel-width:min(var(--detail-width),100cqw)] min-[1000px]:[--panel-width:min(var(--detail-width),100cqw_-_320px)]">
+              {/* Hidden, not removed, behind an expanded preview: it keeps its scroll position. */}
+              <div className={cn('flex min-w-0 flex-1', expanded && panelShown && 'invisible')}>
+                {mode === 'board' ? <ProjectBoardView state={project} filterRef={search} selectedUrl={preview?.subject.url ?? null} panelOpen={panelShown} onPreview={previewCard} />
+                  : welcome ? <Welcome cli={cli} adding={addingFolder} onAddFolder={() => void addFolder()} onConnect={() => connect()} onOpenAccountSettings={() => openSettings('accounts')} />
+                    : <WorkList groups={groups} selected={selected} onSelect={selectListItem} collapsed={collapsed} onToggleGroup={toggleGroup}
+                      checked={checked} onCheckedChange={setChecked} onTriage={listTriage}
+                      showNotifications={view === 'notifications'}
+                      loading={!isLoaded} filtering={filteringItems} empty={emptyList} className="min-w-0 flex-1" />}
+              </div>
+              <AnimatePresence initial={false}>
+                {panelShown && !expanded && <motion.div key="scrim" className="pointer-events-none absolute inset-0 z-20 bg-scrim/15" aria-hidden="true"
+                  initial={{ opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0 }} transition={{ duration: reduceMotion ? 0 : 0.15 }} />}
+                {panelShown && <motion.aside key="panel" ref={detailPanel} aria-label="Detail panel"
+                  className={cn('absolute z-30 flex flex-col bg-background', expanded ? 'inset-0' : 'inset-y-0 right-0 w-(--panel-width) border-l shadow-2xl')}
+                  initial={reduceMotion ? false : { x: '100%' }} animate={{ x: 0 }}
+                  exit={{ x: '100%', transition: reduceMotion ? { duration: 0 } : { duration: 0.18, ease: 'easeIn' } }}
+                  transition={{ type: 'spring', stiffness: 420, damping: 38 }}>
+                  <Inspector key={`${login ?? ''}:${preview.subject.url}`} subject={preview.subject} info={preview.info} login={login} compact={!expanded && detailWidth < 420}
+                    repositoryId={preview.info?.item.repositoryId ?? data.repositories.find(repo => repo.slug === preview.subject.repo.toLowerCase())?.id}
+                    expanded={expanded} onToggleExpand={() => setExpanded(!expanded)}
+                    snoozeOpen={snoozeOpen} onSnoozeOpenChange={setSnoozeOpen}
+                    onTriage={action => { if (preview.info) void triage(preview.info, action) }}
+                    onOpenLink={openLink}
+                    onClose={expanded ? () => setExpanded(false) : () => setPanelOpen(false)} onNotice={(message, error) => setNotice({ message, error })}
+                    onCommands={setItemCommands} onChanged={() => { if (preview.info) void sync(preview.info.item.repositoryId, true) }} />
+                  {!expanded && <PaneResizer size={DETAIL} label="Resize detail panel" edge="left" width={detailWidth} onResize={setDetailWidth} />}
+                </motion.aside>}
+              </AnimatePresence>
+            </div>
           </div>
-        </div>
-      </>}
+        </>}
 
+      <AnimatePresence>
+        {modal?.type === 'save-view' && <SavedViewDialog key="save-view" {...form} rename={modal.rename} />}
+        {modal?.type === 'connect' && <ConnectionDialog key="connect" {...form} repo={modal.repo} cli={cli}
+          suggestions={cliRepositories.filter(slug => !data.repositories.some(repo => repo.slug === slug))} />}
+        {modal?.type === 'remove-repository' && <FormDialog key="remove-repository" danger {...form}
+          title="Remove repository?" submitLabel="Remove repository" busyLabel="Removing…">
+          <p className="text-sm text-muted-foreground">
+            Remove <strong className="font-medium text-foreground">{modal.repo.slug}</strong> and its synced data from GitDeck.
+            Your local checkout and the repository on GitHub stay intact.
+          </p>
+        </FormDialog>}
+      </AnimatePresence>
+
+      {/* Not in AnimatePresence: it leaves at once, so the command it runs gets the focus. */}
+      {paletteOpen && <CommandPalette commands={commands.filter(entry => entry.id !== 'palette')} onClose={() => setPaletteOpen(false)}
+        onRun={id => window.setTimeout(() => runCommand.current(id, 'palette'), 0)} />}
+    </div>
+
+    {/* Outside the workspace, so clicking it keeps the panel open. It moves up while the workspace shows the comment bar or form,
+        and stays under menus (z-40) and dialogs (z-50), which it would cover there. */}
     <AnimatePresence>
-      {modal?.type === 't3' && <T3LinkDialog key="t3" {...form} hasLink={!!t3LinkPrefix} />}
-      {modal?.type === 'save-view' && <SavedViewDialog key="save-view" {...form} rename={modal.rename} />}
-      {modal?.type === 'connect' && <ConnectionDialog key="connect" {...form} repo={modal.repo} cli={cli}
-        suggestions={cliRepositories.filter(slug => !data.repositories.some(repo => repo.slug === slug))} />}
-      {modal?.type === 'remove-repository' && <FormDialog key="remove-repository" {...form}
-        title="Remove repository?" submitLabel="Remove repository" busyLabel="Removing…">
-        <p className="text-sm text-muted-foreground">
-          Remove <strong className="font-medium text-foreground">{modal.repo.slug}</strong> and its synced data from GitDeck.
-          Your local checkout and the repository on GitHub stay intact.
-        </p>
-      </FormDialog>}
-    </AnimatePresence>
-
-    {/* Not in AnimatePresence: it leaves at once, so the command it runs gets the focus. */}
-    {paletteOpen && <CommandPalette commands={commands.filter(entry => entry.id !== 'palette')} onClose={() => setPaletteOpen(false)}
-      onRun={id => window.setTimeout(() => runCommand.current(id, 'palette'), 0)} />}
-
-    <AnimatePresence>
-      {notice && <motion.div key={notice.message} className="fixed right-4 bottom-4 z-60 w-max max-w-[min(29rem,calc(100%-2rem))]"
+      {notice && <motion.div key={notice.message}
+        className="fixed right-4 bottom-4 z-35 w-max max-w-[min(29rem,calc(100%-2rem))] peer-has-data-[comment=bar]:bottom-14 peer-has-data-[comment=form]:bottom-44"
         initial={{ opacity: 0, y: 16, scale: 0.98 }} animate={{ opacity: 1, y: 0, scale: 1 }} exit={{ opacity: 0, y: 8, transition: { duration: 0.15 } }}
         transition={{ type: 'spring', stiffness: 460, damping: 34 }}>
         <Notice notice={notice} onDismiss={() => setNotice(null)} />
       </motion.div>}
     </AnimatePresence>
-  </div>
+  </>
 }

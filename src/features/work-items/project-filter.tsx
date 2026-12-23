@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useState, type ReactNode, type RefObject } from 'react'
 import { CalendarDays, CircleDot, GitBranch, ListFilter, Tag, User } from 'lucide-react'
 import type { ProjectBoard, ProjectCard } from '@/api'
+import { plural } from '@/lib/format'
 import { FilterQueryInput, type FilterField } from './filter-query-input'
 
 type ItemValues = { assignees: string[]; labels: string[]; repositories: string[] }
@@ -53,7 +54,7 @@ export function ProjectFilter({ board, value, inputRef, onApply, children }: {
   return <FilterQueryInput fields={fields} value={value} inputRef={inputRef} onApply={onApply}
     formLabel="Project filters" label="Filter project items" clearLabel="Clear project filter"
     className="shrink-0 border-b bg-muted px-3.5 py-2"
-    idle={<output aria-label="Matching project items" title={board.cards.length + ' items'}
-      className="rounded-full bg-secondary px-1.5 text-[11px] text-muted-foreground tabular-nums">{board.cards.length}</output>}
+    idle={<output aria-label="Matching project items" title={plural(board.cards.length, 'item')}
+      className="rounded-full bg-secondary px-1.5 text-[11px] text-subtle-foreground tabular-nums">{board.cards.length}</output>}
     actions={() => children} />
 }

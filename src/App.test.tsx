@@ -1,9 +1,11 @@
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
+import { flushSync } from 'react-dom'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { AiAction, Dashboard, ItemDetails, ItemTriage, NotifiedEvent, Repository, WorkItem } from '@/api'
 import { fakeBoard, fakeIssue, fakePull } from '@/test/fixtures'
 import { App } from './App'
+import { inboxViews } from './features/work-items/triage'
 
 // Every call is a fake: no test reaches GitHub or a real issue or pull request.
 const api = vi.hoisted(() => ({
@@ -13,7 +15,6 @@ const api = vi.hoisted(() => ({
   githubCli: vi.fn(),
   githubCliAccounts: vi.fn(),
   githubCliRepositories: vi.fn(),
-  t3LinkPrefix: vi.fn(),
   gitStatus: vi.fn(),
   gitStatusStamps: vi.fn(),
   projects: vi.fn(),
@@ -31,6 +32,7 @@ const api = vi.hoisted(() => ({
   repoLabels: vi.fn(),
   repoPeople: vi.fn(),
   setOpen: vi.fn(),
+  addComment: vi.fn(),
   openLink: vi.fn(),
   onMenu: vi.fn(),
   setBadge: vi.fn(async () => {}),
@@ -112,6 +114,20 @@ function storeAiActions() {
   api.removeAiAction.mockImplementation(async (_repoId: number | undefined, id: number) => { stored = stored.filter(action => action.id !== id) })
 }
 
+/** What the first load and every sync answer with. */
+function answerWith(dashboard: Partial<Dashboard>) {
+  const value = { ...fakeDashboard, ...dashboard }
+  api.dashboard.mockResolvedValue(value)
+  api.sync.mockResolvedValue(value)
+}
+
+/** A click on an OS notification or a tray menu item sends the item's URL. */
+async function openFromNotification(url: string) {
+  act(() => api.onOpenItem.mock.calls[0][0](url))
+  await waitFor(() => expect(panel()).toBeInTheDocument())
+  return panel()!
+}
+
 function openSettingsPage(name: string) {
   mod(',')
   fireEvent.click(within(screen.getByRole('navigation', { name: 'Settings sections' })).getByRole('button', { name }))
@@ -125,7 +141,6 @@ beforeEach(() => {
   api.githubCli.mockResolvedValue({ installed: true, login: 'ann', error: null })
   api.githubCliAccounts.mockResolvedValue(['ann'])
   api.githubCliRepositories.mockResolvedValue([])
-  api.t3LinkPrefix.mockResolvedValue(null)
   api.aiActions.mockResolvedValue(defaultActions)
   api.gitStatusStamps.mockResolvedValue([])
   api.repoLabels.mockResolvedValue([])
@@ -135,6 +150,7 @@ beforeEach(() => {
   api.itemDetails.mockImplementation(async (url: string) => url === fakePull.url ? fakePull
     : url === fakeIssue.url ? fakeIssue : { ...fakeIssue, number: 8, summary: { ...fakeIssue.summary, title: 'Picker loses focus' }, url })
   api.markSeen.mockImplementation(async (itemId: number, value: boolean) => value ? seen(itemId) : { ...seen(itemId), seenAt: null })
+  api.pin.mockImplementation(async (itemId: number, value: boolean) => ({ ...seen(itemId), pinnedAt: value ? '2026-01-03T00:00:00Z' : null }))
   api.archive.mockImplementation(async (itemId: number) => ({ ...seen(itemId), archivedAt: '2026-01-03T00:00:00Z' }))
   api.onMenu.mockImplementation((handler: (id: string) => void) => { chooseMenu = handler; return () => {} })
 })
@@ -215,7 +231,7 @@ describe('App with fake data', () => {
     const prompt = 'Review this PR.\nLink: {{pr_link}}\nList missing tests.'
     await renderApp()
     openSettingsPage('Repositories')
-    const projects = within(screen.getByRole('navigation', { name: 'Projects' }))
+    const projects = within(screen.getByRole('navigation', { name: 'Repositories' }))
     expect(projects.getByRole('button', { name: repo.slug })).toHaveAttribute('aria-current', 'true')
     fireEvent.click(projects.getByRole('button', { name: other.slug }))
     expect(projects.getByRole('button', { name: other.slug })).toHaveAttribute('aria-current', 'true')
@@ -232,7 +248,7 @@ describe('App with fake data', () => {
     fireEvent.click(editor.getByRole('button', { name: 'Save action' }))
     await waitFor(() => expect(screen.queryByRole('dialog', { name: 'Edit AI action' })).toBeNull())
     expect(api.saveAiAction).toHaveBeenLastCalledWith(other.id, { kind: 'pull_request', name: 'Review changes', prompt }, 2)
-    fireEvent.click(screen.getByRole('button', { name: /Back to Inbox/ }))
+    fireEvent.click(screen.getByRole('button', { name: /^Back/ }))
 
     for (const pull of [fakeItems[1], otherPull]) {
       const preview = await openItem(pull.title)
@@ -278,7 +294,7 @@ describe('App with fake data', () => {
     await waitFor(() => expect(screen.queryByRole('dialog', { name: 'New AI action' })).toBeNull())
     expect(projectSettings().getByRole('button', { name: 'Edit Check empty results' })).toBeVisible()
     expect(api.saveAiAction).toHaveBeenLastCalledWith(repo.id, { kind: 'pull_request', name: 'Check empty results', prompt }, undefined)
-    fireEvent.click(screen.getByRole('button', { name: /Back to Inbox/ }))
+    fireEvent.click(screen.getByRole('button', { name: /^Back/ }))
 
     const preview = await openItem('Add the widget picker')
     fireEvent.click(within(preview).getByRole('button', { name: 'Action with AI' }))
@@ -517,6 +533,15 @@ describe('Repository removal', () => {
     expect(screen.queryByText('Widgets flicker')).toBeNull()
   })
 
+  it('asks for confirmation with a red button instead of the filled one', async () => {
+    await renderApp()
+    openSettingsPage('Repositories')
+    fireEvent.click(screen.getByRole('button', { name: 'Remove repository…' }))
+    const confirm = within(await screen.findByRole('dialog', { name: 'Remove repository?' })).getByRole('button', { name: 'Remove repository' })
+    expect(confirm).toHaveClass('text-destructive')
+    expect(confirm).not.toHaveClass('bg-primary-solid')
+  })
+
   it('leaves the window clickable once the dialog opened from the context menu closes', async () => {
     await renderApp()
     fireEvent.contextMenu(within(sidebar()!).getByRole('button', { name: /^widgets/ }))
@@ -542,7 +567,7 @@ describe('Repository removal', () => {
     fireEvent.click(confirm)
     expect(await within(dialog).findByText('Could not remove the saved token.')).toBeInTheDocument()
     fireEvent.click(confirm)
-    expect(await screen.findByText('Add your first project')).toBeInTheDocument()
+    expect(await screen.findByText('Add your first repository')).toBeInTheDocument()
     expect(api.removeRepository).toHaveBeenCalledTimes(2)
   })
 })
@@ -557,6 +582,15 @@ describe('Row and batch actions', () => {
     await waitFor(() => expect(api.markSeen).toHaveBeenCalledWith(1, true))
     expect(api.markSeen).toHaveBeenCalledTimes(1)
     expect(panel()).toBeNull()
+  })
+
+  it('reads an item on opening it that was marked unread from its row', async () => {
+    await renderApp()
+    const actions = within(await screen.findByRole('group', { name: 'Actions for Picker loses focus' }))
+    fireEvent.click(actions.getByRole('button', { name: 'Mark as unread' }))
+    await waitFor(() => expect(row('Picker loses focus')).toHaveTextContent('Unread:'))
+    await openItem('Picker loses focus')
+    await waitFor(() => expect(row('Picker loses focus')).not.toHaveTextContent('Unread:'))
   })
 
   it('shows batch actions only while items are checked', async () => {
@@ -582,6 +616,35 @@ describe('Row and batch actions', () => {
     expect(await screen.findByText('Archived 2 items. They come back when they change.')).toBeInTheDocument()
   })
 
+  it('selects all of the rows on screen, not those in a collapsed group', async () => {
+    const others = [4, 5].map(id => ({ ...item(id, 'issue', id + 6, `Old report ${id}`, `https://github.com/acme/widgets/issues/${id + 6}`), author: 'bob' }))
+    const dashboard = { ...fakeDashboard, items: [...fakeItems, ...others], triage: [2, 3, 4, 5].map(seen) }
+    api.dashboard.mockResolvedValue(dashboard)
+    api.sync.mockResolvedValue(dashboard)
+    await renderApp()
+    fireEvent.click(screen.getByRole('button', { name: /^Everything else/ }))
+    fireEvent.click(screen.getByRole('checkbox', { name: 'Select Widgets flicker' }))
+    fireEvent.click(screen.getByRole('checkbox', { name: 'Select all items' }))
+    expect(within(batch()!).getByText('3 selected')).toBeInTheDocument()
+    expect(screen.getByRole('checkbox', { name: 'Select all items' })).toBeChecked()
+
+    fireEvent.click(within(batch()!).getByRole('button', { name: /^Archive/ }))
+    await waitFor(() => expect(batch()).toBeNull())
+    expect(api.archive.mock.calls.map(([id]) => id).sort()).toEqual([1, 2, 3])
+  })
+
+  it('unchecks the rows of a group that collapses', async () => {
+    await renderApp()
+    fireEvent.click(screen.getByRole('checkbox', { name: 'Select Add the widget picker' }))
+    fireEvent.click(screen.getByRole('checkbox', { name: 'Select Picker loses focus' }))
+    expect(within(batch()!).getByText('2 selected')).toBeInTheDocument()
+    const group = screen.getByRole('button', { name: /^Yours/ })
+    fireEvent.click(group)
+    expect(batch()).toBeNull()
+    fireEvent.click(group)
+    expect(screen.getByRole('checkbox', { name: 'Select Picker loses focus' })).not.toBeChecked()
+  })
+
   it('checks the selected row with x and clears with Escape', async () => {
     await renderApp()
     await screen.findByRole('checkbox', { name: 'Select Widgets flicker' })
@@ -590,6 +653,254 @@ describe('Row and batch actions', () => {
     expect(within(batch()!).getByText('1 selected')).toBeInTheDocument()
     press('Escape')
     expect(batch()).toBeNull()
+  })
+})
+
+describe('Keys and commands act on the item in sight', () => {
+  const selectWith = async (key: string, title: string) => {
+    press(key)
+    await waitFor(() => expect(row(title)).toHaveAttribute('aria-current', 'true'))
+  }
+
+  it('leaves the selection alone once another view hides it', async () => {
+    await renderApp()
+    const nav = within(sidebar()!)
+    fireEvent.click(nav.getByRole('button', { name: /^Issues/ }))
+    await selectWith('j', 'Widgets flicker')
+    fireEvent.click(nav.getByRole('button', { name: /^Pull requests/ }))
+    for (const key of ['e', 'p', 'u', 's', 'x']) press(key)
+    press('Enter')
+    await act(async () => {})
+    for (const call of [api.archive, api.pin, api.markSeen]) expect(call).not.toHaveBeenCalled()
+    expect(panel()).toBeNull()
+    // It is still the selection of the view that lists it.
+    fireEvent.click(nav.getByRole('button', { name: /^Issues/ }))
+    expect(row('Widgets flicker')).toHaveAttribute('aria-current', 'true')
+  })
+
+  it('leaves the selection alone once its group is collapsed', async () => {
+    await renderApp()
+    await selectWith('j', 'Widgets flicker')
+    fireEvent.click(screen.getByRole('button', { name: /^Needs you/ }))
+    press('p')
+    await act(async () => {})
+    expect(api.pin).not.toHaveBeenCalled()
+  })
+
+  it.each([
+    { title: 'Picker loses focus', moves: 2, onBoard: false },
+    { title: 'Widgets flicker', moves: 1, onBoard: true },
+  ])('offers item commands on a board only for a selection with a card: $title', async ({ title, moves, onBoard }) => {
+    localStorage.setItem('gitdeck.project', JSON.stringify({ owner: 'acme', number: 1, title: 'Widgets roadmap', filter: '' }))
+    await renderApp()
+    for (let move = 0; move < moves; move++) press('j')
+    await waitFor(() => expect(row(title)).toHaveAttribute('aria-current', 'true'))
+    mod('2')
+    await screen.findByRole('region', { name: 'In Progress' })
+    mod('k')
+    for (const command of ['Archive', 'Snooze…', 'Pin', 'Open on GitHub', 'Show detail panel']) {
+      expect(paletteTitles().includes(command), command).toBe(onBoard)
+    }
+  })
+
+  it('acts on an item opened from a notification, whatever view is behind it', async () => {
+    await renderApp()
+    fireEvent.click(within(sidebar()!).getByRole('button', { name: /^Issues/ }))
+    const open = await openFromNotification(fakePull.url)
+    press('p')
+    await waitFor(() => expect(api.pin).toHaveBeenCalledExactlyOnceWith(2, true))
+    expect(panel()).toBe(open)
+    expect(within(open).getByRole('heading', { name: 'Add the widget picker' })).toBeVisible()
+  })
+})
+
+describe('Archiving the item in the panel', () => {
+  const current = () => list().querySelector('[aria-current=true]')
+
+  it('closes the panel when the item has no row, and opens no other item', async () => {
+    await renderApp()
+    fireEvent.click(within(sidebar()!).getByRole('button', { name: /^Issues/ }))
+    await openFromNotification(fakePull.url)
+    press('e')
+    await waitFor(() => expect(panel()).toBeNull())
+    expect(api.archive).toHaveBeenCalledExactlyOnceWith(2, true)
+    expect(current()).toBeNull()
+    expect(api.markSeen).not.toHaveBeenCalled()
+  })
+
+  it('moves on to the next item of the list, and names the archived one', async () => {
+    await renderApp()
+    const open = await openItem('Picker loses focus')
+    press('e')
+    expect(await within(open).findByRole('heading', { name: 'Add the widget picker' })).toBeVisible()
+    expect(current()).toBe(row('Add the widget picker'))
+    expect(screen.getByText('Archived acme/widgets #8. It comes back when it changes.')).toBeVisible()
+    expect(screen.getByRole('button', { name: 'Undo' })).toBeVisible()
+  })
+
+  it('stays on the item opened before the answer comes', async () => {
+    let answer = () => {}
+    api.archive.mockImplementationOnce((id: number) => new Promise(resolve => { answer = () => resolve({ ...seen(id), archivedAt: '2026-01-03T00:00:00Z' }) }))
+    await renderApp()
+    const open = await openItem('Picker loses focus')
+    press('e')
+    fireEvent.click(row('Widgets flicker'))
+    await act(async () => answer())
+    expect(within(list()).queryByText('Picker loses focus')).toBeNull()
+    expect(current()).toBe(row('Widgets flicker'))
+    expect(within(open).getByRole('heading', { name: 'Widgets flicker' })).toBeVisible()
+  })
+
+  it('keeps the item of a board card in the panel, ready to be unarchived', async () => {
+    localStorage.setItem('gitdeck.layout', JSON.stringify({ mode: 'board' }))
+    localStorage.setItem('gitdeck.project', JSON.stringify({ owner: 'acme', number: 1, title: 'Widgets roadmap', filter: '' }))
+    render(<App />)
+    fireEvent.click(await screen.findByRole('button', { name: /Widgets flicker/ }))
+    await waitFor(() => expect(panel()).toBeInTheDocument())
+    press('e')
+    await waitFor(() => expect(api.archive).toHaveBeenCalledExactlyOnceWith(1, true))
+    const open = within(panel()!)
+    expect(open.getByRole('heading', { name: 'Widgets flicker' })).toBeVisible()
+    fireEvent.click(open.getByRole('button', { name: 'More actions' }))
+    expect(await screen.findByRole('button', { name: /^Unarchive/ })).toBeVisible()
+  })
+})
+
+describe('Reading an item in the list', () => {
+  const inGroup = (group: string, title: string) => within(within(list()).getByRole('group', { name: group })).queryByText(title)
+  // Two unread issues of someone else open the list as New activity; one unread issue of yours comes before them.
+  const report = (id: number, title: string) => ({ ...item(id, 'issue', id + 6, title, `https://github.com/acme/widgets/issues/${id + 6}`), author: 'bob' })
+  const reports = [...fakeItems, report(4, 'First report'), report(5, 'Second report')]
+  beforeEach(() => {
+    answerWith({ items: reports })
+  })
+  const isRead = (title: string) => waitFor(() => expect(row(title)).not.toHaveTextContent('Unread:'))
+  async function read(title: string) {
+    await openItem(title)
+    await isRead(title)
+  }
+  async function selectReport() {
+    await renderApp()
+    press('j')
+    while (row('Second report').getAttribute('aria-current') !== 'true') press('j')
+  }
+
+  it('keeps the row in its group until another item is selected', async () => {
+    await renderApp()
+    await read('Second report')
+    expect(inGroup('New activity', 'Second report')).toBeVisible()
+    press('j')
+    await waitFor(() => expect(row('First report')).toHaveAttribute('aria-current', 'true'))
+    expect(inGroup('New activity', 'First report')).toBeVisible()
+    expect(inGroup('Everything else', 'Second report')).toBeVisible()
+  })
+
+  it.each(['Enter', 'u'])('keeps the row in its group when %s reads it without selecting it again', async way => {
+    await selectReport()
+    for (const key of ['g', 'p', 'g', 'a']) press(key)
+    press(way)
+    await isRead('Second report')
+    expect(inGroup('New activity', 'Second report')).toBeVisible()
+  })
+
+  it.each(['p', 'u'] as const)('keeps the row opened next in its group when the answer to %s comes after it', async key => {
+    await renderApp()
+    await read('Second report')
+    let answer = () => {}
+    const late = (id: number) => new Promise<ItemTriage>(resolve => { answer = () => resolve({ ...seen(id), seenAt: null }) })
+    ;({ p: api.pin, u: api.markSeen })[key].mockImplementationOnce(late)
+    press(key)
+    press('j')
+    await isRead('First report')
+    await act(async () => answer())
+    expect(inGroup('New activity', 'First report')).toBeVisible()
+  })
+
+  it('keeps a row that Undo puts back in its group', async () => {
+    api.archive.mockImplementation(async (id: number, archived: boolean) => ({ ...seen(id), seenAt: null, archivedAt: archived ? '2026-01-03T00:00:00Z' : null }))
+    api.snooze.mockImplementation(async (id: number) => ({ ...seen(id), seenAt: null }))
+    await selectReport()
+    press('e')
+    await waitFor(() => expect(within(list()).queryByText('Second report')).toBeNull())
+    // The panel shows the next item, and then the one that is back.
+    press('Enter')
+    await waitFor(() => expect(panel()).toBeInTheDocument())
+    mod('z')
+    await waitFor(() => expect(row('Second report')).toHaveAttribute('aria-current', 'true'))
+    await isRead('Second report')
+    expect(inGroup('New activity', 'Second report')).toBeVisible()
+  })
+
+  it('leaves the open item unread once u marked it unread', async () => {
+    await renderApp()
+    await read('Second report')
+    press('u')
+    await waitFor(() => expect(row('Second report')).toHaveTextContent('Unread:'))
+    expect(api.markSeen.mock.calls).toEqual([[5, true], [5, false]])
+  })
+
+  it('puts the row back in its group when the open item changes and is read again', async () => {
+    await renderApp()
+    await openItem('Picker loses focus')
+    const updatedAt = '2026-01-04T00:00:00Z'
+    api.markSeen.mockResolvedValueOnce({ ...seen(3), seenAt: updatedAt })
+    answerWith({ items: reports.map(entry => entry.id === 3 ? { ...entry, updatedAt } : entry) })
+    mod('r')
+    await waitFor(() => expect(api.markSeen).toHaveBeenCalledWith(3, true))
+    await isRead('Picker loses focus')
+    expect(inGroup('Yours', 'Picker loses focus')).toBeVisible()
+  })
+
+  it('follows a selected row that a sync makes unread, and keeps it there once it is opened', async () => {
+    answerWith({ items: reports, triage: [...fakeDashboard.triage, seen(5)] })
+    await selectReport()
+    expect(inGroup('Everything else', 'Second report')).toBeVisible()
+    const updatedAt = '2026-01-04T00:00:00Z'
+    answerWith({ items: reports.map(entry => entry.id === 5 ? { ...entry, updatedAt } : entry), triage: [...fakeDashboard.triage, seen(5)] })
+    mod('r')
+    await waitFor(() => expect(inGroup('New activity', 'Second report')).toBeVisible())
+    api.markSeen.mockResolvedValueOnce({ ...seen(5), seenAt: updatedAt })
+    press('Enter')
+    await isRead('Second report')
+    expect(inGroup('New activity', 'Second report')).toBeVisible()
+  })
+
+  it('keeps the row in its group when the view on screen is asked for again', async () => {
+    await renderApp()
+    await read('Second report')
+    for (const key of ['g', 'a']) press(key)
+    mod('1')
+    expect(inGroup('New activity', 'Second report')).toBeVisible()
+  })
+
+  it('puts the row where it belongs once another view was shown', async () => {
+    await renderApp()
+    await read('Second report')
+    for (const key of ['g', 'p', 'g', 'a']) press(key)
+    await waitFor(() => expect(inGroup('Everything else', 'Second report')).toBeVisible())
+    expect(inGroup('New activity', 'Second report')).toBeNull()
+  })
+
+  it('puts the row where it belongs in a saved view, and after leaving one', async () => {
+    localStorage.setItem('gitdeck.saved-views', JSON.stringify([{ name: 'Reports', view: 'all', query: 'report', filters: {}, repositories: [] }]))
+    await renderApp()
+    await read('Second report')
+    fireEvent.click(within(sidebar()!).getByRole('button', { name: /^Reports/ }))
+    await waitFor(() => expect(inGroup('Everything else', 'Second report')).toBeVisible())
+    await read('First report')
+    expect(inGroup('New activity', 'First report')).toBeVisible()
+    fireEvent.click(within(sidebar()!).getByRole('button', { name: /^All/ }))
+    await waitFor(() => expect(inGroup('Everything else', 'First report')).toBeVisible())
+  })
+
+  it('puts a row where it belongs when its item was read on the board', async () => {
+    localStorage.setItem('gitdeck.layout', JSON.stringify({ mode: 'board' }))
+    localStorage.setItem('gitdeck.project', JSON.stringify({ owner: 'acme', number: 1, title: 'Widgets roadmap', filter: '' }))
+    render(<App />)
+    fireEvent.click(await screen.findByRole('button', { name: /Widgets flicker/ }))
+    await waitFor(() => expect(api.markSeen).toHaveBeenCalledWith(1, true))
+    fireEvent.click(within(sidebar()!).getByRole('button', { name: /^widgets/ }))
+    await waitFor(() => expect(inGroup('Yours', 'Widgets flicker')).toBeVisible())
   })
 })
 
@@ -804,11 +1115,248 @@ describe('Detail panel layout', () => {
     await waitFor(() => expect(panel()).toBeNull())
   })
 
+  describe('over the board', () => {
+    /** The board keeps room for the open panel, so this says at once whether the panel is open. */
+    const isOver = () => screen.getByRole('region', { name: 'Widgets roadmap' }).className.includes('--panel-width')
+    const card = (name: RegExp) => screen.getByRole('button', { name })
+    async function openCard() {
+      localStorage.setItem('gitdeck.layout', JSON.stringify({ mode: 'board' }))
+      localStorage.setItem('gitdeck.project', JSON.stringify({ owner: 'acme', number: 1, title: 'Widgets roadmap', filter: '' }))
+      render(<App />)
+      fireEvent.click(await screen.findByRole('button', { name: /Widgets flicker/ }))
+      expect(isOver()).toBe(true)
+    }
+
+    it('stays where it is when another card is clicked', async () => {
+      await openCard()
+      const next = card(/Add the widget picker/)
+      // A browser lets React draw what a click changed so far before the card gets it.
+      let stayed = false
+      next.addEventListener('click', () => { flushSync(() => {}); stayed = isOver() })
+      fireEvent.click(next)
+      expect(stayed).toBe(true)
+      expect(isOver()).toBe(true)
+      expect(await within(panel()!).findByRole('heading', { name: 'Add the widget picker' })).toBeVisible()
+    })
+
+    it('shows the item a double-click starts on, not what has moved under the pointer since', async () => {
+      await openCard()
+      fireEvent.click(card(/Add the widget picker/), { detail: 1 })
+      fireEvent.click(card(/Widgets flicker/), { detail: 2 })
+      expect(isOver()).toBe(true)
+      expect(await within(panel()!).findByRole('heading', { name: 'Add the widget picker' })).toBeVisible()
+      fireEvent.click(screen.getByRole('region', { name: 'Widgets roadmap' }), { detail: 2 })
+      expect(isOver()).toBe(true)
+      fireEvent.click(card(/Widgets flicker/), { detail: 1 })
+      expect(await within(panel()!).findByRole('heading', { name: 'Widgets flicker' })).toBeVisible()
+    })
+
+    it('stays when text is selected from the panel into the board, and closes on a click there', async () => {
+      await openCard()
+      // The click after a drag goes to what contains both ends.
+      fireEvent.click(panel()!.parentElement!)
+      expect(isOver()).toBe(true)
+      fireEvent.click(screen.getByRole('region', { name: 'Widgets roadmap' }))
+      expect(isOver()).toBe(false)
+    })
+  })
+
+  it('reports a comment that fails while the panel slides out in a notice', async () => {
+    let refuse!: (error: Error) => void
+    api.addComment.mockImplementationOnce(() => new Promise<void>((_, reject) => { refuse = reject }))
+    const user = userEvent.setup()
+    await renderApp()
+    const preview = within(await openItem('Widgets flicker'))
+    await user.click(await preview.findByRole('button', { name: 'Write a comment' }))
+    await user.type(preview.getByRole('textbox', { name: 'Comment' }), 'Ship it')
+    await user.click(preview.getByRole('button', { name: 'Comment' }))
+    fireEvent.click(preview.getByRole('button', { name: 'Close preview' }))
+    expect(panel()).toBeInTheDocument()
+    await act(async () => refuse(new Error('offline')))
+    expect(screen.getByRole('alert')).toHaveTextContent('offline')
+    await waitFor(() => expect(panel()).toBeNull())
+    expect(screen.getByRole('alert')).toHaveTextContent('offline')
+
+    // The draft is kept for the item; this one is not for the next test.
+    const again = within(await openItem('Widgets flicker'))
+    await user.click(await again.findByRole('button', { name: 'Draft: Ship it' }))
+    await user.clear(again.getByRole('textbox', { name: 'Comment' }))
+  })
+
   it.each([[380, 'text-[15px]'], [600, 'text-[17px]']])('uses the compact title at %ipx', async (width, size) => {
     localStorage.setItem('gitdeck.detail-width', String(width))
     await renderApp()
     const open = await openItem('Widgets flicker')
     expect(await within(open).findByRole('heading', { name: 'Widgets flicker' })).toHaveClass(size)
+  })
+})
+
+describe('Expanded preview', () => {
+  async function expand(title: string) {
+    const open = await openItem(title)
+    fireEvent.click(within(open).getByRole('button', { name: 'Expand preview' }))
+    expect(open).toHaveClass('inset-0')
+    return open
+  }
+  const isCovered = () => list().parentElement!.classList.contains('invisible')
+
+  it('keeps the tab, the comment being written with its focus, and the list behind it', async () => {
+    const user = userEvent.setup()
+    await renderApp()
+    const rows = list()
+    const open = await openItem('Widgets flicker')
+    const preview = within(open)
+    await preview.findByRole('button', { name: '2 comments' })
+    await user.click(preview.getByRole('tab', { name: 'Timeline' }))
+    await user.click(preview.getByRole('button', { name: 'Write a comment' }))
+    expect(preview.getByText('Posts on GitHub as @ann')).toBeVisible()
+    const comment = preview.getByRole('textbox', { name: 'Comment' })
+    await user.type(comment, 'Looks good, but')
+
+    const isKept = () => {
+      expect(panel()).toBe(open)
+      expect(list()).toBe(rows)
+      expect(preview.getByRole('tab', { name: 'Timeline' })).toHaveAttribute('aria-selected', 'true')
+      expect(preview.getByRole('textbox', { name: 'Comment' })).toBe(comment)
+      expect(comment).toHaveValue('Looks good, but')
+      expect(comment).toHaveFocus()
+    }
+    await user.click(preview.getByRole('button', { name: 'Expand preview' }))
+    expect(open).toHaveClass('inset-0')
+    expect(isCovered()).toBe(true)
+    isKept()
+    await user.click(preview.getByRole('button', { name: 'Collapse preview' }))
+    expect(open).toHaveClass('right-0')
+    expect(isCovered()).toBe(false)
+    isKept()
+    await user.clear(comment)
+  })
+
+  it.each(['Escape', 'Close preview'])('goes back to the panel with %s', async way => {
+    await renderApp()
+    const open = await expand('Widgets flicker')
+    if (way === 'Escape') press(way)
+    else fireEvent.click(within(open).getByRole('button', { name: way }))
+    expect(panel()).toBe(open)
+    expect(open).toHaveClass('right-0')
+    expect(isCovered()).toBe(false)
+  })
+
+  it('closes for a view chosen in the sidebar', async () => {
+    await renderApp()
+    await expand('Add the widget picker')
+    fireEvent.click(within(sidebar()!).getByRole('button', { name: /^Issues/ }))
+    await waitFor(() => expect(panel()).toBeNull())
+    expect(isCovered()).toBe(false)
+    expect(screen.getByRole('heading', { name: 'Issues' })).toBeVisible()
+    expect(within(list()).queryByText('Add the widget picker')).toBeNull()
+  })
+
+  it('closes once text is typed in the filter', async () => {
+    await renderApp()
+    const open = await expand('Widgets flicker')
+    mod('f')
+    expect(screen.getByRole('searchbox')).toHaveFocus()
+    expect(open).toHaveClass('inset-0')
+    fireEvent.change(screen.getByRole('searchbox'), { target: { value: 'picker' } })
+    await waitFor(() => expect(panel()).toBeNull())
+    expect(row('Picker loses focus')).toBeVisible()
+    expect(within(list()).queryByText('Widgets flicker')).toBeNull()
+  })
+
+  describe('over the board', () => {
+    const filter = () => screen.getByRole('combobox', { name: 'Filter project items' })
+    async function expandCard(repositorySlugs: string[] = []) {
+      localStorage.setItem('gitdeck.layout', JSON.stringify({ mode: 'board', repositorySlugs }))
+      localStorage.setItem('gitdeck.project', JSON.stringify({ owner: 'acme', number: 1, title: 'Widgets roadmap', filter: '' }))
+      render(<App />)
+      fireEvent.click(await screen.findByRole('button', { name: /Widgets flicker/ }))
+      fireEvent.click(await screen.findByRole('button', { name: 'Expand preview' }))
+      expect(filter().closest('.invisible')).not.toBeNull()
+    }
+
+    it('closes for the filter of the project, which is behind it', async () => {
+      await expandCard()
+      mod('f')
+      expect(filter()).toHaveFocus()
+      expect(filter().closest('.invisible')).toBeNull()
+      await waitFor(() => expect(panel()).toBeNull())
+    })
+
+    it.each([[1, 'Widgets roadmap'], [2, 'Gadgets roadmap']])('closes for a project chosen in the toolbar, also the one it is over: %i', async (_, title) => {
+      api.projects.mockResolvedValue([[1, 'Widgets roadmap'], [2, 'Gadgets roadmap']].map(([number, title]) => ({ owner: 'acme', number, title, url: `https://github.com/orgs/acme/projects/${number}` })))
+      await expandCard()
+      fireEvent.click(screen.getByRole('button', { name: 'Widgets roadmap' }))
+      fireEvent.click(await screen.findByRole('option', { name: new RegExp(title) }))
+      await waitFor(() => expect(panel()).toBeNull())
+      expect(screen.getByRole('heading', { name: title })).toBeVisible()
+      expect(filter().closest('.invisible')).toBeNull()
+    })
+
+    it('closes for a repository in the sidebar, also one that already filters the list', async () => {
+      await expandCard([repo.slug])
+      fireEvent.click(within(sidebar()!).getByRole('button', { name: /^widgets/ }))
+      await waitFor(() => expect(panel()).toBeNull())
+      expect(isCovered()).toBe(false)
+    })
+  })
+
+  it('stays through a sync, the sidebar toggle and j', async () => {
+    await renderApp()
+    const open = await expand('Widgets flicker')
+    fireEvent.click(screen.getByRole('button', { name: 'Sync now' }))
+    await waitFor(() => expect(api.sync).toHaveBeenCalledWith(null, false))
+    mod('b')
+    press('j')
+    expect(await within(open).findByRole('heading', { name: 'Picker loses focus' })).toBeVisible()
+    expect(panel()).toBe(open)
+    expect(open).toHaveClass('inset-0')
+  })
+
+  it.each([
+    ['stays', 'does not filter', []],
+    ['closes', 'filters', ['acme/widgets', 'acme/api']],
+  ])('%s when a repository that %s the list is removed', async (outcome, _, repositorySlugs) => {
+    const stays = outcome === 'stays'
+    localStorage.setItem('gitdeck.layout', JSON.stringify({ repositorySlugs }))
+    answerWith({ repositories: [repo, { ...repo, id: 2, slug: 'acme/api' }] })
+    api.removeRepository.mockResolvedValue(fakeDashboard)
+    await renderApp()
+    const open = await expand('Widgets flicker')
+    fireEvent.contextMenu(within(sidebar()!).getByRole('button', { name: /^api/ }))
+    fireEvent.click(await screen.findByRole('menuitem', { name: 'Remove repository…' }))
+    const dialog = await screen.findByRole('dialog', { name: 'Remove repository?' })
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Remove repository' }))
+    await waitFor(() => expect(dialog).not.toBeInTheDocument())
+    expect(within(sidebar()!).queryByRole('button', { name: /^api/ })).toBeNull()
+    expect(isCovered()).toBe(stays)
+    if (stays) expect(panel()).toBe(open)
+    else await waitFor(() => expect(panel()).toBeNull())
+  })
+})
+
+describe('Without a repository', () => {
+  beforeEach(() => {
+    const nothing = { ...fakeDashboard, repositories: [], items: [], triage: [] }
+    api.dashboard.mockResolvedValue(nothing)
+    api.sync.mockResolvedValue(nothing)
+    localStorage.setItem('gitdeck.project', JSON.stringify({ owner: 'acme', number: 1, title: 'Widgets roadmap', filterOverride: '' }))
+  })
+  const welcome = () => screen.queryByRole('heading', { name: 'Welcome to GitDeck' })
+
+  it('welcomes you in the inbox, without a filter bar', async () => {
+    render(<App />)
+    await waitFor(() => expect(welcome()).toBeVisible())
+    expect(screen.queryByRole('group', { name: 'Filters' })).toBeNull()
+  })
+
+  it('shows the board, and a card opens in the panel', async () => {
+    render(<App />)
+    await waitFor(() => expect(welcome()).toBeVisible())
+    mod('2')
+    fireEvent.click(await screen.findByRole('button', { name: /Widgets flicker/ }))
+    expect(welcome()).toBeNull()
+    expect(await within(panel()!).findByRole('heading', { name: 'Widgets flicker' })).toBeVisible()
   })
 })
 
@@ -820,7 +1368,28 @@ describe('Selected row', () => {
     const selected = row('Widgets flicker')
     expect(selected).toHaveClass('group')
     expect(selected.querySelector('time')).toHaveClass('group-aria-[current=true]:text-foreground')
-    expect(within(selected).getByText('acme/widgets #7')).toHaveClass('group-aria-[current=true]:text-foreground')
+    for (const text of ['acme/widgets', '#7']) expect(within(selected).getByText(text)).toHaveClass('group-aria-[current=true]:text-foreground')
+  })
+})
+
+describe('Text of a row', () => {
+  it('gives way in the repository, never in the number, and has the whole title as tooltip', async () => {
+    await renderApp()
+    const shown = within(row('Widgets flicker'))
+    expect(shown.getByText('acme/widgets')).toHaveClass('min-w-0', 'truncate')
+    expect(shown.getByText('#7')).toHaveClass('shrink-0')
+    expect(shown.getByText('#7')).not.toHaveClass('truncate')
+    // Chips that still do not fit are cut at the end of the line, short of the actions.
+    expect(shown.getByText('#7').parentElement).toHaveClass('overflow-hidden')
+    expect(shown.getByTitle('Widgets flicker')).toHaveTextContent('Widgets flicker')
+  })
+
+  it('counts one open item as one', async () => {
+    answerWith({ items: [fakeItems[0]] })
+    await renderApp()
+    expect(screen.getByText('1 open item · 1 unread')).toBeVisible()
+    fireEvent.click(screen.getByRole('radio', { name: 'All' }))
+    expect(screen.getByText('1 item · 1 unread')).toBeVisible()
   })
 })
 
@@ -875,6 +1444,17 @@ describe('Undo with ⌘Z', () => {
     expect(api.archive).toHaveBeenCalledTimes(calls)
   })
 
+  it('keeps the detail panel open when Undo is clicked, and shows the item again', async () => {
+    await renderApp()
+    const open = await openItem('Picker loses focus')
+    press('e')
+    await waitFor(() => expect(listed('Picker loses focus')).toBeNull())
+    fireEvent.click(screen.getByRole('button', { name: 'Undo' }))
+    await waitFor(() => expect(row('Picker loses focus')).toHaveAttribute('aria-current', 'true'))
+    expect(panel()).toBe(open)
+    expect(within(open).getByRole('heading', { name: 'Picker loses focus' })).toBeVisible()
+  })
+
   it('stays the text field\'s own undo while typing', async () => {
     await archiveFirst()
     fireEvent.keyDown(screen.getByRole('searchbox'), { key: 'z', ctrlKey: true })
@@ -885,6 +1465,19 @@ describe('Undo with ⌘Z', () => {
 })
 
 describe('Command palette', () => {
+  it('lies over a notice, as the menus of the panel do', async () => {
+    const level = (element: Element | null) => Number(/\bz-(\d+)/.exec(element!.className)![1])
+    await renderApp()
+    const open = await openItem('Widgets flicker')
+    mod('r')
+    const notice = level((await screen.findByText('Repositories synced.')).closest('.fixed'))
+    expect(notice).toBeGreaterThan(level(open))
+    fireEvent.click(within(open).getByRole('button', { name: 'More actions' }))
+    expect(level(document.querySelector('[data-slot=popover-content]'))).toBeGreaterThan(notice)
+    mod('k')
+    expect(level(palette()!.closest('[data-slot=dialog-content]'))).toBeGreaterThan(notice)
+  })
+
   it('opens on ⌘K with the search focused, and closes on Esc without running a command', async () => {
     await renderApp()
     mod('k')
@@ -1002,6 +1595,223 @@ it('collapses the sidebar to usable icons and keeps focus on the toggle', async 
   fireEvent.click(toggle)
   expect(within(nav).getByText('Repositories')).toBeVisible()
   expect(screen.getByRole('button', { name: 'Collapse sidebar', expanded: true })).toHaveFocus()
+})
+
+describe('Sidebar', () => {
+  it('keeps the height of the project name when the sidebar is full', async () => {
+    localStorage.setItem('gitdeck.project', JSON.stringify({ owner: 'acme', number: 1, title: 'Widgets roadmap', filter: '' }))
+    await renderApp()
+    expect(within(sidebar()!).getByText('Widgets roadmap')).toHaveClass('shrink-0')
+  })
+
+  it('shows the items of a view and, apart from them, its unread notifications', async () => {
+    answerWith({ notifications: [{ eventId: 'mention', url: fakeIssue.url, repo: repo.slug, number: 7, title: 'Widgets flicker', event: 'mention', actor: 'bob', updatedAt: '2026-01-04T00:00:00Z' }] })
+    await renderApp()
+    const nav = within(sidebar()!)
+    const issues = nav.getByRole('button', { name: /^Issues/ })
+    expect(await within(issues).findByLabelText('1 unread notification')).toHaveTextContent('1')
+    expect(within(issues).getByText('2')).toBeVisible()
+    expect(nav.getByRole('button', { name: /^Pull requests/ })).toHaveTextContent(/^Pull requests1$/)
+
+    mod('b')
+    expect(within(issues).getByRole('img', { name: '1 unread notification' })).toBeVisible()
+    expect(issues).toHaveAttribute('title', 'Open issues · 1 unread notification')
+    expect(nav.getByRole('button', { name: 'Pull requests' })).toHaveAttribute('title', 'Open pull requests')
+  })
+
+  it('names one uncommitted change in the singular', async () => {
+    answerWith({ repositories: [{ ...repo, checkoutPath: '/src/widgets' }] })
+    api.gitStatus.mockResolvedValue({ branch: 'main', ahead: 1, behind: 0, staged: 0, unstaged: 1, untracked: 0, conflicted: 0 })
+    await renderApp()
+    expect(await within(sidebar()!).findByRole('img', { name: 'main · 1 uncommitted change · 1 ahead' })).toBeVisible()
+  })
+
+  it('tells repositories with the same name apart, also in the toolbar and once collapsed', async () => {
+    answerWith({ repositories: ['acme/widgets', 'acme/gitdeck-web', 'acme/api', 'globex/api', 'acme/.github'].map((slug, index) => ({ ...repo, id: index + 1, slug })) })
+    await renderApp()
+    const nav = within(sidebar()!)
+    const other = nav.getByRole('button', { name: 'globex/api' })
+    expect(nav.getByRole('button', { name: 'acme/api' })).toBeVisible()
+    fireEvent.click(other)
+    expect(screen.getByRole('heading', { name: 'All · globex/api' })).toBeVisible()
+    fireEvent.click(other)
+    fireEvent.click(nav.getByRole('button', { name: /^widgets/ }))
+    expect(screen.getByRole('heading', { name: 'All · widgets' })).toBeVisible()
+
+    mod('b')
+    for (const [letters, slug] of [['WI', 'acme/widgets'], ['GW', 'acme/gitdeck-web'], ['AA', 'acme/api'], ['GA', 'globex/api'], ['GI', 'acme/.github']]) {
+      expect(nav.getByText(letters).closest('button')).toHaveAttribute('title', slug)
+    }
+    expect(nav.getByText('WI')).toHaveClass('text-foreground')
+    expect(nav.getByText('GW')).toHaveClass('text-subtle-foreground')
+  })
+})
+
+describe('An empty list', () => {
+  it('says which view is empty; Inbox zero and the snoozed items belong to All', async () => {
+    const snoozed = (id: number) => ({ ...seen(id), snoozedUntil: '2099-01-01T00:00:00Z' })
+    answerWith({ items: fakeItems.slice(0, 2), triage: [snoozed(1), snoozed(2)] })
+    render(<App />)
+    expect(await screen.findByRole('heading', { name: 'Inbox zero' })).toBeVisible()
+    expect(screen.getByText('Nothing needs you right now. 2 snoozed items come back later.')).toBeVisible()
+    expect(screen.getByRole('button', { name: 'Show snoozed' })).toBeVisible()
+    for (const [view, title] of [['Assigned to me', 'Nothing assigned to you'], ['Created by me', 'Nothing opened by you'],
+      ['Review requests', 'No review requests'], ['Pull requests', 'No open pull requests'], ['Issues', 'No open issues']]) {
+      fireEvent.click(within(sidebar()!).getByRole('button', { name: view }))
+      expect(await screen.findByRole('heading', { name: title })).toBeVisible()
+      expect(screen.queryByRole('button', { name: 'Show snoozed' })).toBeNull()
+    }
+    fireEvent.click(within(sidebar()!).getByRole('button', { name: /^All/ }))
+    fireEvent.click(await screen.findByRole('button', { name: 'Show snoozed' }))
+    expect(screen.getByRole('heading', { name: 'Snoozed' })).toBeVisible()
+    expect(row('Widgets flicker')).toBeVisible()
+  })
+})
+
+describe('A status chosen in another view', () => {
+  it('neither filters Snoozed, which has no status, nor gets lost there', async () => {
+    answerWith({ items: [{ ...fakeItems[0], labels: ['bug'] }] })
+    await renderApp()
+    fireEvent.click(screen.getByRole('radio', { name: 'Closed' }))
+    fireEvent.click(within(sidebar()!).getByRole('button', { name: /^Snoozed/ }))
+    expect(await screen.findByRole('heading', { name: 'Nothing snoozed' })).toBeVisible()
+    expect(screen.queryByRole('button', { name: 'Reset filter options' })).toBeNull()
+    fireEvent.click(screen.getByRole('button', { name: 'Label All labels' }))
+    fireEvent.click(screen.getByRole('option', { name: 'bug' }))
+    fireEvent.click(within(sidebar()!).getByRole('button', { name: /^All/ }))
+    expect(screen.getByRole('radio', { name: 'Closed' })).toBeChecked()
+    expect(screen.getByRole('button', { name: 'Label bug' })).toBeVisible()
+  })
+})
+
+describe('Clearing what narrows the list', () => {
+  const search = () => screen.getByRole('searchbox', { name: 'Filter issues and pull requests' })
+  const reset = () => screen.queryByRole('button', { name: 'Reset filter options' })
+  const repository = (name: string) => within(sidebar()!).getByRole('button', { name: new RegExp(`^${name}`) })
+  beforeEach(() => answerWith({
+    repositories: [repo, { ...repo, id: 2, slug: 'acme/gadgets' }],
+    items: [...fakeItems.slice(0, 2), { ...fakeItems[2], labels: ['bug'] }],
+  }))
+
+  it('clears the text with a button in the field, which keeps the focus', async () => {
+    await renderApp()
+    expect(screen.queryByRole('button', { name: 'Clear text' })).toBeNull()
+    fireEvent.change(search(), { target: { value: 'picker' } })
+    expect(reset()).toBeVisible()
+    fireEvent.click(screen.getByRole('button', { name: 'Clear text' }))
+    expect(search()).toHaveValue('')
+    expect(search()).toHaveFocus()
+    expect(screen.queryByRole('button', { name: 'Clear text' })).toBeNull()
+    expect(reset()).toBeNull()
+  })
+
+  it('resets the text and the options, and keeps the repository', async () => {
+    await renderApp()
+    fireEvent.click(repository('widgets'))
+    fireEvent.change(search(), { target: { value: 'picker' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Label All labels' }))
+    fireEvent.click(screen.getByRole('option', { name: 'bug' }))
+    await waitFor(() => expect(within(list()).queryByText('Add the widget picker')).toBeNull())
+    fireEvent.click(reset()!)
+    expect(search()).toHaveValue('')
+    expect(screen.getByRole('button', { name: 'Label All labels' })).toBeVisible()
+    expect(row('Widgets flicker')).toBeVisible()
+    expect(repository('widgets')).toHaveAttribute('aria-pressed', 'true')
+  })
+
+  it('offers a button for each thing that empties the list', async () => {
+    await renderApp()
+    fireEvent.change(search(), { target: { value: 'no such item' } })
+    expect(await screen.findByRole('heading', { name: 'No matching items' })).toBeVisible()
+    expect(screen.queryByRole('button', { name: 'Show all repositories' })).toBeNull()
+    fireEvent.click(screen.getByRole('button', { name: 'Reset filters' }))
+    fireEvent.click(repository('gadgets'))
+    expect(screen.getByRole('heading', { name: 'No matching items' })).toBeVisible()
+    expect(screen.queryByRole('button', { name: 'Reset filters' })).toBeNull()
+    fireEvent.change(search(), { target: { value: 'picker' } })
+    fireEvent.click(await screen.findByRole('button', { name: 'Reset filters' }))
+    expect(search()).toHaveValue('')
+    fireEvent.change(search(), { target: { value: 'picker' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Show all repositories' }))
+    expect(row('Picker loses focus')).toBeVisible()
+    expect(within(list()).queryByText('Widgets flicker')).toBeNull()
+  })
+})
+
+describe('A repository that does not sync', () => {
+  const failing = { ...fakeDashboard, repositories: [{ ...repo, syncError: 'Could not reach GitHub.' }] }
+  const alerts = () => screen.queryAllByRole('alert').map(alert => alert.textContent)
+  /** Waits longer than a notice needs to fade out. */
+  const stays = (text: string | RegExp) => expect(waitFor(() => expect(screen.queryByText(text)).toBeNull(), { timeout: 500 })).rejects.toThrow()
+  /** Every sync after the first, automatic one answers with the error. */
+  async function renderThenFail() {
+    await renderApp()
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Sync now' })).toBeEnabled())
+    api.sync.mockResolvedValue(failing)
+  }
+
+  it('is named once in the list, by the banner', async () => {
+    await renderThenFail()
+    fireEvent.click(screen.getByRole('button', { name: 'Sync now' }))
+    await screen.findByRole('alert')
+    expect(alerts()).toEqual([expect.stringContaining('acme/widgets did not sync. Could not reach GitHub.')])
+    expect(screen.queryByText('Repositories synced.')).toBeNull()
+  })
+
+  it('is named once on its own page in Settings', async () => {
+    await renderThenFail()
+    openSettingsPage('Repositories')
+    fireEvent.click(screen.getByRole('button', { name: 'Sync' }))
+    await screen.findByRole('alert')
+    expect(alerts()).toEqual(['Could not reach GitHub.'])
+  })
+
+  it.each([
+    ['the list', () => mod('1'), 'acme/widgets did not sync. Could not reach GitHub.'],
+    ['its own page', () => fireEvent.click(screen.getByRole('button', { name: /^Repositories/ })), 'Could not reach GitHub.'],
+  ])('is named by a notice on another page of Settings, until %s names it', async (_place, go, named) => {
+    await renderThenFail()
+    openSettingsPage('Shortcuts')
+    mod('r')
+    expect(await screen.findByRole('alert')).toHaveTextContent('acme/widgets: Could not reach GitHub.')
+    go()
+    await waitFor(() => expect(alerts()).toEqual([expect.stringContaining(named)]))
+  })
+
+  it.each([
+    ['Repositories synced.', () => { api.sync.mockResolvedValueOnce(fakeDashboard) }],
+    ['The database is locked.', () => { api.sync.mockRejectedValueOnce('The database is locked.') }],
+    ['acme/widgets: Could not reach GitHub.', () => openSettingsPage('Shortcuts')],
+  ])('takes back what the sync before it said: %s', async (message, arrange) => {
+    await renderThenFail()
+    arrange()
+    mod('r')
+    expect(await screen.findByText(message)).toBeVisible()
+    mod('1')
+    mod('r')
+    expect(await screen.findByText('acme/widgets did not sync.')).toBeVisible()
+    await waitFor(() => expect(screen.queryByText(message)).toBeNull())
+  })
+
+  it('leaves the notice of something else', async () => {
+    await renderThenFail()
+    press('j')
+    press('e')
+    await screen.findByText(/^Archived acme/)
+    fireEvent.click(screen.getByRole('button', { name: 'Sync now' }))
+    expect(await screen.findByText('acme/widgets did not sync.')).toBeVisible()
+    await stays(/^Archived acme/)
+  })
+
+  it('is not the same as a sync that did not run, which always gets a notice', async () => {
+    await renderThenFail()
+    api.sync.mockRejectedValue('The database is locked.')
+    fireEvent.click(screen.getByRole('button', { name: 'Sync now' }))
+    expect(await screen.findByRole('alert')).toHaveTextContent('The database is locked.')
+    openSettingsPage('Shortcuts')
+    mod('1')
+    await stays('The database is locked.')
+  })
 })
 
 describe('macOS menu bar', () => {
@@ -1320,6 +2130,53 @@ describe('Saved views', () => {
     fireEvent.click(within(sidebar()!).getByRole('button', { name: 'Delete Picker PRs' }))
     await waitFor(() => expect(within(sidebar()!).queryByText('Saved')).toBeNull())
   })
+
+  it('names the view in the toolbar, and takes its filters along when you leave it', async () => {
+    localStorage.setItem('gitdeck.saved-views', JSON.stringify([{ name: 'Picker work', view: 'issues', query: 'picker', filters: { status: 'all' }, repositories: ['acme/widgets'] }]))
+    await renderApp()
+    const issues = within(sidebar()!).getByRole('button', { name: /^Issues/ })
+    const leaves = async () => {
+      fireEvent.click(issues)
+      expect(screen.getByRole('searchbox')).toHaveValue('')
+      expect(screen.getByRole('radio', { name: 'Open' })).toBeChecked()
+      expect(screen.getByRole('heading', { name: 'Issues' })).toBeVisible()
+      expect(await within(list()).findByText('Widgets flicker')).toBeVisible()
+      expect(within(sidebar()!).getByRole('button', { name: /^widgets/ })).toHaveAttribute('aria-pressed', 'false')
+    }
+    fireEvent.click(savedRow('Picker work')!)
+    expect(screen.getByRole('heading', { name: 'Picker work · widgets' })).toBeVisible()
+    await waitFor(() => expect(listed('Widgets flicker')).toBeNull())
+    await leaves()
+
+    // The filters wait behind the board: ⌘1 shows them again, choosing a view leaves them.
+    fireEvent.click(savedRow('Picker work')!)
+    mod('2')
+    expect(savedRow('Picker work')).not.toHaveAttribute('aria-current')
+    mod('k')
+    expect(paletteTitles()).not.toContain('Delete saved view Picker work')
+    fireEvent.keyDown(palette()!, { key: 'Escape' })
+    mod('1')
+    expect(screen.getByRole('heading', { name: 'Picker work · widgets' })).toBeVisible()
+    mod('2')
+    await leaves()
+  })
+
+  it('gives way to the plain view when its repository is gone and it has no other filter', async () => {
+    localStorage.setItem('gitdeck.saved-views', JSON.stringify([{ name: 'Gadgets', view: 'all', query: '', filters: {}, repositories: ['acme/gadgets'] }]))
+    await renderApp()
+    expect(screen.getByRole('heading', { name: 'All' })).toBeVisible()
+    expect(savedRow('Gadgets')).not.toHaveAttribute('aria-current')
+    expect(within(sidebar()!).getByRole('button', { name: /^All/ })).toHaveAttribute('aria-current')
+  })
+
+  it('keeps the filters you set yourself when the view changes', async () => {
+    await renderApp()
+    filter('picker')
+    fireEvent.click(within(sidebar()!).getByRole('button', { name: /^Issues/ }))
+    expect(screen.getByRole('searchbox')).toHaveValue('picker')
+    await waitFor(() => expect(listed('Widgets flicker')).toBeNull())
+    expect(listed('Picker loses focus')).toBeVisible()
+  })
 })
 
 describe('Pull request status', () => {
@@ -1342,7 +2199,7 @@ describe('Pull request status', () => {
     expect(preview.getByText('Synced description.')).toBeVisible()
     expect(preview.getByText('synced label')).toBeVisible()
     expect(preview.getByRole('img', { name: 'alice: review requested' })).toBeVisible()
-    expect(preview.queryByRole('button', { name: 'Merge' })).toBeNull()
+    expect(preview.getByRole('button', { name: 'Merge' })).toBeDisabled()
 
     await act(async () => finishDetails({ ...fakePull, updatedAt: '2026-01-04T00:00:00Z', state: 'open', pull: { ...fakePull.pull!, isDraft: false } }))
     expect(preview.getByRole('button', { name: 'Review' })).toBeEnabled()
@@ -1362,7 +2219,7 @@ describe('Pull request status', () => {
     api.sync.mockResolvedValue(data)
     await renderApp()
     const pull = within(row('Add the widget picker'))
-    const metadata = within(pull.getByText('acme/widgets #42').parentElement!)
+    const metadata = within(pull.getByText('#42').parentElement!)
     expect(metadata.getByRole('time')).toHaveAttribute('datetime', asked.updatedAt)
     expect(metadata.getByTitle('Checks failed')).toHaveTextContent('Checks failed')
     expect(metadata.getByTitle('Review required')).toHaveTextContent('Review required')
@@ -1390,12 +2247,12 @@ describe('Notifications', () => {
     const nav = within(sidebar()!)
     const inbox = nav.getByRole('button', { name: /^All/ })
     const activity = nav.getByRole('button', { name: /^Notifications/ })
-    expect(await within(activity).findByLabelText('2 unread')).toBeVisible()
+    expect(await within(activity).findByLabelText('2 unread notifications')).toBeVisible()
     fireEvent.click(activity)
     const issueActions = within(screen.getByRole('group', { name: 'Actions for Widgets flicker' }))
     fireEvent.click(issueActions.getByRole('button', { name: 'Mark as read' }))
-    expect(await within(inbox).findByLabelText('1 unread')).toBeVisible()
-    expect(within(activity).getByLabelText('1 unread')).toBeVisible()
+    expect(await within(inbox).findByLabelText('1 unread notification')).toBeVisible()
+    expect(within(activity).getByLabelText('1 unread notification')).toBeVisible()
     expect(api.setBadge).toHaveBeenLastCalledWith(1)
     expect(row(fakeItems[0].title)).not.toHaveTextContent('Unread:')
 
@@ -1437,20 +2294,20 @@ describe('Notifications', () => {
     const nav = within(sidebar()!)
     const all = () => within(nav.getByRole('button', { name: /^All/ }))
     const pulls = () => within(nav.getByRole('button', { name: /^Pull requests/ }))
-    expect(await all().findByLabelText('2 unread')).toBeVisible()
+    expect(await all().findByLabelText('2 unread notifications')).toBeVisible()
     fireEvent.click(nav.getByRole('button', { name: /^widgets/ }))
-    expect(await all().findByLabelText('1 unread')).toBeVisible()
+    expect(await all().findByLabelText('1 unread notification')).toBeVisible()
     expect(pulls().queryByLabelText(/unread/)).toBeNull()
     fireEvent.click(nav.getByRole('button', { name: /^gadgets/ }))
-    expect(await all().findByLabelText('2 unread')).toBeVisible()
+    expect(await all().findByLabelText('2 unread notifications')).toBeVisible()
     fireEvent.click(nav.getByRole('button', { name: /^widgets/ }))
-    expect(await all().findByLabelText('1 unread')).toBeVisible()
-    expect(pulls().getByLabelText('1 unread')).toBeVisible()
+    expect(await all().findByLabelText('1 unread notification')).toBeVisible()
+    expect(pulls().getByLabelText('1 unread notification')).toBeVisible()
 
     await openItem(gadgetPull.title)
     await waitFor(() => expect(all().queryByLabelText(/unread/)).toBeNull())
     fireEvent.click(nav.getByRole('button', { name: 'Clear repository filter' }))
-    expect(await all().findByLabelText('1 unread')).toBeVisible()
+    expect(await all().findByLabelText('1 unread notification')).toBeVisible()
   })
 
   it('names the event on the row, counts it on the app icon and opens the item a notification asks for', async () => {
@@ -1464,11 +2321,9 @@ describe('Notifications', () => {
     await waitFor(() => expect(api.setBadge).toHaveBeenLastCalledWith(1))
     expect(panel()).toBeNull()
 
-    // A click on an OS notification or a tray menu item sends the item's URL.
-    const openUrl = api.onOpenItem.mock.calls[0][0]
-    act(() => openUrl(fakePull.url))
-    await waitFor(() => expect(row('Add the widget picker')).toHaveAttribute('aria-current', 'true'))
-    expect(await within(panel()!).findByRole('heading', { name: 'Add the widget picker' })).toBeInTheDocument()
+    const open = await openFromNotification(fakePull.url)
+    expect(row('Add the widget picker')).toHaveAttribute('aria-current', 'true')
+    expect(await within(open).findByRole('heading', { name: 'Add the widget picker' })).toBeInTheDocument()
 
     // A poll that raised events asks for a reload.
     api.dashboard.mockResolvedValue(fakeDashboard)
@@ -1501,7 +2356,7 @@ describe('Notifications', () => {
     }
     expect(within(row(closed.title)!).getByText('Issue closed')).toBeVisible()
     expect(within(row(closed.title)!).getByText('@alice')).toBeVisible()
-    expect(await within(notifications).findByLabelText('2 unread')).toBeVisible()
+    expect(await within(notifications).findByLabelText('2 unread notifications')).toBeVisible()
     await waitFor(() => expect(api.setBadge).toHaveBeenLastCalledWith(2))
   })
 
@@ -1530,5 +2385,121 @@ describe('Notifications', () => {
     expect(await screen.findByRole('alert')).toHaveTextContent('Could not save the notification settings')
     expect(all).toBeChecked()
     expect(mentions).toBeEnabled()
+  })
+})
+
+describe('Settings', () => {
+  it('fills the width of the window on every page', async () => {
+    await renderApp()
+    openSettingsPage('Shortcuts')
+    expect(screen.getByRole('navigation', { name: 'Settings sections' }).parentElement).toHaveClass('flex-1')
+  })
+
+  it('has no page for T3 Code, which nothing reads any more', async () => {
+    await renderApp()
+    mod('k')
+    expect(paletteTitles()).toContain('Settings: AI actions')
+    expect(paletteTitles().filter(title => title?.includes('T3'))).toEqual([])
+    fireEvent.keyDown(palette()!, { key: 'Escape' })
+    openSettingsPage('AI actions')
+    expect(within(screen.getByRole('navigation', { name: 'Settings sections' })).queryByText('T3 Code')).toBeNull()
+  })
+
+  it('goes back to the board it was opened from', async () => {
+    await renderApp()
+    mod('2')
+    expect(await screen.findByText('Choose a GitHub project')).toBeVisible()
+    openSettingsPage('Shortcuts')
+    expect(screen.queryByText('Choose a GitHub project')).toBeNull()
+    fireEvent.click(screen.getByText('Back'))
+    expect(screen.getByText('Choose a GitHub project')).toBeVisible()
+  })
+
+  it('lists the key of every inbox view, as g and that key work', async () => {
+    await renderApp()
+    openSettingsPage('Shortcuts')
+    const names = screen.getByText(/^Go to All/).textContent!.replace('Go to ', '').split(', ')
+    const keys = screen.getByText(/ · /, { selector: 'kbd' }).textContent!.split(' · ')
+    expect(names).toHaveLength(Object.keys(inboxViews).length)
+    fireEvent.click(screen.getByText('Back'))
+    for (const [index, name] of names.entries()) {
+      press('g')
+      press(keys[index])
+      await waitFor(() => expect(screen.getByRole('heading', { level: 1 })).toHaveTextContent(new RegExp(`^${name}`)))
+    }
+  })
+
+  describe('notification switches', () => {
+    const stored = {
+      enabled: true, mention: true, assign: true, reviewRequested: true, comment: true, issueComment: false,
+      changesRequested: false, approved: false, merged: true, statusChanges: false, requestRemovals: false, pullMention: false,
+      keepRunning: true,
+    }
+    /** Turns off Mentions, then Assignments while the first save is still running. */
+    async function flipTwo() {
+      let answer = { resolve: () => {}, reject: (_reason: string) => {} }
+      api.notificationSettings.mockResolvedValue(stored)
+      api.saveNotificationSettings.mockImplementationOnce(() => new Promise<void>((resolve, reject) => { answer = { resolve, reject } })).mockResolvedValue(undefined)
+      await renderApp()
+      openSettingsPage('Notifications')
+      const mentions = await screen.findByRole('switch', { name: 'Mentions' })
+      const assignments = screen.getByRole('switch', { name: 'Assignments' })
+      await waitFor(() => expect(mentions).toBeChecked())
+      fireEvent.click(mentions)
+      expect(assignments).toBeEnabled()
+      fireEvent.click(assignments)
+      expect(mentions).not.toBeChecked()
+      expect(assignments).not.toBeChecked()
+      expect(api.saveNotificationSettings).toHaveBeenCalledOnce()
+      return { answer, mentions, assignments }
+    }
+
+    it('saves each change after the one before it', async () => {
+      const { answer, mentions, assignments } = await flipTwo()
+      await act(async () => answer.resolve())
+      expect(api.saveNotificationSettings).toHaveBeenCalledTimes(2)
+      expect(api.saveNotificationSettings).toHaveBeenLastCalledWith({ ...stored, mention: false, assign: false })
+      expect(mentions).not.toBeChecked()
+      expect(assignments).not.toBeChecked()
+    })
+
+    it('puts back only the change that could not be saved', async () => {
+      const { answer, mentions, assignments } = await flipTwo()
+      await act(async () => answer.reject('Could not save the notification settings.'))
+      expect(api.saveNotificationSettings).toHaveBeenLastCalledWith({ ...stored, assign: false })
+      expect(screen.getByRole('alert')).toHaveTextContent('Could not save the notification settings.')
+      expect(mentions).toBeChecked()
+      expect(assignments).not.toBeChecked()
+      fireEvent.click(mentions)
+      expect(screen.queryByRole('alert')).toBeNull()
+    })
+
+    it('puts a switch back together with its error while another change still waits', async () => {
+      const { answer, mentions, assignments } = await flipTwo()
+      let finish = () => {}
+      api.saveNotificationSettings.mockImplementationOnce(() => new Promise<void>(resolve => { finish = resolve }))
+      await act(async () => answer.reject('Could not save the notification settings.'))
+      expect(screen.getByRole('alert')).toHaveTextContent('Could not save the notification settings.')
+      expect(mentions).toBeChecked()
+      expect(assignments).not.toBeChecked()
+      // Turned off again it takes its turn, and the old error is over.
+      fireEvent.click(mentions)
+      expect(mentions).not.toBeChecked()
+      expect(screen.queryByRole('alert')).toBeNull()
+      await act(async () => finish())
+      expect(api.saveNotificationSettings).toHaveBeenLastCalledWith({ ...stored, mention: false, assign: false })
+      for (const off of [mentions, assignments]) expect(off).not.toBeChecked()
+    })
+
+    it('shows the changes that were still being saved when the page was left', async () => {
+      const { answer } = await flipTwo()
+      api.notificationSettings.mockImplementation(async () => api.saveNotificationSettings.mock.lastCall![0])
+      const pages = within(screen.getByRole('navigation', { name: 'Settings sections' }))
+      fireEvent.click(pages.getByRole('button', { name: 'Shortcuts' }))
+      fireEvent.click(pages.getByRole('button', { name: 'Notifications' }))
+      await act(async () => answer.resolve())
+      for (const name of ['Mentions', 'Assignments']) expect(screen.getByRole('switch', { name })).not.toBeChecked()
+      expect(screen.getByRole('switch', { name: 'Review requests' })).toBeChecked()
+    })
   })
 })

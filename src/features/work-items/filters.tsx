@@ -103,7 +103,7 @@ export function activeFilterCount(filters: WorkFilters) {
 }
 
 export function FilterBar({ searchRef, query, onSearch, busy, filters, onChange, labels, assignees, assigneeApplies, statusApplies, openOnly, items, repositories, login,
-  repoSlugs, onSaveView, onSearchGitHub, onApplyQuery }: {
+  repoSlugs, onReset, onSaveView, onSearchGitHub, onApplyQuery }: {
   searchRef: RefObject<HTMLInputElement>
   query: string
   onSearch: (query: string) => void
@@ -119,6 +119,8 @@ export function FilterBar({ searchRef, query, onSearch, busy, filters, onChange,
   repositories: Repository[]
   login: string | null
   repoSlugs: readonly string[]
+  /** Clears the text and the filter options; the repositories stay. */
+  onReset: () => void
   /** Saves what the list shows as a named view; without it there is nothing to save. */
   onSaveView?: () => void
   onSearchGitHub: (query: string) => void
@@ -132,8 +134,8 @@ export function FilterBar({ searchRef, query, onSearch, busy, filters, onChange,
     <div className="flex flex-wrap items-center gap-x-2.5 gap-y-2 px-4 py-2">
       <SearchInput ref={searchRef} aria-label="Filter issues and pull requests" placeholder="Search items"
         containerClassName="h-8 max-w-56 flex-[1_0_10rem] border border-input bg-background text-[13px] focus-within:border-ring"
-        className="placeholder:text-subtle-foreground" busy={busy} shortcut={keys('⌘', 'F')}
-        value={query} onChange={event => onSearch(event.target.value)}
+        busy={busy} shortcut={keys('⌘', 'F')}
+        value={query} onChange={event => onSearch(event.target.value)} onClear={() => onSearch('')}
         onKeyDown={event => {
           if (event.key !== 'Escape') return
           event.stopPropagation()
@@ -153,7 +155,7 @@ export function FilterBar({ searchRef, query, onSearch, busy, filters, onChange,
           {activeAdvanced > 0 && <Badge variant="accent" aria-hidden="true">{activeAdvanced}</Badge>}
           <ChevronDown size={13} aria-hidden="true" className={cn(expanded && 'rotate-180')} />
         </Button>
-        {activeFilterCount(filters) > 0 && <Button variant="ghost" aria-label="Reset filter options" onClick={() => onChange(defaultFilters)}>Reset</Button>}
+        {(query || activeFilterCount(filters) > 0) && <Button variant="ghost" aria-label="Reset filter options" onClick={onReset}>Reset</Button>}
         <Button variant="ghost" disabled={!onSaveView} onClick={onSaveView}>
           <BookmarkPlus size={14} aria-hidden="true" /> Save as view…
         </Button>

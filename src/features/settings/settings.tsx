@@ -24,7 +24,6 @@ export const pages = {
   accounts: { group: 'Sources', title: 'Account settings', icon: CircleUser, description: 'Manage the accounts GitDeck uses to connect to your repositories.', terms: 'github account login gh cli token sign in switch' },
   repositories: { group: 'Sources', title: 'Repositories', icon: FolderGit2, description: 'Manage repository connections, local checkouts and AI actions.', terms: 'repository project folder checkout sync token connect git status' },
   'ai-actions': { group: 'Integrations', title: 'AI actions', icon: Sparkles, description: 'Edit the actions available in every repository.', terms: 'ade provider t3 code action prompt template shared default review summary' },
-  t3: { group: 'Integrations', title: 'T3 Code', icon: Terminal, description: 'Open new T3 threads for issues and pull requests.', terms: 't3 workflow session thread link integration' },
 } satisfies Record<string, { group: string; title: string; icon: LucideIcon; description: string; terms: string }>
 
 export type SettingsPage = keyof typeof pages
@@ -42,7 +41,7 @@ function Row({ label, description, children }: { label: string; description?: Re
   return <div className="flex items-center gap-6 border-t border-border-subtle py-[11px]">
     <div className="min-w-0 flex-1">
       <div className="text-[13px] font-medium">{label}</div>
-      {description && <div className="mt-0.5 text-xs leading-[17px] text-subtle-foreground">{description}</div>}
+      {description && <div className="mt-0.5 text-xs leading-[17px] text-subtle-foreground wrap-anywhere">{description}</div>}
     </div>
     {children && <div className="flex shrink-0 flex-wrap items-center justify-end gap-2">{children}</div>}
   </div>
@@ -61,7 +60,7 @@ const shortcutGroups: { title: string; rows: [string, string[]][] }[] = [
     ['Inbox / Board', [keys('⌘', '1'), 'or', keys('⌘', '2')]],
     ['Filter the current view', [keys('⌘', 'F')]],
     ['Command palette', [keys('⌘', 'K')]],
-    ['Go to All, Assigned, Created, Review requests, Pull requests, Issues, Snoozed', ['g', 'then', 'a · m · c · r · p · i · s']],
+    ['Go to All, Assigned, Created, Review requests, Pull requests, Issues, Notifications, Snoozed, Archived', ['g', 'then', 'a · m · c · r · p · i · n · s · e']],
     ['Settings', [keys('⌘', ',')]],
   ] },
   { title: 'Actions', rows: [
@@ -208,14 +207,13 @@ function AppearanceSettings({ state }: { state: ThemeState }) {
     <ThemeChoices state={state} appearance="light" />
     <Group title="Custom themes">
       <Row label="Themes folder" description={<>Drop a {code('.json')} file with {code('background')} and {code('foreground')} in {folder ? code(folder.dir) : 'the themes folder of the desktop app'}. Reopen Settings to reload.</>}>
-        {!folder?.problems.length
-          ? <span className="text-xs text-muted-foreground">{folder ? 'No problems found' : 'Desktop app only'}</span>
-          : <ul aria-label="Theme problems" className="flex max-w-[340px] flex-col gap-1 text-xs">
-            {folder.problems.map((problem, index) => <li key={index} className={problem.skipped ? 'text-destructive' : 'text-warning'}>
-              {problem.file} · {problem.message}{problem.skipped && ' (skipped)'}
-            </li>)}
-          </ul>}
+        {!folder?.problems.length && <span className="text-xs text-muted-foreground">{folder ? 'No problems found' : 'Desktop app only'}</span>}
       </Row>
+      {!!folder?.problems.length && <ul aria-label="Theme problems" className="flex flex-col gap-1 text-xs wrap-anywhere">
+        {folder.problems.map((problem, index) => <li key={index} className={problem.skipped ? 'text-destructive' : 'text-warning'}>
+          {problem.file} · {problem.message}{problem.skipped && ' (skipped)'}
+        </li>)}
+      </ul>}
     </Group>
   </>
 }
@@ -248,26 +246,38 @@ const notificationEvents: { title: string; events: [keyof NotificationSettings, 
   ] },
 ]
 
+/** The last run of saves. It goes on when the page closes, and the page reads what is stored only after it. */
+let saving = Promise.resolve()
+
 function NotificationsSettings({ desktop }: { desktop: boolean }) {
   const [settings, setSettings] = useState<NotificationSettings | null>(null)
   const [error, setError] = useState('')
-  const [saving, setSaving] = useState(false)
+  /** What is stored, and the changes on screen that are not yet. */
+  const saved = useRef<NotificationSettings | null>(null)
+  const changes = useRef<Partial<NotificationSettings>[]>([])
   useEffect(() => {
-    if (desktop) void api.notificationSettings().then(setSettings, () => setError('Could not load the notification settings. Reopen Settings to try again.'))
+    if (desktop) void saving.then(api.notificationSettings).then(value => { saved.current = value; setSettings(value) }, () => setError('Could not load the notification settings. Reopen Settings to try again.'))
   }, [desktop])
+  /** Saves the changes one after the other: each save writes every setting, so two at once would undo each other. */
+  async function save() {
+    while (changes.current.length) {
+      const next = { ...saved.current!, ...changes.current[0] }
+      try {
+        await api.saveNotificationSettings(next)
+        saved.current = next
+      } catch (cause) { setError(errorText(cause)) }
+      changes.current.shift()
+      // A switch that could not be saved goes back to the stored value.
+      setSettings(Object.assign({}, saved.current, ...changes.current))
+    }
+  }
   const change = (key: keyof NotificationSettings, value: boolean) => {
-    if (!settings || saving) return
-    const next = { ...settings, [key]: value }
-    setSettings(next)
+    setSettings(current => current && { ...current, [key]: value })
     setError('')
-    setSaving(true)
-    // A switch that could not be saved goes back to the saved value.
-    void api.saveNotificationSettings(next)
-      .catch(cause => { setSettings(settings); setError(errorText(cause)) })
-      .finally(() => setSaving(false))
+    if (changes.current.push({ [key]: value }) === 1) saving = save()
   }
   const toggle = (key: keyof NotificationSettings, label: string, off = false) =>
-    <Switch label={label} checked={!!settings?.[key]} disabled={!settings || saving || off} onChange={value => change(key, value)} />
+    <Switch label={label} checked={!!settings?.[key]} disabled={!settings || off} onChange={value => change(key, value)} />
 
   return <>
     {error && <div className="mt-4"><Notice notice={{ message: error, error: true }} /></div>}
@@ -292,7 +302,7 @@ function NotificationsSettings({ desktop }: { desktop: boolean }) {
 
 export type RepositoriesSettings = Parameters<typeof Repositories>[0]
 
-export function Settings({ page, onPage, onBack, appearance, cli, accountList, checkingCli, onCheckCli, onSwitchAccount, desktop, repositories, t3 }: {
+export function Settings({ page, onPage, onBack, appearance, cli, accountList, checkingCli, onCheckCli, onSwitchAccount, desktop, repositories }: {
   page: SettingsPage
   onPage: (page: SettingsPage) => void
   onBack: () => void
@@ -304,7 +314,6 @@ export function Settings({ page, onPage, onBack, appearance, cli, accountList, c
   onSwitchAccount: (login: string) => void
   desktop: boolean
   repositories: RepositoriesSettings
-  t3: { onConfigure: () => void; hasLink: boolean }
 }) {
   const [query, setQuery] = useState('')
   const [version, setVersion] = useState('')
@@ -325,13 +334,13 @@ export function Settings({ page, onPage, onBack, appearance, cli, accountList, c
   const repoErrors = repositories.repositories.some(repo => repo.syncError)
   const repositoryPage = page === 'repositories'
 
-  return <div className={cn('flex h-full min-h-0', repositoryPage && 'min-w-0 flex-1')}>
+  return <div className="flex h-full min-h-0 min-w-0 flex-1">
     <nav aria-label="Settings sections" className="flex w-64 shrink-0 flex-col border-r bg-sidebar px-3 pb-3">
       <div data-tauri-drag-region className="flex h-[52px] shrink-0 items-center pl-1.5">
         {!overlayTitleBar && <span data-tauri-drag-region className="text-[13px] font-semibold">Settings</span>}
       </div>
       <button type="button" onClick={onBack} className="flex h-7 w-full items-center gap-2 rounded-md px-2 text-[12.5px] text-subtle-foreground outline-none hover:bg-accent focus-visible:ring-2 focus-visible:ring-ring">
-        <ArrowLeft size={14} aria-hidden="true" /><span className="flex-1 text-left">Back to Inbox</span><kbd className="kbd">esc</kbd>
+        <ArrowLeft size={14} aria-hidden="true" /><span className="flex-1 text-left">Back</span><kbd className="kbd">esc</kbd>
       </button>
       <div className="relative mt-2 flex h-[30px] items-center rounded-[7px] bg-secondary text-[12.5px] focus-within:ring-2 focus-within:ring-ring">
         <Search size={13} aria-hidden="true" className="pointer-events-none absolute left-[9px] text-muted-foreground" />
@@ -409,13 +418,6 @@ export function Settings({ page, onPage, onBack, appearance, cli, accountList, c
         {page === 'ai-actions' && <div className="mt-6">
           {desktop ? <AiActionSettings /> : <p className="text-xs text-muted-foreground">Available in the desktop app.</p>}
         </div>}
-
-        {page === 't3' && <Group title="Sessions">
-          <Row label="Thread links" description={t3.hasLink ? 'Older sessions use the environment of the saved thread link.' : 'Paste a thread link from T3 Code so older sessions can open in T3.'}>
-            <span className="text-xs text-muted-foreground">{t3.hasLink ? 'Configured' : 'Not set'}</span>
-            <Button size="sm" disabled={!desktop} onClick={t3.onConfigure}>Configure link…</Button>
-          </Row>
-        </Group>}
       </div>
     </main>
   </div>

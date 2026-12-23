@@ -153,7 +153,7 @@ export function GitHubAccountMenu({ accountList: { accounts, error }, login, onS
       </DialogFooter>
     </DialogContent>
   </Dialog>
-  {removeAccount && <FormDialog title="Remove GitHub account?" submitLabel="Remove account" busyLabel="Removing…"
+  {removeAccount && <FormDialog danger title="Remove GitHub account?" submitLabel="Remove account" busyLabel="Removing…"
     busy={removing} error={removeError} onClose={() => setRemoveAccount(null)} onSave={() => void remove(removeAccount)}>
     <p className="text-sm text-muted-foreground">
       This signs <strong className="font-medium text-foreground">@{removeAccount}</strong> out of GitHub CLI on this device.

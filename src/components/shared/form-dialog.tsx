@@ -11,8 +11,10 @@ export type FormDialogState = {
   onSave: (fields: FormData) => void
 }
 
-export function FormDialog({ title, submitLabel = 'Save', busyLabel = 'Saving…', children, busy, error, onClose, onSave }: FormDialogState & {
+export function FormDialog({ title, submitLabel = 'Save', busyLabel = 'Saving…', danger, children, busy, error, onClose, onSave }: FormDialogState & {
   title: string
+  /** The form removes something, so its button is not the filled one. */
+  danger?: boolean
   submitLabel?: string
   busyLabel?: string
   children: ReactNode
@@ -26,7 +28,7 @@ export function FormDialog({ title, submitLabel = 'Save', busyLabel = 'Saving…
       {error && <Notice notice={{ message: error, error: true }} />}
       <DialogFooter className="mt-1">
         <Button variant="outline" disabled={busy} onClick={onClose}>Cancel</Button>
-        <Button type="submit" variant="default" disabled={busy}>{busy ? busyLabel : submitLabel}</Button>
+        <Button type="submit" variant={danger ? 'outline' : 'default'} className={danger ? 'text-destructive' : undefined} disabled={busy}>{busy ? busyLabel : submitLabel}</Button>
       </DialogFooter>
     </form>
   </AppDialog>

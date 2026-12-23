@@ -37,15 +37,15 @@ export function Repositories({ repositories, gitStatuses, gitChecking, onRefresh
   const [selectedId, setSelectedId] = useState<number | null>(null)
   const repo = repositories.find(repo => repo.id === selectedId) ?? repositories[0]
   if (!repo) return <div className="mx-6 mb-6 overflow-y-auto rounded-lg border border-dashed">
-    <EmptyState icon={FolderGit2} title="Add your first project" description="Choose a local Git folder with a GitHub remote, or connect a repository by name.">
+    <EmptyState icon={FolderGit2} title="Add your first repository" description="Choose a local Git folder with a GitHub remote, or connect a repository by name.">
       <AddRepositoryButtons adding={adding} onAddFolder={onAddFolder} onConnect={() => onConnect()} />
     </EmptyState>
   </div>
 
   return <div className="flex min-h-0 flex-1 flex-col border-t @min-[520px]:flex-row">
-    <nav aria-label="Projects"
+    <nav aria-label="Repositories"
       className="flex max-h-36 min-h-0 shrink-0 flex-col border-b bg-sidebar/60 @min-[520px]:max-h-none @min-[520px]:w-[min(32%,13rem)] @min-[520px]:border-r @min-[520px]:border-b-0">
-      <h2 className="section-label shrink-0 px-3 pt-3 pb-2">Projects</h2>
+      <h2 className="section-label shrink-0 px-3 pt-3 pb-2">Repositories</h2>
       <ul className="min-h-0 space-y-px overflow-y-auto px-1.5 pb-2">
         {repositories.map(project => {
           const selected = project.id === repo.id

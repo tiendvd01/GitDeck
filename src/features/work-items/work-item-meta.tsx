@@ -78,17 +78,10 @@ export function ReasonChip({ reason }: { reason: Reason }) {
   return <Badge variant={variant} className="min-w-0">{Icon && <Icon strokeWidth={2} aria-hidden="true" />}<span className="truncate">{reason.label}</span></Badge>
 }
 
-/** Labels stay neutral, so color only ever means status. */
-export function WorkLabels({ labels, className }: { labels: string[]; className?: string }) {
-  if (!labels.length) return null
-  return <span className={cn('flex min-w-0 flex-wrap items-center gap-1.5', className)}>
-    {labels.map(name => <Badge key={name} variant="chip"><span className="truncate" title={name}>{name}</span></Badge>)}
-  </span>
-}
-
-function initials(name: string) {
-  const parts = name.split(/[\s._-]+/).filter(Boolean)
-  return (parts.length > 1 ? parts[0][0] + parts[1][0] : name.slice(0, 1)).toUpperCase()
+/** The first letters of the first two words, or the first `letters` of a name with one word. */
+export function initials(name: string, letters = 1) {
+  const parts = name.split(/[\s./_-]+/).filter(Boolean)
+  return (parts.length > 1 ? parts[0][0] + parts[1][0] : (parts[0] ?? name).slice(0, letters)).toUpperCase()
 }
 
 /** GitHub profile picture of a login; letters while it loads or when there is none (bots, no login). */

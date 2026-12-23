@@ -1,5 +1,5 @@
 import { Fragment, useCallback, useEffect, useRef, useState, type ReactNode, type RefObject } from 'react'
-import { Check, ChevronDown, CircleDashed, ExternalLink, KanbanSquare, SlidersHorizontal, TriangleAlert } from 'lucide-react'
+import { Check, ChevronDown, CircleDashed, ExternalLink, KanbanSquare, SlidersHorizontal, TriangleAlert, Users } from 'lucide-react'
 import { api, desktop, type ProjectBoard, type ProjectCard, type ProjectRef } from '@/api'
 import { EmptyState } from '@/components/shared/empty-state'
 import { SearchInput } from '@/components/shared/search-input'
@@ -20,6 +20,7 @@ export type ProjectSelection = { owner: string; number: number; title: string; f
 
 const selectionKey = 'gitdeck.project'
 const fieldsKey = 'gitdeck.timeline-fields'
+const hideAssigneesKey = 'gitdeck.hide-assignees'
 
 /** Timeline fields the user chose, by `owner/number`. */
 function loadSavedFields(): Record<string, SavedFields> {
@@ -155,7 +156,7 @@ function Card({ card, selected, onPreview }: {
         {card.assignees.slice(0, 3).map(login => <UserAvatar key={login} name={login} size={18} className="ring-2 ring-background" />)}
       </span>}
     </span>
-    <span className="line-clamp-2 text-[12.5px] leading-[17px] font-medium wrap-anywhere">{card.title}</span>
+    <span title={card.title} className="line-clamp-2 text-[12.5px] leading-[17px] font-medium wrap-anywhere">{card.title}</span>
     {!draft && card.state !== 'open' && <span className="flex"><WorkStatus item={{ kind: card.kind as 'issue' | 'pull_request', state: card.state }} /></span>}
   </button>
 }
@@ -212,12 +213,14 @@ function TimelineFieldsMenu({ board, fields, onChange }: { board: ProjectBoard; 
   </Popover>
 }
 
-export function ProjectBoardView({ state, filterRef, selectedUrl, onPreview }: {
+export function ProjectBoardView({ state, filterRef, selectedUrl, panelOpen = false, onPreview }: {
   state: ProjectBoardState
   /** ⌘F focuses the filter. */
   filterRef: RefObject<HTMLInputElement>
   /** The URL the preview shows. */
   selectedUrl: string | null
+  /** The detail panel lies over the end of the board. */
+  panelOpen?: boolean
   /** Every issue and pull request card opens the preview; draft issues have no page. */
   onPreview: (card: ProjectCard) => void
 }) {
@@ -225,13 +228,18 @@ export function ProjectBoardView({ state, filterRef, selectedUrl, onPreview }: {
   const scroller = useRef<HTMLDivElement>(null)
   const [assignee, setAssignee] = useState<Slice>(undefined)
   const [savedFields, setSavedFields] = useState(loadSavedFields)
+  const [hideAssignees, setHideAssignees] = useState(() => localStorage.getItem(hideAssigneesKey) === 'true')
   const [assigneesWidth, setAssigneesWidth] = usePaneWidth(ASSIGNEES)
   const [labelWidth, setLabelWidth] = usePaneWidth(TIMELINE_LABEL)
   const projectKey = `${selection?.owner}/${selection?.number}`
   useEffect(() => setAssignee(undefined), [selection?.owner, selection?.number])
+  const shownLayout = useRef<ProjectSelection['layout']>()
   useEffect(() => {
-    if (selectedUrl) scroller.current?.querySelector('[aria-current="true"]')?.scrollIntoView({ block: 'nearest', inline: 'nearest' })
-  }, [selectedUrl])
+    // The board opens at the selected card and the timeline at today. After that only an item opened in the panel moves them.
+    const opening = shownLayout.current !== selection?.layout
+    if (selectedUrl && (opening ? selection?.layout === 'board' : panelOpen)) scroller.current?.querySelector('[aria-current="true"]')?.scrollIntoView({ block: 'nearest', inline: 'nearest' })
+    shownLayout.current = board ? selection?.layout : undefined
+  }, [selectedUrl, panelOpen, selection?.layout, !board])
 
   if (!desktop) return <EmptyState icon={KanbanSquare} title="Desktop app only" description="Open the GitDeck desktop app to show a GitHub project." />
   if (!selection) return <EmptyState icon={KanbanSquare} title="Choose a GitHub project" description="The board shows a project's items in columns by Status, filtered as on GitHub.">
@@ -249,6 +257,12 @@ export function ProjectBoardView({ state, filterRef, selectedUrl, onPreview }: {
   const loose = sliced.filter(card => !card.column)
   if (loose.length) columns.unshift({ id: '', name: `No ${board.field}`, color: 'GRAY', cards: loose })
   const timeline = selection.layout === 'timeline'
+  const toggleAssignees = () => {
+    localStorage.setItem(hideAssigneesKey, String(!hideAssignees))
+    setHideAssignees(!hideAssignees)
+  }
+  /** Who narrows the items while the panel that says so is hidden: its button names them. */
+  const slicedBy = hideAssignees && assignee !== undefined ? assignee ?? 'No assignees' : null
   const fields = pickFields(board.fields, savedFields[projectKey])
   const setField = (key: keyof TimelineFields, value: string | null) => setSavedFields(current => {
     const next = { ...current, [projectKey]: { ...current[projectKey], [key]: value } }
@@ -259,20 +273,28 @@ export function ProjectBoardView({ state, filterRef, selectedUrl, onPreview }: {
   return <div className="flex min-h-0 min-w-0 flex-1 flex-col">
     <ProjectFilter key={projectKey} board={board} value={selection.filter ?? board.filter} inputRef={filterRef} onApply={filter => choose({ ...selection, filter })}>
       {timeline && <TimelineFieldsMenu board={board} fields={fields} onChange={setField} />}
+      <Button size="sm" aria-expanded={!hideAssignees} aria-label={slicedBy ? `Assignees: ${slicedBy}` : 'Assignees'}
+        title={hideAssignees ? 'Show the Assignees panel' : 'Hide the Assignees panel'} onClick={toggleAssignees}
+        className={cn('max-w-40', slicedBy && 'bg-selection hover:bg-selection')}>
+        {slicedBy && assignee ? <UserAvatar name={assignee} size={16} /> : <Users size={13} aria-hidden="true" />}
+        {/* A small window at a large zoom keeps that room for the filter. */}
+        <span className="truncate max-[720px]:hidden">{slicedBy ?? 'Assignees'}</span>
+      </Button>
     </ProjectFilter>
     <div className="flex min-h-0 min-w-0 flex-1">
-      <div className="relative flex min-h-0 shrink-0">
+      {!hideAssignees && <div className="relative flex min-h-0 shrink-0">
         <AssigneeSlice cards={cards} value={assignee} onChange={setAssignee} />
         <PaneResizer size={ASSIGNEES} label="Resize assignees" width={assigneesWidth} onResize={setAssigneesWidth} />
-      </div>
+      </div>}
       <div className={cn('flex min-h-0 min-w-0 flex-1 flex-col bg-background transition-opacity', loading && 'opacity-60')}>
         {(error || board.truncated) && <p className="mx-3.5 mt-3 flex shrink-0 items-center gap-1.5 text-xs text-warning">
           <TriangleAlert size={13} aria-hidden="true" />{error ?? 'Showing the first 2,000 items. Narrow the filter to see the rest.'}
         </p>}
         <div className="relative flex min-h-0 min-w-0 flex-1">
-          <div ref={scroller} className={cn('min-h-0 min-w-0 flex-1', timeline ? 'overflow-auto' : 'overflow-x-auto overflow-y-hidden')}>
+          {/* The last columns can scroll out from under the panel, and the card it shows does. */}
+          <div ref={scroller} className={cn('min-h-0 min-w-0 flex-1', timeline ? 'overflow-auto' : 'overflow-x-auto overflow-y-hidden', !timeline && panelOpen && 'scroll-pr-[calc(var(--panel-width)+8px)]')}>
             {timeline ? <ProjectTimeline board={board} cards={sliced} fields={fields} selectedUrl={selectedUrl} onPreview={onPreview} />
-              : <section aria-label={board.title} className="flex h-full w-max items-stretch gap-2.5 p-3.5">
+              : <section aria-label={board.title} className={cn('flex h-full w-max items-stretch gap-2.5 p-3.5', panelOpen && 'pr-[calc(var(--panel-width)+14px)]')}>
                 {columns.map(column => <section key={column.id} aria-label={column.name}
                   className="flex min-h-0 w-[236px] shrink-0 flex-col rounded-[10px] border border-border-subtle bg-muted pt-2">
                   <header className="mx-2 flex h-6 shrink-0 items-center gap-1.5 px-1">

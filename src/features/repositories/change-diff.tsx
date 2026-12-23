@@ -10,7 +10,7 @@ const HIGHLIGHT_CHARS = 200_000
 const look = {
   '&': { backgroundColor: 'var(--code)', color: 'var(--foreground)' },
   '.cm-scroller': { fontFamily: 'var(--font-code)', fontSize: 'var(--code-font-size, 11.5px)', lineHeight: '1.65' },
-  '.cm-gutters': { backgroundColor: 'var(--code)', color: 'var(--muted-foreground)', border: 'none' },
+  '.cm-gutters': { backgroundColor: 'var(--code)', color: 'var(--subtle-foreground)', border: 'none' },
 }
 
 function colorMarks(ranges: ColorRange[]) {

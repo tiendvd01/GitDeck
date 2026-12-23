@@ -27,7 +27,7 @@ const same = (key: string): Derive => (_dark, color) => color(key)
 const roles = {
   background: pick('#ffffff', '#1e1e20'),
   foreground: pick('#1d1d1f', '#ececef'),
-  primary: pick('#0a63d1', '#5aa2ff'),
+  primary: pick('#0661cf', '#5aa2ff'),
   // Surfaces
   sidebar: blend(6),
   muted: blend(3), // toolbar, group headers, board columns
@@ -58,16 +58,16 @@ const roles = {
   'primary-solid': same('primary'),
   'primary-foreground': (_dark, color) => readableOn(color('primary-solid')),
   // Status
-  success: pick('#1a7f37', '#3fb950'), // open, approved
-  destructive: pick('#cf222e', '#ff7b72'), // closed, failing
-  warning: pick('#9a6700', '#e3b341'), // running, expiring
-  violet: pick('#8250df', '#bc8cff'), // merged, completed
+  success: pick('#04712c', '#3fb950'), // open, approved
+  destructive: pick('#c71527', '#ff7b72'), // closed, failing
+  warning: pick('#855800', '#e3b341'), // running, expiring
+  violet: pick('#7541cf', '#bc8cff'), // merged, completed
   draft: pick('#5e666f', '#9ea7b3'), // draft, pending
   // Code syntax, read by Shiki as var(--token-*); plain code text is foreground.
   'token-keyword': same('violet'),
   'token-string': same('success'),
   'token-string-expression': same('token-string'),
-  'token-comment': same('muted-foreground'),
+  'token-comment': same('subtle-foreground'),
   'token-constant': same('warning'),
   'token-function': same('primary'),
   'token-parameter': same('foreground'),
@@ -83,13 +83,13 @@ export type ThemeSet = { id: string; name: string; appearance: Appearance; color
 
 export const builtinThemes: ThemeSet[] = [
   { id: 'light', name: 'Light', appearance: 'light', colors: {
-    background: '#ffffff', foreground: '#1d1d1f', primary: '#0a63d1', secondary: '#ececeb', muted: '#f7f7f6',
+    background: '#ffffff', foreground: '#1d1d1f', primary: '#0661cf', secondary: '#ececeb', muted: '#f7f7f6',
     'muted-foreground': '#6b6b70', 'subtle-foreground': '#55555a', border: '#dcdcdb', 'border-subtle': '#ebebea',
     sidebar: '#f1f1f0', code: '#f5f5f4',
   } },
   { id: 'paper', name: 'Paper', appearance: 'light', colors: {
-    background: '#fbf8f2', foreground: '#2b2822', primary: '#a0480f', sidebar: '#f1ece1', muted: '#f6f2e9',
-    'muted-foreground': '#6e6b65', border: '#ddd5c5', 'border-subtle': '#ebe5d8', code: '#f3eee3',
+    background: '#fbf8f2', foreground: '#2b2822', primary: '#9f470e', sidebar: '#f1ece1', muted: '#f6f2e9',
+    'muted-foreground': '#6e6b65', 'subtle-foreground': '#625f59', border: '#ddd5c5', 'border-subtle': '#ebe5d8', code: '#f3eee3',
   } },
   { id: 'clear-light', name: 'Clear Light', appearance: 'light', colors: {
     background: '#fdfdfc', foreground: '#16181d', primary: '#1a56b8', sidebar: '#f4f5f7', muted: '#eef0f3',
@@ -99,7 +99,7 @@ export const builtinThemes: ThemeSet[] = [
   { id: 'minimal', name: 'Minimal', appearance: 'light', colors: {
     background: '#fcfcfa', foreground: '#111111', primary: '#1f1fd6', sidebar: '#f3f3f0', muted: '#f3f3f0',
     'muted-foreground': '#55554f', border: '#dcdcd7', selection: '#e3e3df', code: '#f3f3f0',
-    success: '#1a7537', destructive: '#be2b28', warning: '#9a6a00', violet: '#8a2be2', draft: '#55554f',
+    success: '#197436', destructive: '#be2b28', warning: '#875d04', violet: '#8a2be2', draft: '#55554f',
   } },
   { id: 'dark', name: 'Dark', appearance: 'dark', colors: {
     background: '#1e1e20', foreground: '#ececef', popover: '#2a2a2d', primary: '#5aa2ff', 'primary-solid': '#2a6fd6',
@@ -111,14 +111,14 @@ export const builtinThemes: ThemeSet[] = [
     sidebar: '#151a25', muted: '#141925', secondary: '#232a38', border: '#2c3445', 'border-subtle': '#1f2633', code: '#0b0e15',
   } },
   { id: 'catppuccin-frappe', name: 'Catppuccin Frappé', appearance: 'dark', colors: {
-    background: '#303446', foreground: '#c6d0f5', primary: '#8caaee', sidebar: '#292c3c', popover: '#292c3c',
-    'muted-foreground': '#a5adce', border: '#51576d', 'border-subtle': '#414559', selection: '#414559', code: '#232634',
-    success: '#a6d189', destructive: '#e78284', warning: '#e5c890', violet: '#ca9ee6', draft: '#949cbb',
+    background: '#303446', foreground: '#c6d0f5', primary: '#93b1f5', sidebar: '#292c3c', popover: '#292c3c',
+    'muted-foreground': '#a5adce', 'subtle-foreground': '#b5bfe2', border: '#51576d', 'border-subtle': '#414559', selection: '#414559', code: '#232634',
+    success: '#a6d189', destructive: '#f89193', warning: '#e5c890', violet: '#cda1e9', draft: '#abb3d3',
   } },
   { id: 'one-dark-pro', name: 'One Dark Pro', appearance: 'dark', colors: {
     background: '#282c34', foreground: '#abb2bf', primary: '#61afef', sidebar: '#21252b', popover: '#2c313a',
-    'muted-foreground': '#9197a3', 'subtle-foreground': '#9ea5b1', border: '#3e4451', 'border-subtle': '#323842', selection: '#3e4451', code: '#21252b',
-    success: '#98c379', destructive: '#e06c75', warning: '#e5c07b', violet: '#c678dd', draft: '#7f848e',
+    'muted-foreground': '#9298a4', 'subtle-foreground': '#9ea5b1', border: '#3e4451', 'border-subtle': '#323842', selection: '#3e4451', code: '#21252b',
+    success: '#98c379', destructive: '#f47e86', warning: '#e5c07b', violet: '#d586ec', draft: '#a2a7b2',
   } },
 ]
 
@@ -162,19 +162,36 @@ export function resolveColors(set: ThemeSet): Record<ColorKey, string> {
   return out
 }
 
+/** A role, or a role tinted with another: [tint, base, percent]. */
+type Surface = ColorKey | [ColorKey, ColorKey, number]
+type Pair = [ColorKey, Surface, number]
+
 // Text needs 4.5:1 on every surface it is drawn on, the focus ring 3:1 (WCAG 1.4.3 and 1.4.11).
 const surfaces = ['background', 'muted', 'sidebar'] as const
-const contrastPairs: [ColorKey, ColorKey, number][] = [
-  ...(['foreground', 'subtle-foreground', 'muted-foreground'] as const).flatMap(fg => surfaces.map((bg): [ColorKey, ColorKey, number] => [fg, bg, 4.5])),
+const contrastPairs: Pair[] = [
+  ...(['foreground', 'subtle-foreground', 'muted-foreground'] as const).flatMap(fg => [...surfaces, 'popover' as const].map((bg): Pair => [fg, bg, 4.5])),
   ['foreground', 'selection', 4.5], ['primary', 'background', 4.5], ['primary-foreground', 'primary-solid', 4.5],
-  ...[...surfaces, 'selection' as const].map((bg): [ColorKey, ColorKey, number] => ['ring', bg, 3]),
+  ...[...surfaces, 'selection' as const].map((bg): Pair => ['ring', bg, 3]),
+  // Plain chips, count labels and search fields.
+  ['foreground', 'secondary', 4.5], ['subtle-foreground', 'secondary', 4.5],
+  // Tinted chips, with the percentages of badge.tsx.
+  ['primary', ['primary', 'background', 13], 4.5], ['violet', ['violet', 'background', 13], 4.5], ['draft', ['draft', 'background', 14], 4.5],
+  ['success', ['success', 'background', 13], 4.5], ['destructive', ['destructive', 'background', 12], 4.5], ['warning', ['warning', 'background', 14], 4.5],
+  // The icon-only CI and review chips of the selected row are drawn in the text color.
+  ['foreground', ['success', 'background', 13], 4.5], ['foreground', ['destructive', 'background', 12], 4.5], ['foreground', ['warning', 'background', 14], 4.5],
 ]
+// Plain code, syntax colors and line numbers, on the plain, added and removed rows of a diff.
+const codeColors = ['foreground' as const, ...colorKeys.filter(key => key.startsWith('token-')), 'subtle-foreground' as const]
+const codeSurfaces: Surface[] = ['code', ['success', 'code', 10], ['destructive', 'code', 10]]
 
 /** One message for each pair of roles that is too close to read. Built-in themes have none. */
 export function contrastProblems(colors: Record<ColorKey, string>) {
-  return contrastPairs.flatMap(([fg, bg, min]) => {
-    const ratio = contrast(colors[fg], colors[bg])
-    return ratio < min ? [`low contrast ${ratio.toFixed(2)}:1, ${fg} on ${bg} (needs ${min}:1)`] : []
+  const ratio = (fg: ColorKey, bg: Surface) => contrast(colors[fg], typeof bg === 'string' ? colors[bg] : mix(colors[bg[1]], colors[bg[0]], bg[2]))
+  // One line for each code color, on the row where it reads worst.
+  const code = codeColors.map((fg): Pair => [fg, [...codeSurfaces].sort((a, b) => ratio(fg, a) - ratio(fg, b))[0], 4.5])
+  return [...contrastPairs, ...code].flatMap(([fg, bg, min]) => {
+    const on = typeof bg === 'string' ? bg : `${bg[1]} with ${bg[2]}% ${bg[0]}`
+    return ratio(fg, bg) < min ? [`low contrast ${ratio(fg, bg).toFixed(2)}:1, ${fg} on ${on} (needs ${min}:1)`] : []
   })
 }
 

@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { errorText, relativeTime, shortTime, untilTime } from './format'
+import { errorText, plural, relativeTime, repoName, shortTime, untilTime } from './format'
 
 // A local Tuesday morning; day boundaries in untilTime are local too.
 const NOW = new Date(2026, 2, 10, 9, 0)
@@ -24,6 +24,9 @@ describe('relativeTime', () => {
     expect(relativeTime(ago(1440))).toBe('1d ago')
     expect(relativeTime(ago(30 * 1440))).toBe('30d ago')
   })
+  it.each([[59, '59d ago'], [60, '2mo ago'], [95, '3mo ago'], [364, '11mo ago'], [365, '1y ago'], [412, '1y ago'], [730, '2y ago']])('turns %i days into %s', (days, text) => {
+    expect(relativeTime(ago(days * 1440))).toBe(text)
+  })
 })
 
 describe('shortTime', () => {
@@ -37,6 +40,12 @@ describe('shortTime', () => {
   })
   it('shows the date from two weeks on', () => {
     expect(shortTime(ago(14 * 1440))).toBe(monthDay(new Date(ago(14 * 1440))))
+  })
+  it('adds the year to a date of another year', () => {
+    const day = new Date(2025, 2, 12)
+    expect(shortTime(day.toISOString())).toBe(day.toLocaleDateString(undefined, { month: 'short', day: 'numeric', year: 'numeric' }))
+    expect(shortTime(day.toISOString())).toContain('2025')
+    expect(shortTime(new Date(2026, 0, 2).toISOString())).not.toContain('2026')
   })
 })
 
@@ -52,6 +61,24 @@ describe('untilTime', () => {
   })
   it('shows only the date a week or more ahead', () => {
     expect(untilTime(at(17, 9).toISOString())).toBe(monthDay(at(17, 9)))
+  })
+  it('adds the year to a date of another year', () => {
+    const day = new Date(2027, 2, 12, 9)
+    expect(untilTime(day.toISOString())).toBe(day.toLocaleDateString(undefined, { month: 'short', day: 'numeric', year: 'numeric' }))
+    expect(untilTime(day.toISOString())).toContain('2027')
+  })
+})
+
+describe('plural', () => {
+  it('uses the singular for one only', () => {
+    expect([0, 1, 2].map(count => plural(count, 'uncommitted change'))).toEqual(['0 uncommitted changes', '1 uncommitted change', '2 uncommitted changes'])
+  })
+})
+
+describe('repoName', () => {
+  it('names the owner only when another repository has the same name', () => {
+    const slugs = ['acme/api', 'acme/my-api', 'acme/docs', 'globex/docs']
+    expect(slugs.map(slug => repoName(slug, slugs))).toEqual(['api', 'my-api', 'acme/docs', 'globex/docs'])
   })
 })
 

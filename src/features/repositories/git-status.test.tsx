@@ -29,6 +29,13 @@ async function openFile() {
 
 beforeEach(() => vi.clearAllMocks())
 
+it('counts one commit and one change as one', () => {
+  render(<GitStatusPanel status={{ ...status, upstream: 'origin/main', ahead: 1, behind: 2 }} checking={false} onRefresh={() => {}} />)
+  expect(screen.getByLabelText('1 commit ahead')).toBeVisible()
+  expect(screen.getByLabelText('2 commits behind')).toBeVisible()
+  expect(screen.getByText('Show 1 change')).toBeVisible()
+})
+
 describe('opening a changed file', () => {
   it('reads that change and shows both versions under the file path', async () => {
     api.gitFileDiff.mockResolvedValue(text('one\r\ntwo', 'one\nthree'))

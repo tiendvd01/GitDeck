@@ -1,18 +1,18 @@
 import { Bell, CircleDot, Eye, GitPullRequest, Inbox, Moon, PenLine, UserCheck, Archive, type LucideIcon } from 'lucide-react'
 import type { ItemTriage, NotifiedEvent, NotifiedThread, Repository, WorkItem } from '@/api'
 
-/** Inbox views in the sidebar. Snoozed and Archived list what the others hide. */
+/** Inbox views in the sidebar, each with its title while it lists nothing. Snoozed and Archived list what the others hide. */
 export const inboxViews = {
-  all: { title: 'All', icon: Inbox, description: 'Open issues and pull requests' },
-  assigned: { title: 'Assigned to me', icon: UserCheck, description: 'Assigned to your GitHub account' },
-  created: { title: 'Created by me', icon: PenLine, description: 'Opened by your GitHub account' },
-  reviews: { title: 'Review requests', icon: Eye, description: 'Open pull requests that wait for your review' },
-  pulls: { title: 'Pull requests', icon: GitPullRequest, description: 'Open pull requests' },
-  issues: { title: 'Issues', icon: CircleDot, description: 'Open issues' },
-  notifications: { title: 'Notifications', icon: Bell, description: 'GitHub activity involving your account' },
-  snoozed: { title: 'Snoozed', icon: Moon, description: 'Hidden until their snooze ends' },
-  archived: { title: 'Archived', icon: Archive, description: 'Back in the inbox when they change' },
-} satisfies Record<string, { title: string; icon: LucideIcon; description: string }>
+  all: { title: 'All', icon: Inbox, description: 'Open issues and pull requests', empty: 'Inbox zero' },
+  assigned: { title: 'Assigned to me', icon: UserCheck, description: 'Assigned to your GitHub account', empty: 'Nothing assigned to you' },
+  created: { title: 'Created by me', icon: PenLine, description: 'Opened by your GitHub account', empty: 'Nothing opened by you' },
+  reviews: { title: 'Review requests', icon: Eye, description: 'Open pull requests that wait for your review', empty: 'No review requests' },
+  pulls: { title: 'Pull requests', icon: GitPullRequest, description: 'Open pull requests', empty: 'No open pull requests' },
+  issues: { title: 'Issues', icon: CircleDot, description: 'Open issues', empty: 'No open issues' },
+  notifications: { title: 'Notifications', icon: Bell, description: 'GitHub activity involving your account', empty: 'No notifications' },
+  snoozed: { title: 'Snoozed', icon: Moon, description: 'Hidden until their snooze ends', empty: 'Nothing snoozed' },
+  archived: { title: 'Archived', icon: Archive, description: 'Back in the inbox when they change', empty: 'Nothing archived' },
+} satisfies Record<string, { title: string; icon: LucideIcon; description: string; empty: string }>
 
 export type InboxView = keyof typeof inboxViews
 
@@ -126,9 +126,8 @@ export const isOpenOnly = (view: InboxView) => view === 'reviews'
 
 /** The filters as the view applies them: without the ones it does not offer. */
 export function filtersForView(filters: WorkFilters, view: InboxView): WorkFilters {
-  if (usesAssignee(view)) return filters
-  const status = isOpenOnly(view) && filters.status !== 'draft' ? 'open' : filters.status
-  return { ...filters, status, assignee: '', missingAssignee: false }
+  const status = !usesStatus(view) ? defaultFilters.status : isOpenOnly(view) && filters.status !== 'draft' ? 'open' : filters.status
+  return { ...filters, status, ...(!usesAssignee(view) && { assignee: '', missingAssignee: false }) }
 }
 
 function matchesStatus(item: WorkItem, status: StatusScope) {
@@ -177,6 +176,8 @@ export function matchesFilters(info: ItemInfo, query: string, filters: WorkFilte
 }
 
 export type ItemGroup = { id: string; title: string; hint?: string; items: ItemInfo[] }
+/** The opened item and the group its row was in. */
+export type HeldRow = { id: number; group: string }
 
 const byPinThenRecent = (a: ItemInfo, b: ItemInfo) =>
   Number(b.pinned) - Number(a.pinned) || b.item.updatedAt.localeCompare(a.item.updatedAt) || b.item.id - a.item.id
@@ -210,12 +211,14 @@ function pullSection({ item, mine, reviewRequested }: ItemInfo) {
 
 /**
  * Groups for the list, top to bottom; an item joins the first group it fits.
- * Needs you: a snooze that ended, an unread notification event, or unread work assigned to you or opened by you.
+ * Needs you: a snooze that ended, an unread notification event, a pull request that waits for your review, or unread work
+ * assigned to you or opened by you.
  * New activity: other unread items. Yours: the rest of your work. Everything else last.
  * Within a group, pinned items come first, then the most recently updated.
  * The Pull requests view groups by what each pull request waits for instead.
+ * `held` stays in its group once it is read, so opening a row does not move it; what belongs in Needs you is always there.
  */
-export function groupItems(items: ItemInfo[], view: InboxView, sort: WorkSort = defaultFilters.sort): ItemGroup[] {
+export function groupItems(items: ItemInfo[], view: InboxView, sort: WorkSort = defaultFilters.sort, held?: HeldRow | null): ItemGroup[] {
   const order = workOrder(sort)
   if (view === 'snoozed') {
     return [{ id: 'snoozed', title: 'Snoozed', hint: sort === defaultFilters.sort ? 'ending soonest first' : undefined, items: [...items].sort((a, b) =>
@@ -243,12 +246,18 @@ export function groupItems(items: ItemInfo[], view: InboxView, sort: WorkSort = 
   ]
   for (const info of items) {
     const yours = info.assigned || info.mine
-    const index = info.snoozeEnded || info.event || (info.unread && yours) ? 0 : info.unread ? 1 : yours ? 2 : 3
-    groups[index].items.push(info)
+    const index = info.snoozeEnded || info.event || info.reviewRequested || (info.unread && yours) ? 0 : info.unread ? 1 : yours ? 2 : 3
+    const kept = index && held?.id === info.item.id && !info.unread ? groups.find(group => group.id === held.group) : undefined
+    const group = kept ?? groups[index]
+    group.items.push(info)
   }
   for (const group of groups) group.items.sort(order)
   return groups.filter(group => group.items.length)
 }
+
+/** The rows on screen, in list order: a collapsed group has none. */
+export const shownItems = (groups: ItemGroup[], collapsed: ReadonlySet<string>) =>
+  groups.filter(group => !collapsed.has(group.id)).flatMap(group => group.items)
 
 export type Reason = { kind: 'snooze-ended' | 'snoozed' | 'mention' | 'review-requested' | 'comment' | 'assigned' | 'yours' | 'author'
   | 'changes-requested' | 'approved' | 'merged' | 'closed' | 'reopened'; label: string }
@@ -284,12 +293,13 @@ export function reasonFor(info: ItemInfo, snoozeLabel: (until: string) => string
   if (info.snoozed && info.triage?.snoozedUntil) return { kind: 'snoozed', label: `Snoozed · ${snoozeLabel(info.triage.snoozedUntil)}` }
   if (info.snoozeEnded) return { kind: 'snooze-ended', label: 'Snooze ended' }
   if (info.event) return notificationReason(info.event, info.item)
+  if (info.reviewRequested) return { kind: 'review-requested', label: 'Review requested' }
   if (info.assigned) return { kind: 'assigned', label: 'Assigned' }
   if (info.mine) return { kind: 'yours', label: info.item.kind === 'pull_request' ? 'Your PR' : 'Your issue' }
   return { kind: 'author', label: info.item.author ? `by ${info.item.author}` : 'No author' }
 }
 
-/** Snooze presets: in an hour, this evening, tomorrow morning, next Monday morning. */
+/** Snooze presets: in an hour, this evening, tomorrow morning, next Monday morning. On a Sunday the last two are one. */
 export function snoozePresets(now = new Date()) {
   const at = (days: number, hour: number) => {
     const date = new Date(now.getFullYear(), now.getMonth(), now.getDate() + days, hour)
@@ -300,6 +310,6 @@ export function snoozePresets(now = new Date()) {
     { id: 'hour', label: 'In 1 hour', until: new Date(now.getTime() + 3_600_000).toISOString() },
     ...now.getHours() < 17 ? [{ id: 'evening', label: 'This evening', until: at(0, 18) }] : [],
     { id: 'tomorrow', label: 'Tomorrow', until: at(1, 9) },
-    { id: 'week', label: 'Next week', until: at(daysToMonday, 9) },
+    ...daysToMonday > 1 ? [{ id: 'week', label: 'Next week', until: at(daysToMonday, 9) }] : [],
   ]
 }

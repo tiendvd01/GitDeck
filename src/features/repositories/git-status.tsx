@@ -5,7 +5,7 @@ import { api, type FileDiff, type GitChange, type GitStatus } from '@/api'
 import { Notice } from '@/components/shared/notice'
 import { Badge } from '@/components/ui/badge'
 import { IconButton } from '@/components/ui/button'
-import { relativeTime } from '@/lib/format'
+import { plural, relativeTime } from '@/lib/format'
 import { ChangeDialog } from './change-dialog'
 import { changeCount } from './use-git-status'
 
@@ -38,8 +38,8 @@ function Upstream({ status }: { status: GitStatus }) {
   const title = status.upstreamConfigured ? `Tracking ${status.upstream}` : `Compared with ${status.upstream}; the branch has no upstream set`
   if (!status.ahead && !status.behind) return <span className="text-muted-foreground" title={title}>Up to date with {status.upstream}</span>
   return <span className="flex items-center gap-1.5 tabular-nums" title={title}>
-    {status.ahead > 0 && <span className="flex items-center" aria-label={`${status.ahead} commits ahead`}><ArrowUp size={13} aria-hidden="true" />{status.ahead}</span>}
-    {status.behind > 0 && <span className="flex items-center" aria-label={`${status.behind} commits behind`}><ArrowDown size={13} aria-hidden="true" />{status.behind}</span>}
+    {status.ahead > 0 && <span className="flex items-center" aria-label={`${plural(status.ahead, 'commit')} ahead`}><ArrowUp size={13} aria-hidden="true" />{status.ahead}</span>}
+    {status.behind > 0 && <span className="flex items-center" aria-label={`${plural(status.behind, 'commit')} behind`}><ArrowDown size={13} aria-hidden="true" />{status.behind}</span>}
     <span className="text-muted-foreground">{status.upstream}</span>
   </span>
 }
@@ -78,7 +78,7 @@ export function GitStatusPanel({ status, checking, onRefresh }: { status?: GitSt
 
     {status && status.changes.length > 0 && <details className="group">
       <summary className="cursor-pointer text-muted-foreground select-none hover:text-foreground">
-        {status.changes.length < total ? `Show first ${status.changes.length} of ${total} changes` : `Show ${status.changes.length} changes`}
+        {status.changes.length < total ? `Show first ${status.changes.length} of ${total} changes` : `Show ${plural(status.changes.length, 'change')}`}
       </summary>
       <ul className="mt-2 grid max-h-64 overflow-y-auto pr-1 font-mono text-[length:var(--code-font-size,11px)]">
         {status.changes.map((change, index) => <li key={`${change.area}:${change.path}:${index}`}>

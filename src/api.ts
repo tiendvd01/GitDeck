@@ -337,8 +337,6 @@ export const api = {
   openRun: (runId: number, waitForThread = false) => invoke<void>('open_run', { runId, waitForThread }),
   openT3Item: (url: string, prompt: string) => invoke<void>('open_t3_item', { url, prompt }),
   readRun: (runId: number) => invoke<SessionDetails>('read_run', { runId }),
-  t3LinkPrefix: () => invoke<string | null>('integration_settings'),
-  saveT3Link: (exampleLink: string) => invoke<void>('save_t3_link', { exampleLink }),
   itemDetails: (url: string, syncedUpdatedAt?: string) => invoke<ItemDetails>('item_details', { url, syncedUpdatedAt }),
   attachmentImage: (url: string) => invoke<string>('attachment_image', { url }),
   pullFiles: (url: string) => invoke<PullFilePatch[]>('pull_files', { url }),

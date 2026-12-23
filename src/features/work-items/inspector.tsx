@@ -1,10 +1,10 @@
-import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type Dispatch, type ReactNode, type SetStateAction } from 'react'
+import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useReducer, useRef, useState, type Dispatch, type ReactNode, type SetStateAction } from 'react'
 import {
   Archive, ArchiveRestore, Check, ChevronDown, ChevronRight, CircleCheck, CircleDot, CircleSlash2, CircleX, Clock, Copy, Ellipsis, ExternalLink, FileDiff,
   GitCommitHorizontal, GitMerge, GitPullRequest, Layers, Mail, MailOpen, Maximize2, MessageSquare, Minimize2, Moon,
-  PanelRightClose, Pin, PinOff, Tag, UserPlus, X, type LucideIcon,
+  PanelRightClose, Pin, PinOff, Tag, TriangleAlert, UserPlus, X, type LucideIcon,
 } from 'lucide-react'
-import { AnimatePresence } from 'motion/react'
+import { AnimatePresence, useIsPresent } from 'motion/react'
 import { api, desktop, type Check as CheckRun, type IssueStatusUpdate, type ItemDetails, type ItemEvent, type Label, type MergeMethod, type Person, type PlanningStatus, type ReviewComment, type ReviewThread, type WorkItem } from '@/api'
 import { FormDialog } from '@/components/shared/form-dialog'
 import { FormField } from '@/components/shared/form-field'
@@ -16,13 +16,13 @@ import { Input } from '@/components/ui/input'
 import { NativeSelect } from '@/components/ui/native-select'
 import { MenuItem, Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover'
 import type { Command } from '@/features/workspace/command-palette'
-import { errorText, relativeTime, untilTime } from '@/lib/format'
+import { errorText, plural, relativeTime, untilTime } from '@/lib/format'
 import { cn } from '@/lib/utils'
 import { AiActionsMenu } from './ai-actions-menu'
 import { isOpen, snoozePresets, type ItemInfo } from './triage'
 import { LARGE_PATCH_ROWS, PatchView, usePullPatches } from './pull-diff'
 import { Markdown } from './markdown'
-import { PullCheckSignal, UserAvatar, WorkKindIcon, WorkLabels, WorkStatus } from './work-item-meta'
+import { PullCheckSignal, UserAvatar, WorkKindIcon, WorkStatus } from './work-item-meta'
 
 export type TriageAction =
   | { type: 'pin'; value: boolean }
@@ -190,10 +190,11 @@ function Picker<T extends { id: string }>({ label, icon: Icon, load, name, rende
   </Popover>
 }
 
-function LabelChip({ label }: { label: Pick<Label, 'name' | 'color'> }) {
+/** A label. A synced item knows only its name; GitHub sends the color with a summary newer than the synced one. */
+function LabelChip({ name, color }: { name: string; color?: string }) {
   return <span className="inline-flex h-[22px] max-w-full items-center gap-1.5 rounded-full border px-2 text-[11.5px]">
-    <span className="size-2 shrink-0 rounded-full" style={{ backgroundColor: `#${label.color}` }} aria-hidden="true" />
-    <span className="truncate">{label.name}</span>
+    {color && <span className="size-2 shrink-0 rounded-full" style={{ backgroundColor: `#${color}` }} aria-hidden="true" />}
+    <span className="truncate">{name}</span>
   </span>
 }
 
@@ -221,13 +222,26 @@ const checkStatus: Record<CheckRun['state'], { icon: LucideIcon; className: stri
   failure: { icon: CircleX, className: 'text-destructive!', label: 'Failed' },
   pending: { icon: Clock, className: 'text-warning!', label: 'Pending' },
 }
+/** What needs a look comes first; checks in the same state keep GitHub's order. */
+const checkOrder: CheckRun['state'][] = ['failure', 'pending', 'success', 'skipped']
 
 /** "19 of 20 passing", as on GitHub; the popover lists every check. Skipped and neutral checks count as passing. */
 export function checksSummary(checks: CheckRun[]) {
   const passing = checks.filter(check => check.state === 'success' || check.state === 'skipped').length
   const failing = checks.filter(check => check.state === 'failure').length
-  const state: CheckRun['state'] = failing ? 'failure' : checks.some(check => check.state === 'pending') ? 'pending' : 'success'
-  return { passing, failing, state, text: `${passing} of ${checks.length} passing` }
+  const running = checks.filter(check => check.state === 'pending').length
+  const state: CheckRun['state'] = failing ? 'failure' : running ? 'pending' : 'success'
+  return { passing, failing, running, state, text: `${passing} of ${checks.length} passing` }
+}
+
+/** What a merge would not wait for: "2 checks failed and 1 is still running." Empty when nothing failed or runs. */
+function unfinishedChecks(checks: CheckRun[]) {
+  const { failing, running } = checksSummary(checks)
+  const parts = [
+    ...failing ? [`${plural(failing, 'check')} failed`] : [],
+    ...running ? [`${failing ? running : plural(running, 'check')} ${running === 1 ? 'is' : 'are'} still running`] : [],
+  ]
+  return parts.length ? `${parts.join(' and ')}.` : ''
 }
 
 function ChecksMenu({ checks, onOpenLink }: { checks: CheckRun[]; onOpenLink: (url: string) => void }) {
@@ -442,16 +456,25 @@ function Files({ details, onOpenLink }: { details: ItemDetails; onOpenLink: (url
   </div>
 }
 
-/** Field row of the summary: a label column, then the value. */
-function Field({ icon: Icon, label, children }: { icon: LucideIcon; label: string; children: ReactNode }) {
+/** Field row of the summary: a label column, then the value and its picker, whose place is kept until GitHub answers. */
+function Field({ icon: Icon, label, picker, children }: { icon: LucideIcon; label: string; picker: ReactNode; children: ReactNode }) {
   return <div className="flex min-h-8 items-center gap-3">
     <span className="flex w-28 shrink-0 items-center gap-2 text-xs text-subtle-foreground"><Icon size={15} aria-hidden="true" />{label}</span>
-    <div className="flex min-w-0 flex-1 flex-wrap items-center gap-1.5">{children}</div>
+    <div className="flex min-w-0 flex-1 flex-wrap items-center gap-1.5">{children}{picker || <span className="size-6" />}</div>
   </div>
 }
 
 type Tab = 'summary' | 'timeline' | 'code'
 
+/** Comments being written, by item URL, and the items whose comment GitHub has not answered yet. They outlive the panel, not the app. */
+const drafts = new Map<string, string>()
+const posting = new Set<string>()
+/** The comment box on screen. A failure is shown there, also when its panel opened after the comment was sent. */
+let commentBox: { url: string; fail: (message: string) => void } | null = null
+/** Focusing a field leaves the caret before its text; a draft goes on from its end. */
+const caretToEnd = (field: HTMLTextAreaElement | null) => field?.setSelectionRange(field.value.length, field.value.length)
+
+const menuGroup = 'not-first:mt-1 not-first:border-t not-first:pt-1'
 const mergeMethodNames: Record<MergeMethod, string> = { MERGE: 'Create a merge commit', SQUASH: 'Squash and merge', REBASE: 'Rebase and merge' }
 const textareaStyles = 'min-h-20 w-full resize-y rounded-md border border-input bg-background px-2.5 py-2 text-[13px] font-normal outline-none focus-visible:border-ring focus-visible:ring-2 focus-visible:ring-ring'
 
@@ -492,10 +515,12 @@ function IssueStatusControl({ planning, state, busy, onSelect }: {
  * review, close and reopen) change the item on GitHub with the GitHub CLI account, then reload. Inbox actions (pin, read,
  * archive, snooze) need a synced item.
  */
-export function Inspector({ subject, info, repositoryId, compact = false, expanded, onToggleExpand, snoozeOpen, onSnoozeOpenChange, onTriage, onOpenLink, onClose, onNotice, onChanged, onCommands }: {
+export function Inspector({ subject, info, login, repositoryId, compact = false, expanded, onToggleExpand, snoozeOpen, onSnoozeOpenChange, onTriage, onOpenLink, onClose, onNotice, onChanged, onCommands }: {
   subject: PreviewSubject
   /** The synced work item, when the preview shows one: enables pin, read, archive and snooze. */
   info?: ItemInfo
+  /** The GitHub CLI account that comments and merges, once it is known. */
+  login?: string | null
   repositoryId?: number
   compact?: boolean
   expanded?: boolean
@@ -524,7 +549,28 @@ export function Inspector({ subject, info, repositoryId, compact = false, expand
   const [checksOpen, setChecksOpen] = useState(true)
   const [commentsOpen, setCommentsOpen] = useState(true)
   const [composing, setComposing] = useState(false)
-  const [comment, setComment] = useState('')
+  const [, redraw] = useReducer((count: number) => count + 1, 0)
+  const comment = drafts.get(subject.url) ?? ''
+  const setComment = (text: string) => { if (text) drafts.set(subject.url, text); else drafts.delete(subject.url); redraw() }
+  const sending = posting.has(subject.url)
+  const [commentError, setCommentError] = useState('')
+  /** False while the panel slides out: its comment box is still drawn, but no longer read. */
+  const present = useIsPresent()
+  useEffect(() => {
+    if (!composing || !present) return
+    commentBox = { url: subject.url, fail: setCommentError }
+    return () => { commentBox = null }
+  }, [composing, present, subject.url])
+  /** The error and the buttons of the comment box. In a window too small for the whole panel, it scrolls to them. */
+  const sendRow = useRef<HTMLDivElement>(null)
+  useEffect(() => { sendRow.current?.scrollIntoView({ block: 'nearest' }) }, [composing, commentError])
+  /** The item was opened again before GitHub answered its comment: the details here are older than the answer. */
+  const awaiting = useRef(sending)
+  useEffect(() => {
+    if (!awaiting.current || sending) return
+    awaiting.current = false
+    reload()
+  }, [sending, reload])
   const [busy, setBusy] = useState(false)
   const [dialog, setDialog] = useState<'merge' | 'changes' | { status: PlanningStatus } | null>(null)
   const [dialogError, setDialogError] = useState('')
@@ -563,9 +609,12 @@ export function Inspector({ subject, info, repositoryId, compact = false, expand
   const hasOlderThreads = pull?.reviewThreads?.hasOlder ?? false
   const commentCount = (details?.comments ?? 0) + threads.reduce((total, thread) => total + thread.commentCount, 0)
   const commentCountLabel = `${commentCount}${hasOlderThreads ? '+' : ''}`
+  const checks = pull ? [...pull.checks].sort((a, b) => checkOrder.indexOf(a.state) - checkOrder.indexOf(b.state)) : []
   const summary = details?.summary
+  // Until GitHub answers, the header is drawn from the synced item with its buttons disabled, so nothing moves when it does.
   const syncedPull = !details && synced?.kind === 'pull_request' && isOpen(synced) ? synced : null
-  const approved = pull?.approved ?? (syncedPull?.reviewDecision === 'APPROVED')
+  const branches = pull ?? (synced?.kind === 'pull_request' ? { base: synced.baseRef ?? '…', head: synced.filterMetadata?.headRef ?? '…' } : null)
+  const approved = pull?.approved ?? synced?.reviewDecision === 'APPROVED'
   const reviewers = pull?.reviewers ?? synced?.requestedReviewers.map(login => ({ login, state: null })) ?? []
   const assignees = summary?.assignees.map(person => person.login) ?? synced?.assignees ?? []
   const state = details?.state ?? subject.state
@@ -575,7 +624,8 @@ export function Inspector({ subject, info, repositoryId, compact = false, expand
   const author = summary ? summary.author : subject.author
   const updatedAt = details?.updatedAt ?? subject.updatedAt
   const body = summary?.body ?? subject.body ?? ''
-  const pad = compact ? 'px-[18px]' : 'px-[22px]'
+  // Expanded, the text keeps a readable width: one column of 760px in the middle.
+  const pad = expanded ? 'px-[max(22px,calc(50%-380px))]' : compact ? 'px-[18px]' : 'px-[22px]'
 
   /** Runs a write action on GitHub, then reloads the details. `fail` shows the error: a notice, unless a dialog shows its own. */
   async function act(run: (id: string) => Promise<void | IssueStatusUpdate>, done: string, fail = (message: string) => onNotice(message, true), nextState?: ItemDetails['state']) {
@@ -613,13 +663,14 @@ export function Inspector({ subject, info, repositoryId, compact = false, expand
 
   const kindName = isPull ? 'pull request' : 'issue'
   const openNow = details?.state === 'open' || details?.state === 'draft'
-  const showMerge = !!pull && details?.state === 'open'
+  const showMerge = (pull ? details : syncedPull)?.state === 'open'
   const mergeBlocked = !pull ? null
     : pull.mergeable === 'CONFLICTING' ? `This pull request conflicts with ${pull.base}. Resolve the conflicts on ${pull.head}, then merge.`
       : !pull.canMerge ? `Your GitHub CLI account cannot merge in ${repo}. Ask a maintainer for write access.`
         : !pull.mergeMethods.length ? `${repo} has no merge method enabled.` : null
   // GitHub rejects a review of your own pull request.
-  const canReview = !!pull && openNow && !pull.viewerDidAuthor
+  const canReview = pull ? openNow && !pull.viewerDidAuthor : !!syncedPull && !info?.mine
+  const account = login ? `@${login}` : 'your GitHub CLI account'
   const commands: Command[] = !details || busy ? [] : [
     ...(showMerge && !mergeBlocked ? [{ id: 'merge-pull', title: 'Merge pull request…', run: () => openDialog('merge') }] : []),
     ...(canReview ? [
@@ -643,7 +694,13 @@ export function Inspector({ subject, info, repositoryId, compact = false, expand
     return people.filter(person => person.login.toLowerCase() !== author?.toLowerCase())
   }, [author, loadPeople])
   async function sendComment() {
-    if (await act(id => api.addComment(id, comment), 'Comment posted.')) { setComment(''); setComposing(false); setTab('timeline') }
+    if (!comment.trim() || !details || busy || sending) return
+    setCommentError('')
+    posting.add(subject.url)
+    const posted = await act(async id => {
+      try { await api.addComment(id, comment); setComment('') } finally { posting.delete(subject.url) }
+    }, 'Comment posted.', message => commentBox?.url === subject.url ? commentBox.fail(message) : onNotice(message, true))
+    if (posted) { setComposing(false); setTab('timeline') }
   }
 
   /** Collapses the header once the content scrolls, and brings it back at the top. */
@@ -656,8 +713,8 @@ export function Inspector({ subject, info, repositoryId, compact = false, expand
 
   const tabs: { id: Tab; label: string }[] = [{ id: 'summary', label: 'Summary' }, { id: 'timeline', label: 'Timeline' }, ...(isPull ? [{ id: 'code' as const, label: 'Code' }] : [])]
 
-  return <aside aria-label="Preview" className="relative flex h-full min-h-0 min-w-0 flex-col bg-background">
-    <div data-collapsed={collapsed || undefined} className={cn('flex flex-col border-b pt-3 transition-[padding] duration-200', collapsed ? 'pb-3' : 'pb-2.5', pad)}>
+  return <aside aria-label="Preview" className="relative flex h-full min-h-0 min-w-0 flex-col overflow-x-hidden overflow-y-auto bg-background">
+    <div data-collapsed={collapsed || undefined} className={cn('flex flex-col border-b pt-3 transition-[padding-bottom] duration-200', collapsed ? 'pb-3' : 'pb-2.5', pad)}>
       <div className="flex items-center gap-1">
         <span className="inline-flex h-6 shrink-0 items-center gap-1.5 rounded-md bg-secondary px-2 text-xs text-subtle-foreground">
           <WorkKindIcon item={{ kind: subject.kind, state }} size={13} />#{number}
@@ -668,7 +725,10 @@ export function Inspector({ subject, info, repositoryId, compact = false, expand
         </span>
         <AiActionsMenu repoId={repositoryId} kind={subject.kind} url={subject.url} disabled={!desktop}
           onError={message => onNotice(message, true)} />
-        {onToggleExpand && <IconButton label={expanded ? 'Collapse preview' : 'Expand preview'} onClick={onToggleExpand}>{expanded ? <Minimize2 size={15} /> : <Maximize2 size={15} />}</IconButton>}
+        {/* Without the mouse-down the focus stays in the comment box, or its next letters would run shortcuts. */}
+        {onToggleExpand && <IconButton label={expanded ? 'Collapse preview' : 'Expand preview'} onMouseDown={event => event.preventDefault()} onClick={onToggleExpand}>
+          {expanded ? <Minimize2 size={15} /> : <Maximize2 size={15} />}
+        </IconButton>}
         {onClose && <IconButton label="Close preview" title="Close (esc)" onClick={onClose}><PanelRightClose size={15} /></IconButton>}
       </div>
 
@@ -686,23 +746,23 @@ export function Inspector({ subject, info, repositoryId, compact = false, expand
         </a>
         {/* Wraps: at the panel's narrowest the buttons of an open pull request do not fit one row. */}
         <div className="ml-auto flex flex-wrap items-center justify-end gap-1.5">
-        {details && <Button variant="ghost" size="sm" aria-label={`${commentCountLabel} comments`} title="Show the timeline" onClick={() => setTab('timeline')}>
-          <MessageSquare size={14} />{commentCountLabel}
+        {(details || synced) && <Button variant="ghost" size="sm" disabled={!details} title="Show the timeline" onClick={() => setTab('timeline')}
+          aria-label={!details ? 'Comments' : hasOlderThreads ? `${commentCountLabel} comments` : plural(commentCount, 'comment')}>
+          <MessageSquare size={14} /><span className="min-w-[2ch] text-left">{details ? commentCountLabel : '…'}</span>
         </Button>}
         {isPull && state === 'draft' && <Button disabled={!details || busy} title="Mark this pull request ready for review on GitHub"
           onClick={() => void change(api.markReady, 'Marked ready for review.', undefined, 'open')}>
           <GitPullRequest size={13} />Ready for review
         </Button>}
-        {showMerge && <Button disabled={busy || !!mergeBlocked} aria-describedby={mergeBlocked ? 'merge-blocked' : undefined} onClick={() => openDialog('merge')}>
+        {showMerge && <Button disabled={!pull || busy || !!mergeBlocked} aria-describedby={mergeBlocked ? 'merge-blocked' : undefined} onClick={() => openDialog('merge')}>
           <GitMerge size={13} />Merge
         </Button>}
-        {approved ? <Badge variant="success" className="h-[26px] gap-1.5 rounded-lg px-[9px] text-xs [&>svg]:size-[13px]">
-          <Check aria-hidden="true" />Approved
-        </Badge> : canReview && <Popover>
-          <PopoverTrigger asChild><Button disabled={busy}><CircleCheck size={13} />Review<ChevronDown size={13} /></Button></PopoverTrigger>
+        {canReview && <Popover>
+          <PopoverTrigger asChild><Button disabled={!pull || busy}><CircleCheck size={13} />Review<ChevronDown size={13} /></Button></PopoverTrigger>
           <PopoverContent align="end" aria-label="Review" className="w-56 p-1">
-            <MenuItem onClick={approve}><CircleCheck />Approve</MenuItem>
-            <MenuItem onClick={() => openDialog('changes')}><FileDiff />Request changes…</MenuItem>
+            {/* The menu can still be open when a sync has the details read again. */}
+            <MenuItem disabled={!pull || busy} onClick={approve}><CircleCheck />Approve</MenuItem>
+            <MenuItem disabled={!pull || busy} onClick={() => openDialog('changes')}><FileDiff />Request changes…</MenuItem>
           </PopoverContent>
         </Popover>}
         {info && <SnoozeMenu canEnd={info.snoozed || info.snoozeEnded} open={snoozeOpen} onOpenChange={onSnoozeOpenChange}
@@ -711,19 +771,23 @@ export function Inspector({ subject, info, repositoryId, compact = false, expand
         <Popover>
           <PopoverTrigger asChild><IconButton label="More actions"><Ellipsis size={15} /></IconButton></PopoverTrigger>
           <PopoverContent align="end" className="w-56 p-1" aria-label="More actions">
-            {info && <>
+            {info && <div className={menuGroup}>
               <MenuItem onClick={() => onTriage({ type: 'pin', value: !info.pinned })}>{info.pinned ? <PinOff /> : <Pin />}{info.pinned ? 'Unpin' : 'Pin'}<kbd className="kbd">p</kbd></MenuItem>
               <MenuItem onClick={() => onTriage({ type: 'seen', value: info.unread })}>
                 {info.unread ? <MailOpen /> : <Mail />}{info.unread ? 'Mark as read' : 'Mark as unread'}<kbd className="kbd">u</kbd>
               </MenuItem>
               <MenuItem onClick={() => onTriage({ type: 'archive', value: !info.archived })}>
-                {info.archived ? <ArchiveRestore /> : <Archive />}{info.archived ? 'Move to inbox' : 'Archive'}<kbd className="kbd">e</kbd>
+                {info.archived ? <ArchiveRestore /> : <Archive />}{info.archived ? 'Unarchive' : 'Archive'}<kbd className="kbd">e</kbd>
               </MenuItem>
-            </>}
-            <MenuItem onClick={() => copy(subject.url, 'Link copied.')}><Copy />Copy link</MenuItem>
-            <MenuItem onClick={() => onOpenLink(subject.url)}><ExternalLink />Open on GitHub<kbd className="kbd">o</kbd></MenuItem>
-            {openNow && <MenuItem disabled={busy} onClick={() => setOpen(false)}><CircleX />Close {kindName}</MenuItem>}
-            {details?.state === 'closed' && <MenuItem disabled={busy} onClick={() => setOpen(true)}><CircleDot />Reopen {kindName}</MenuItem>}
+            </div>}
+            <div className={menuGroup}>
+              <MenuItem onClick={() => copy(subject.url, 'Link copied.')}><Copy />Copy link</MenuItem>
+              <MenuItem onClick={() => onOpenLink(subject.url)}><ExternalLink />Open on GitHub<kbd className="kbd">o</kbd></MenuItem>
+            </div>
+            {(openNow || details?.state === 'closed') && <div className={menuGroup}>
+              {openNow ? <MenuItem disabled={busy} onClick={() => setOpen(false)}><CircleX />Close {kindName}</MenuItem>
+                : <MenuItem disabled={busy} onClick={() => setOpen(true)}><CircleDot />Reopen {kindName}</MenuItem>}
+            </div>}
           </PopoverContent>
         </Popover>
         </div>
@@ -733,21 +797,23 @@ export function Inspector({ subject, info, repositoryId, compact = false, expand
 
       <h2 className={cn('font-semibold wrap-anywhere', compact ? 'text-[15px] leading-[21px]' : 'text-[17px] leading-6')}>{title}</h2>
 
-      <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-subtle-foreground">
+      <div className="flex min-h-6 flex-wrap items-center gap-x-2 gap-y-1 text-xs text-subtle-foreground">
         {author && <span className="flex items-center gap-1.5"><UserAvatar name={author} size={18} /><b className="font-semibold text-foreground">{author}</b></span>}
         {updatedAt && <span title={new Date(updatedAt).toLocaleString()}>· updated {relativeTime(updatedAt).toLowerCase()}</span>}
         {!isPull && <IssueStatusControl planning={details?.issuePlanning ?? null} state={state} busy={busy} onSelect={selectIssueStatus} />}
         {isPull && state !== 'open' && <WorkStatus item={{ kind: subject.kind, state }} />}
+        {approved && <Badge variant="success"><Check aria-hidden="true" />Approved</Badge>}
       </div>
 
-      {pull && <div className="flex flex-wrap items-center gap-x-3 gap-y-1 font-mono text-[11.5px] text-subtle-foreground">
-        <span className="flex min-w-0 items-center gap-1.5" aria-label={`Merging ${pull.head} into ${pull.base}`}>
-          <Layers size={13} aria-hidden="true" /><span className="truncate">{pull.base}</span><span aria-hidden="true">←</span><span className="truncate">{pull.head}</span>
+      {branches && <div className="flex min-h-6 items-center gap-3 font-mono text-[11.5px] text-subtle-foreground">
+        <span className="flex min-w-0 flex-1 items-center gap-1.5" title={`Merging ${branches.head} into ${branches.base}`} aria-label={`Merging ${branches.head} into ${branches.base}`}>
+          <Layers size={13} aria-hidden="true" className="shrink-0" /><span className="max-w-1/2 shrink-0 truncate">{branches.base}</span><span aria-hidden="true">←</span><span className="truncate">{branches.head}</span>
         </span>
-        <button type="button" onClick={() => setTab('code')} className="ml-auto flex items-center gap-1.5 font-sans text-xs hover:text-foreground">
-          <FileDiff size={14} aria-hidden="true" /><span className="text-foreground">{pull.changedFiles} files</span>
+        {pull && <button type="button" onClick={() => setTab('code')}
+          className="-mx-1 flex min-h-6 shrink-0 items-center gap-1.5 rounded-sm px-1 font-sans text-xs outline-none hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring">
+          <FileDiff size={14} aria-hidden="true" /><span className="text-foreground">{plural(pull.changedFiles, 'file')}</span>
           <span className="font-mono text-success">+{pull.additions.toLocaleString()}</span><span className="font-mono text-destructive">-{pull.deletions.toLocaleString()}</span>
-        </button>
+        </button>}
       </div>}
       </div>
       </div>
@@ -763,41 +829,42 @@ export function Inspector({ subject, info, repositoryId, compact = false, expand
         </button>)}
       </div>
       <span className="flex-1" />
-      {pull ? <ChecksMenu checks={pull.checks} onOpenLink={onOpenLink} />
+      {pull ? <ChecksMenu checks={checks} onOpenLink={onOpenLink} />
         : syncedPull?.checks && <PullCheckSignal state={syncedPull.checks} />}
     </div>
 
+    {/* The space above and below is a gap, not padding, so the content can give all its height to the comment box. Without
+        the box it keeps some, so it can be scrolled, which folds the header, in a window too small for the whole panel.
+        The scrollbar keeps its room, or the rows would wrap anew when the details make the content longer. */}
     <div ref={scroller} id="preview-panel" role="tabpanel" aria-labelledby={`preview-tab-${tab}`} onScroll={event => onScroll(event.currentTarget)}
       onWheel={release} onPointerDown={release} onFocus={release}
-      className={cn('flex min-h-0 flex-1 scroll-pt-4 flex-col gap-4 overflow-y-auto overscroll-contain py-4 pb-16', pad)}>
+      className={cn('flex flex-1 scroll-pt-4 flex-col gap-4 overflow-y-scroll overscroll-contain before:block after:block', composing ? 'min-h-0' : 'min-h-12', expanded && tab === 'code' ? 'px-[22px]' : pad)}>
       {error && <div className="flex flex-wrap items-center gap-2 rounded-lg border border-destructive/30 bg-destructive/8 px-3 py-2 text-xs text-destructive">
         <span className="min-w-0 flex-1">{error}</span>
         <Button size="sm" onClick={() => reload()} disabled={loading}>Try again</Button>
       </div>}
       {tab === 'summary' && <>
         {(details || synced) && <div className="flex flex-col gap-0.5">
-          {isPull ? (pull || reviewers.length > 0) && <Field icon={UserPlus} label="Reviewers">
+          {isPull ? <Field icon={UserPlus} label="Reviewers" picker={pull && <Picker<Person> label="Request a review" icon={UserPlus} load={loadReviewers} name={person => person.login} lockOn disabled={busy}
+            emptyMessage="No eligible reviewers found"
+            render={person => <><UserAvatar name={person.login} size={18} />{person.login}</>}
+            isOn={person => pull.reviewers.some(reviewer => reviewer.login === person.login)}
+            onToggle={(person, on) => { if (on) void change(id => api.requestReviewer(id, person.id), `Review requested from ${person.login}.`) }} />}>
             {reviewers.map(reviewer => <ReviewerAvatar key={reviewer.login} login={reviewer.login} state={reviewer.state} />)}
-            {pull && <Picker<Person> label="Request a review" icon={UserPlus} load={loadReviewers} name={person => person.login} lockOn disabled={busy}
-              emptyMessage="No eligible reviewers found"
-              render={person => <><UserAvatar name={person.login} size={18} />{person.login}</>}
-              isOn={person => pull.reviewers.some(reviewer => reviewer.login === person.login)}
-              onToggle={(person, on) => { if (on) void change(id => api.requestReviewer(id, person.id), `Review requested from ${person.login}.`) }} />}
-          </Field> : <Field icon={UserPlus} label="Assignees">
+          </Field> : <Field icon={UserPlus} label="Assignees" picker={details && <Picker<Person> label="Assign people" icon={UserPlus} load={loadPeople} name={person => person.login} disabled={busy}
+            render={person => <><UserAvatar name={person.login} size={18} />{person.login}</>}
+            isOn={person => assignees.includes(person.login)}
+            onToggle={(person, on) => void change(id => api.setAssignee(id, person.id, on), on ? `Assigned ${person.login}.` : `Unassigned ${person.login}.`)} />}>
             {assignees.length ? assignees.map(login => <span key={login} className="flex items-center gap-1.5 text-xs"><UserAvatar name={login} size={20} />{login}</span>)
               : <span className="text-xs text-muted-foreground">None</span>}
-            {details && <Picker<Person> label="Assign people" icon={UserPlus} load={loadPeople} name={person => person.login} disabled={busy}
-              render={person => <><UserAvatar name={person.login} size={18} />{person.login}</>}
-              isOn={person => assignees.includes(person.login)}
-              onToggle={(person, on) => void change(id => api.setAssignee(id, person.id, on), on ? `Assigned ${person.login}.` : `Unassigned ${person.login}.`)} />}
           </Field>}
-          <Field icon={Tag} label="Labels">
-            {summary ? summary.labels.map(label => <LabelChip key={label.id} label={label} />) : <WorkLabels labels={synced?.labels ?? []} />}
+          <Field icon={Tag} label="Labels" picker={details && <Picker<Label> label="Edit labels" icon={Tag} load={loadLabels} name={label => label.name} disabled={busy}
+            render={label => <><span className="size-2.5 shrink-0 rounded-full" style={{ backgroundColor: `#${label.color}` }} aria-hidden="true" /><span className="truncate">{label.name}</span></>}
+            isOn={label => summary ? summary.labels.some(entry => entry.id === label.id) : synced?.labels.includes(label.name) ?? false}
+            onToggle={(label, on) => void change(id => api.setLabel(id, label.id, on), on ? `Added ${label.name}.` : `Removed ${label.name}.`)} />}>
+            {summary ? summary.labels.map(label => <LabelChip key={label.id} name={label.name} color={label.color} />)
+              : synced?.labels.map(name => <LabelChip key={name} name={name} />)}
             {!(summary?.labels.length ?? synced?.labels.length) && <span className="text-xs text-muted-foreground">None</span>}
-            {details && <Picker<Label> label="Edit labels" icon={Tag} load={loadLabels} name={label => label.name} disabled={busy}
-              render={label => <><span className="size-2.5 shrink-0 rounded-full" style={{ backgroundColor: `#${label.color}` }} aria-hidden="true" /><span className="truncate">{label.name}</span></>}
-              isOn={label => summary ? summary.labels.some(entry => entry.id === label.id) : synced?.labels.includes(label.name) ?? false}
-              onToggle={(label, on) => void change(id => api.setLabel(id, label.id, on), on ? `Added ${label.name}.` : `Removed ${label.name}.`)} />}
           </Field>
         </div>}
         {(details || subject.body !== undefined) && <SummarySection title="Description" open={descriptionOpen} onToggle={() => setDescriptionOpen(open => !open)}>
@@ -805,7 +872,7 @@ export function Inspector({ subject, info, repositoryId, compact = false, expand
         </SummarySection>}
         {pull && details && <>
           <SummarySection title="Checks" open={checksOpen} onToggle={() => setChecksOpen(open => !open)}>
-            <ChecksList checks={pull.checks} onOpenLink={onOpenLink} />
+            <ChecksList checks={checks} onOpenLink={onOpenLink} />
           </SummarySection>
           <SummarySection title={`Comments (${pull.discussion.events.length + threads.length}${pull.discussion.hasOlder || hasOlderThreads ? '+' : ''})`}
             open={commentsOpen} onToggle={() => setCommentsOpen(open => !open)}>
@@ -826,21 +893,26 @@ export function Inspector({ subject, info, repositoryId, compact = false, expand
       {loading && !details && !error && <p role="status" className="text-xs text-muted-foreground">Loading from GitHub…</p>}
     </div>
 
-    {composing ? <form aria-label="New comment" className={cn('flex flex-col gap-2 border-t bg-background py-3', pad)}
+    {composing ? <form data-comment="form" aria-label="New comment" className={cn('flex min-h-0 flex-col gap-2 border-t bg-background py-3', pad)}
       onSubmit={event => { event.preventDefault(); void sendComment() }}>
-      <textarea autoFocus aria-label="Comment" value={comment} onChange={event => setComment(event.target.value)} rows={4} placeholder="Leave a comment (Markdown)"
+      <textarea ref={caretToEnd} autoFocus aria-label="Comment" readOnly={sending} value={comment} onChange={event => setComment(event.target.value)} rows={4} placeholder="Leave a comment (Markdown)"
         onKeyDown={event => {
           if (event.key === 'Enter' && (event.metaKey || event.ctrlKey)) { event.preventDefault(); void sendComment() }
           if (event.key === 'Escape') { event.stopPropagation(); setComposing(false) }
         }}
-        className={textareaStyles} />
-      <div className="flex items-center justify-end gap-2">
-        <span className="mr-auto text-[11px] text-muted-foreground">Posts on GitHub as your GitHub CLI account</span>
+        className={cn(textareaStyles, 'min-h-12')} />
+      <div ref={sendRow} className="flex shrink-0 scroll-mb-3 items-center justify-end gap-2">
+        {commentError ? <p role="alert" className="mr-auto max-h-8 min-w-0 overflow-y-auto text-xs text-destructive wrap-anywhere">{commentError}</p>
+          : <span className="mr-auto min-w-0 truncate text-[11px] text-muted-foreground">Posts on GitHub as {account}</span>}
         <Button variant="ghost" onClick={() => setComposing(false)}>Cancel</Button>
-        <Button type="submit" variant="default" disabled={!comment.trim() || busy || !details}>{busy ? 'Posting…' : 'Comment'}</Button>
+        <Button type="submit" variant="default" disabled={!comment.trim() || busy || sending || !details}>{sending ? 'Posting…' : 'Comment'}</Button>
       </div>
-    </form> : <IconButton label="Write a comment" disabled={!details} onClick={() => setComposing(true)}
-      className="absolute right-4 bottom-4 size-10 rounded-full border bg-background shadow-md hover:bg-accent"><MessageSquare size={17} /></IconButton>}
+    </form> : <div data-comment="bar" className={cn('sticky bottom-0 shrink-0 border-t bg-background py-2', pad)}>
+      <button type="button" disabled={!details} onClick={() => { setCommentError(''); setComposing(true) }}
+        className="flex h-7 w-full items-center gap-2 rounded-md border border-input px-2.5 text-left text-xs text-subtle-foreground outline-none hover:bg-accent focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-45">
+        <MessageSquare size={14} aria-hidden="true" className="shrink-0" /><span className="truncate">{comment.trim() ? `Draft: ${comment.trim()}` : 'Write a comment'}</span>
+      </button>
+    </div>}
 
     <AnimatePresence>
       {dialog && typeof dialog === 'object' && <FormDialog key="duplicate" title="Mark issue as duplicate" submitLabel="Mark as duplicate" busy={busy} error={dialogError}
@@ -856,8 +928,11 @@ export function Inspector({ subject, info, repositoryId, compact = false, expand
       {dialog === 'merge' && details && pull && <FormDialog key="merge" title="Merge pull request" submitLabel="Merge" busyLabel="Merging…" busy={busy} error={dialogError}
         onClose={() => setDialog(null)} onSave={fields => void submit(id => api.mergePull(id, fields.get('method') as MergeMethod), 'Pull request merged.')}>
         <p className="text-[13px] wrap-anywhere">
-          Merge <b className="font-semibold">#{details.number} {title}</b> into <code className="font-mono text-xs">{pull.base}</code> on GitHub, as your GitHub CLI account?
+          Merge <b className="font-semibold">#{details.number} {title}</b> into <code className="font-mono text-xs">{pull.base}</code> on GitHub, as {account}?
         </p>
+        {unfinishedChecks(checks) && <p className="flex items-center gap-1.5 text-xs text-warning">
+          <TriangleAlert size={13} className="shrink-0" aria-hidden="true" />{unfinishedChecks(checks)}
+        </p>}
         <FormField label="Merge method">
           <NativeSelect name="method">{pull.mergeMethods.map(method => <option key={method} value={method}>{mergeMethodNames[method]}</option>)}</NativeSelect>
         </FormField>

@@ -82,6 +82,8 @@ export function timelineGroups(cards: ProjectCard[], fields: TimelineFields, sel
 
 const DAY = 24
 const ROW = 42
+/** Height of the axis: h-14 and its bottom border. */
+const AXIS = 57
 // Rows off screen skip style and layout, so resizing a pane costs the visible rows, not every item.
 const rowStyle = { height: ROW, contentVisibility: 'auto' } as const
 /** Width of the item column: the variable is set by its resizer in ProjectBoardView. */
@@ -112,7 +114,7 @@ function RowLabel({ card, status, selected, onPreview }: {
       <span className="shrink-0 font-mono text-[11px] text-muted-foreground group-aria-[current=true]:text-foreground">{draft ? 'Draft' : `#${card.number}`}</span>
       <span className="min-w-0 truncate text-[12.5px]">{card.title}</span>
     </span>
-    <span className="flex min-w-0 items-center gap-1.5 text-[11px] leading-[14px] text-muted-foreground">
+    <span className="flex min-w-0 items-center gap-1.5 text-[11px] leading-[14px] text-muted-foreground group-aria-[current=true]:text-foreground">
       <span className="size-1.5 shrink-0 rounded-full" style={{ backgroundColor: statusColor }} aria-hidden="true" />
       <span className="max-w-[55%] shrink-0 truncate">{statusName}</span>
       <span className="min-w-0 truncate border-l border-border-subtle pl-1.5">{assignees}</span>
@@ -218,7 +220,9 @@ export function ProjectTimeline({ board, cards, fields, selectedUrl, onPreview, 
       <div aria-hidden="true" className="pointer-events-none absolute inset-y-0" style={{ left: LABEL, width }}>
         {iterations.map((iteration, index) => <div key={iteration.title + iteration.from} className={cn('absolute inset-y-0 border-l border-border-subtle', index % 2 === 0 && 'bg-muted/60')}
           style={{ left: (iteration.from - origin) * DAY, width: (iteration.to - iteration.from + 1) * DAY }} />)}
-        <div ref={todayLine} data-testid="today" className="absolute inset-y-0 w-0.5 bg-primary/70" style={{ left: (today - origin) * DAY + DAY / 2 - 1 }} />
+        {/* The margins keep it clear of the sticky item column and axis when it scrolls into view. */}
+        <div ref={todayLine} data-testid="today" className="absolute inset-y-0 w-0.5 bg-primary/70"
+          style={{ left: (today - origin) * DAY + DAY / 2 - 1, scrollMarginLeft: LABEL, scrollMarginTop: AXIS }} />
       </div>
       {groups.map(group => {
         const color = optionColors[group.color] ?? optionColors.GRAY

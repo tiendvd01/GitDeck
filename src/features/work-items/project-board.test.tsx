@@ -1,5 +1,5 @@
 import { createRef } from 'react'
-import { render, screen, within } from '@testing-library/react'
+import { cleanup, render, screen, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { fakeBoard, fakePull } from '@/test/fixtures'
@@ -69,6 +69,13 @@ describe('project board', () => {
     expect(choose).not.toHaveBeenCalled()
     await user.click(screen.getByRole('button', { name: 'Clear project filter' }))
     expect(choose).toHaveBeenCalledWith(expect.objectContaining({ filter: '' }))
+  })
+
+  it('has the whole title of a card as tooltip, and counts one matching item as one', () => {
+    show(null, {}, { ...fakeBoard, cards: fakeBoard.cards.slice(0, 1) })
+    const { title } = fakeBoard.cards[0]
+    expect(screen.getByTitle(title)).toHaveTextContent(title)
+    expect(screen.getByRole('status', { name: 'Matching project items' })).toHaveAttribute('title', '1 item')
   })
 
   it('opens every issue and pull request card in the preview, never straight on GitHub', async () => {
@@ -143,6 +150,96 @@ describe('project board', () => {
     show(null, { layout: 'timeline' })
     expect(screen.getByRole('separator', { name: 'Resize item column' })).toHaveAttribute('aria-valuenow', '400')
     expect(screen.getByRole('separator', { name: 'Resize assignees' })).toHaveAttribute('aria-valuenow', '300')
+  })
+
+  it('hides the Assignees panel, names the person who still narrows the board, and shows it again', async () => {
+    const { user } = show()
+    const slice = () => screen.queryByRole('complementary', { name: 'Filter by assignee' })
+    await user.click(screen.getByRole('button', { name: 'Assignees', expanded: true }))
+    expect(slice()).toBeNull()
+    expect(screen.queryByRole('separator', { name: 'Resize assignees' })).toBeNull()
+    await user.click(screen.getByRole('button', { name: 'Assignees', expanded: false }))
+
+    await user.click(within(slice()!).getByRole('button', { name: /^ann/ }))
+    await user.click(screen.getByRole('button', { name: 'Assignees' }))
+    expect(slice()).toBeNull()
+    expect(screen.getByRole('button', { name: 'Assignees: ann' })).toHaveTextContent('ann')
+    expect(screen.getByRole('button', { name: /Add the widget picker/ })).toBeVisible()
+    expect(screen.queryByRole('button', { name: /Widgets flicker/ })).toBeNull()
+
+    await user.click(screen.getByRole('button', { name: 'Assignees: ann' }))
+    await user.click(within(slice()!).getByRole('button', { name: /No assignees/ }))
+    await user.click(screen.getByRole('button', { name: 'Assignees' }))
+    expect(screen.getByRole('button', { name: 'Assignees: No assignees' })).toBeVisible()
+    expect(screen.getByRole('button', { name: /Widgets flicker/ })).toBeVisible()
+  })
+
+  it('keeps the Assignees panel hidden after a restart, on the timeline too', async () => {
+    const { user } = show()
+    await user.click(screen.getByRole('button', { name: 'Assignees' }))
+    cleanup()
+    show(null, { layout: 'timeline' })
+    expect(screen.getByRole('button', { name: 'Assignees', expanded: false })).toBeVisible()
+    expect(screen.queryByRole('complementary', { name: 'Filter by assignee' })).toBeNull()
+  })
+
+  it('leaves room at the end of the board for the panel, only while it is open', () => {
+    const view = (panelOpen: boolean) => <ProjectBoardView state={state} filterRef={createRef()} selectedUrl={fakePull.url} panelOpen={panelOpen} onPreview={() => {}} />
+    const { rerender } = render(view(true))
+    const board = screen.getByRole('region', { name: 'Widgets roadmap' })
+    expect(board.className).toContain('pr-[calc(var(--panel-width)')
+    rerender(view(false))
+    expect(board.className).not.toContain('--panel-width')
+  })
+
+  it('opens at the selected card, or at today on the timeline, and then follows only an item opened in the panel', () => {
+    const scrolled: string[] = []
+    const spy = vi.spyOn(Element.prototype, 'scrollIntoView').mockImplementation(function (this: Element) { scrolled.push(this.textContent!) })
+    /** What came into view since the last look. */
+    const moves = () => scrolled.splice(0)
+    const view = (selectedUrl: string | null, panelOpen: boolean, layout: ProjectSelection['layout'] = 'board', board: ProjectBoardState['board'] = fakeBoard) =>
+      <ProjectBoardView state={{ ...state, board, selection: { ...state.selection!, layout } }} filterRef={createRef()} selectedUrl={selectedUrl} panelOpen={panelOpen} onPreview={() => {}} />
+    const card = [expect.stringContaining('Add the widget picker')]
+    const today = ['']
+    const { rerender } = render(view(null, false))
+    // A filter shows the selected card again.
+    rerender(view(fakePull.url, false))
+    expect(moves()).toEqual([])
+    rerender(view(fakePull.url, true))
+    expect(moves()).toEqual(card)
+    rerender(view(fakePull.url, false))
+    expect(moves()).toEqual([])
+    // To the timeline and back, also while the panel is still closing.
+    for (const panelOpen of [false, true]) {
+      rerender(view(fakePull.url, panelOpen, 'timeline'))
+      expect(moves()).toEqual(today)
+      rerender(view(fakePull.url, false, 'timeline'))
+      expect(moves()).toEqual([])
+      rerender(view(fakePull.url, false))
+      expect(moves()).toEqual(card)
+    }
+    // On the timeline an item opened from the command palette comes into view as well.
+    rerender(view(null, false, 'timeline'))
+    expect(moves()).toEqual(today)
+    rerender(view(fakePull.url, true, 'timeline'))
+    expect(moves()).toEqual(card)
+    cleanup()
+    // From the inbox, with the project loaded earlier or only now, and the panel closed or open.
+    for (const panelOpen of [false, true]) {
+      render(view(fakePull.url, panelOpen))
+      expect(moves()).toEqual(card)
+      cleanup()
+      const board = render(view(null, panelOpen, 'board', null))
+      expect(moves()).toEqual([])
+      board.rerender(view(fakePull.url, panelOpen))
+      expect(moves()).toEqual(card)
+      cleanup()
+      const timeline = render(view(null, panelOpen, 'timeline', null))
+      timeline.rerender(view(fakePull.url, panelOpen, 'timeline'))
+      expect(moves()).toEqual(today)
+      cleanup()
+    }
+    spy.mockRestore()
   })
 
   it('resizes the Assignees panel on the board, where the item column has no edge', async () => {

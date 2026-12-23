@@ -58,7 +58,7 @@ describe('code colors', () => {
     const colors = resolveColors(builtinThemes.find(set => set.id === 'one-dark-pro')!)
     expect(colors['token-keyword']).toBe(colors.violet)
     expect(colors['token-string']).toBe(colors.success)
-    expect(colors['token-comment']).toBe(colors['muted-foreground'])
+    expect(colors['token-comment']).toBe(colors['subtle-foreground'])
   })
 
   it('can be set by a custom theme file', () => {
@@ -69,8 +69,31 @@ describe('code colors', () => {
 })
 
 describe('contrastProblems', () => {
+  const messages = (theme: object) => parseThemeFile('t.json', file(theme)).problems.map(problem => problem.message)
+
   it.each(builtinThemes.map(set => [set.name, set] as const))('finds none in the built-in theme %s', (_name, set) => {
     expect(contrastProblems(resolveColors(set))).toEqual([])
+  })
+  it('finds none in a theme file whose colors all read well', () => {
+    expect(messages({ ...base, colors: { success: '#04712c', 'token-comment': '#4b5563', popover: '#f4f4f4' } })).toEqual([])
+  })
+  it.each([
+    ['a menu or dialog', { popover: '#9a9a9a' }, '1.89:1, muted-foreground on popover'],
+    ['a search field', { secondary: '#9a9a9a' }, '3.30:1, subtle-foreground on secondary'],
+    ['a chip', { success: '#1a7f37' }, '4.25:1, success on background with 13% success'],
+    ['a line number', { code: '#9a9a9a' }, '2.96:1, subtle-foreground on code with 10% destructive'],
+    ['plain code', { code: '#333333' }, '1.66:1, foreground on code'],
+  ])('measures the text of %s', (_name, colors, pair) => {
+    expect(messages({ ...base, colors })).toContain(`low contrast ${pair} (needs 4.5:1)`)
+  })
+  it('measures the text color on the chips that take it on a selected row', () => {
+    expect(messages({ ...base, foreground: '#707070' })).toContain('low contrast 4.06:1, foreground on background with 14% warning (needs 4.5:1)')
+  })
+  it('names a syntax color once, on the row where it reads worst', () => {
+    const { set, problems } = parseThemeFile('t.json', file({ ...base, colors: { 'token-comment': '#eeeeee' } }))
+    expect(set).toBeDefined()
+    expect(problems).toEqual([{ file: 't.json', message: 'low contrast 1.06:1, token-comment on code (needs 4.5:1)', skipped: false }])
+    expect(messages({ ...base, colors: { 'token-comment': '#777777' } })).toEqual(['low contrast 3.48:1, token-comment on code with 10% destructive (needs 4.5:1)'])
   })
   it('warns when the focus ring is too close to the background', () => {
     const { set, problems } = parseThemeFile('t.json', file({ ...base, colors: { primary: '#eeeeee' } }))

@@ -4,7 +4,7 @@ import { Button, IconButton } from '@/components/ui/button'
 import { shortTime, untilTime } from '@/lib/format'
 import { cn } from '@/lib/utils'
 import { SnoozeMenu, type TriageAction } from './inspector'
-import { notificationReason, reasonFor, type ItemGroup, type ItemInfo } from './triage'
+import { notificationReason, reasonFor, shownItems, type ItemGroup, type ItemInfo } from './triage'
 import { PullSignals, ReasonChip, UserAvatar, WorkKindIcon, WorkStatus } from './work-item-meta'
 
 function Hint({ keys, label }: { keys: string[]; label: string }) {
@@ -40,7 +40,7 @@ function TriageButtons({ infos, onTriage, labelled, snoozeOpen, onSnoozeOpenChan
   const archived = infos.every(info => info.archived)
   const pinned = infos.every(info => info.pinned)
   const actions = [
-    { label: archived ? 'Move to inbox' : 'Archive', icon: archived ? ArchiveRestore : Archive, action: { type: 'archive', value: !archived } },
+    { label: archived ? 'Unarchive' : 'Archive', icon: archived ? ArchiveRestore : Archive, action: { type: 'archive', value: !archived } },
     { label: unread ? 'Mark as read' : 'Mark as unread', icon: unread ? MailOpen : Mail, action: { type: 'seen', value: unread } },
   ] as const
   const pin = { label: pinned ? 'Unpin' : 'Pin', icon: pinned ? PinOff : Pin, action: { type: 'pin', value: !pinned } } as const
@@ -73,15 +73,16 @@ function WorkRow({ info, selected, checked, onSelect, onCheck, onTriage, showNot
     </label>
     <button type="button" data-item-id={item.id} aria-current={selected || undefined} onClick={onSelect}
       className={cn('group flex min-w-0 flex-1 gap-[9px] py-2.5 pr-9 pl-1 text-left outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset',
-        // While the actions show, the text stops short of them instead of running underneath.
+        // While the actions show, the text stops short of them instead of running underneath: what is left over is cut.
         'group-focus-within/row:pr-32 group-hover/row:pr-32', snoozeOpen && 'pr-32')}>
       <span className="shrink-0 pt-px"><WorkKindIcon item={item} /></span>
       <span className="flex min-w-0 flex-1 flex-col gap-[5px]">
-        <span className={cn('truncate text-[13px] leading-[17px]', unread ? 'font-semibold' : 'font-normal')}>{unread && <span className="sr-only">Unread: </span>}{item.title}</span>
-        <span className="flex min-w-0 items-center gap-1.5">
+        <span title={item.title} className={cn('truncate text-[13px] leading-[17px]', unread ? 'font-semibold' : 'font-normal')}>{unread && <span className="sr-only">Unread: </span>}{item.title}</span>
+        <span className="flex min-w-0 items-center gap-1.5 overflow-hidden">
           {item.author && <UserAvatar name={item.author} size={16} />}
           {!showNotifications && <span className="flex max-w-[45%] shrink-0"><ReasonChip reason={reasonFor(info, untilTime)} /></span>}
-          <span className={cn('min-w-0 truncate font-mono text-[11px]', meta)}>{repo?.slug} #{item.number}</span>
+          <span className={cn('min-w-0 truncate font-mono text-[11px]', meta)}>{repo?.slug}</span>
+          <span className={cn('shrink-0 font-mono text-[11px]', meta)}>#{item.number}</span>
           <time className={cn('shrink-0 text-[11px] whitespace-nowrap tabular-nums', meta)} dateTime={item.updatedAt} title={new Date(item.updatedAt).toLocaleString()}>{shortTime(item.updatedAt)}</time>
           {pinned && <Pin size={12} className={cn('shrink-0', meta)} role="img" aria-label="Pinned" />}
           {!showNotifications && <PullSignals item={item} />}
@@ -145,7 +146,7 @@ const WorkGroups = memo(function WorkGroups({ groups, selected, onSelect, collap
   const anchor = useRef<number | null>(null)
   const check = (id: number, event: ChangeEvent<HTMLInputElement>) => {
     const value = event.target.checked
-    const shown = groups.filter(group => !collapsed.has(group.id)).flatMap(group => group.items.map(info => info.item.id))
+    const shown = shownItems(groups, collapsed).map(info => info.item.id)
     const from = anchor.current === null ? -1 : shown.indexOf(anchor.current)
     const to = shown.indexOf(id)
     // Shift-click sets every row from the last one clicked to this one, as in Mail.
@@ -164,9 +165,9 @@ const WorkGroups = memo(function WorkGroups({ groups, selected, onSelect, collap
 })
 
 /** Shown while items are checked: batch actions, select all, and clearing the selection. */
-function BatchBar({ groups, checked, onCheckedChange, onTriage }: Pick<WorkGroupsProps, 'groups' | 'checked' | 'onCheckedChange' | 'onTriage'>) {
+function BatchBar({ groups, collapsed, checked, onCheckedChange, onTriage }: Pick<WorkGroupsProps, 'groups' | 'collapsed' | 'checked' | 'onCheckedChange' | 'onTriage'>) {
   const [snoozeOpen, setSnoozeOpen] = useState(false)
-  const all = groups.flatMap(group => group.items)
+  const all = shownItems(groups, collapsed)
   const infos = all.filter(info => checked.has(info.item.id))
   if (!infos.length) return null
   const every = infos.length === all.length
@@ -198,7 +199,7 @@ export function WorkList({ groups, selected, onSelect, collapsed, onToggleGroup,
   const hasItems = groups.some(group => group.items.length)
   return <section aria-label="Work items" aria-busy={loading || filtering}
     className={cn('@container/work-list relative flex min-h-0 flex-col bg-background', className)}>
-    <BatchBar groups={groups} checked={checked} onCheckedChange={onCheckedChange} onTriage={onTriage} />
+    <BatchBar groups={groups} collapsed={collapsed} checked={checked} onCheckedChange={onCheckedChange} onTriage={onTriage} />
     <div ref={scroller} className="min-h-0 flex-1 overflow-y-auto overscroll-contain">
       {loading ? <SkeletonRows /> : !hasItems ? <div className="flex h-full flex-col">{empty}</div>
         : <WorkGroups groups={groups} selected={selected} onSelect={onSelect} collapsed={collapsed} onToggleGroup={onToggleGroup}

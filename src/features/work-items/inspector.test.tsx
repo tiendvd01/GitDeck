@@ -1,10 +1,11 @@
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import type { ItemDetails, PlanningStatus, PullDetails } from '@/api'
+import type { ItemDetails, PlanningStatus, PullDetails, WorkItem } from '@/api'
 import type { Command } from '@/features/workspace/command-palette'
 import { fakeIssue, fakeLabels, fakePeople, fakePull, subjectOf } from '@/test/fixtures'
 import { checksSummary, Inspector } from './inspector'
+import { describe as describeItem } from './triage'
 
 // Every GitHub call is a fake: no test reaches the network or a real issue or pull request.
 const api = vi.hoisted(() => ({
@@ -40,6 +41,23 @@ function show(details: ItemDetails = fakePull) {
   render(<Inspector subject={subjectOf(details)} snoozeOpen={false} onSnoozeOpenChange={() => {}}
     onTriage={() => {}} {...props} />)
   return { user: userEvent.setup(), ...props }
+}
+
+/** Shows `details` as an item synced for ann: its row is known before GitHub answers. `sync` changes the row. */
+function showSynced(details: ItemDetails, row: Partial<WorkItem> = {}) {
+  const preview = (changes: Partial<WorkItem>) => {
+    const item: WorkItem = {
+      id: 1, repositoryId: 1, kind: details.kind, number: details.number, title: details.summary!.title, body: '', state: details.state,
+      author: 'bob', labels: [], assignees: [], url: details.url, updatedAt: details.updatedAt, baseRef: 'main', baseSha: null, headSha: null,
+      requestedReviewers: [], reviewDecision: null, checks: null,
+      filterMetadata: { createdAt: null, closedAt: null, mergedAt: null, milestone: null, issueType: null, headRef: 'feature/picker', locked: null, stateReason: null },
+      ...row, ...changes,
+    }
+    return <Inspector subject={{ ...item, repo: details.repo }} info={describeItem(item, undefined, undefined, 'ann', details.updatedAt)} login="ann"
+      snoozeOpen={false} onSnoozeOpenChange={() => {}} onTriage={() => {}} onOpenLink={() => {}} onNotice={() => {}} />
+  }
+  const app = render(preview({}))
+  return { user: userEvent.setup(), sync: (changes: Partial<WorkItem>) => app.rerender(preview(changes)) }
 }
 
 const loaded = () => screen.findByRole('button', { name: '2 comments' })
@@ -107,6 +125,12 @@ describe('pull request preview', () => {
 
     await user.click(screen.getByRole('link', { name: /acme\/widgets/ }))
     expect(onOpenLink).toHaveBeenCalledWith(fakePull.url)
+  })
+
+  it('counts one file and one comment as one', async () => {
+    showLoaded({ ...fakePull, comments: 1, pull: { ...fakePull.pull!, changedFiles: 1 } })
+    expect(await screen.findByRole('button', { name: '1 comment' })).toBeVisible()
+    expect(screen.getByText('1 file')).toBeVisible()
   })
 
   it('switches tabs from the tab bar, the comments count and the files count', async () => {
@@ -210,13 +234,23 @@ describe('pull request preview', () => {
     const { user, onOpenLink } = show()
     await loaded()
     const checks = within(screen.getByRole('list', { name: 'Checks' }))
-    expect(checks.getAllByRole('listitem').map(item => item.textContent)).toEqual(['testPassed', 'lintFailed', 'deploySkipped', 'e2ePending'])
+    expect(checks.getAllByRole('listitem').map(item => item.textContent)).toEqual(['lintFailed', 'e2ePending', 'testPassed', 'deploySkipped'])
     await user.click(checks.getByRole('button', { name: /lint Failed/ }))
     expect(onOpenLink).toHaveBeenCalledWith('https://github.com/acme/widgets/runs/2')
 
     await user.click(screen.getByRole('button', { name: /2 of 4 passing/ }))
-    await user.click(within(screen.getByRole('dialog', { name: 'Checks' })).getByRole('button', { name: /test Passed/ }))
+    const menu = within(screen.getByRole('dialog', { name: 'Checks' }))
+    expect(menu.getAllByRole('button').map(check => check.textContent)).toEqual(['lintFailed', 'e2ePending', 'testPassed', 'deploySkipped'])
+    await user.click(menu.getByRole('button', { name: /test Passed/ }))
     expect(onOpenLink).toHaveBeenCalledWith('https://github.com/acme/widgets/runs/1')
+  })
+
+  it('puts the one failed check first and keeps the order of the others', async () => {
+    const names = Array.from({ length: 20 }, (_, index) => `job ${index + 1}`)
+    showLoaded(pullIn('open', { checks: names.map(name => ({ name, state: name === 'job 15' ? 'failure' : 'success', url: null })) }))
+    await loaded()
+    const checks = within(screen.getByRole('list', { name: 'Checks' })).getAllByRole('listitem')
+    expect(checks.map(check => check.textContent)).toEqual(['job 15Failed', ...names.filter(name => name !== 'job 15').map(name => `${name}Passed`)])
   })
 
   it('shows empty states when a pull request has no checks or discussion', async () => {
@@ -316,13 +350,32 @@ describe('pull request preview', () => {
     await user.type(screen.getByRole('textbox', { name: 'Comment' }), 'Looks good')
     await user.keyboard('{Meta>}{Enter}{/Meta}')
     expect(api.addComment).toHaveBeenCalledWith('PR_fake42', 'Looks good')
-    await waitFor(() => expect(onNotice).toHaveBeenCalledWith('offline', true))
+    expect(await screen.findByRole('alert')).toHaveTextContent('offline')
+    expect(onNotice).not.toHaveBeenCalled()
     expect(screen.getByRole('textbox', { name: 'Comment' })).toHaveValue('Looks good')
 
     await user.click(screen.getByRole('button', { name: 'Comment' }))
     await waitFor(() => expect(screen.queryByRole('textbox', { name: 'Comment' })).not.toBeInTheDocument())
     expect(onNotice).toHaveBeenCalledWith('Comment posted.')
     expect(screen.getByRole('tab', { name: 'Timeline' })).toHaveAttribute('aria-selected', 'true')
+  })
+
+  it('scrolls to the buttons of the comment box when it opens and when posting fails', async () => {
+    const shown: (string | null)[] = []
+    const spy = vi.spyOn(Element.prototype, 'scrollIntoView').mockImplementation(function (this: Element) { shown.push(this.textContent) })
+    const { user } = show()
+    await loaded()
+    await user.click(screen.getByRole('button', { name: 'Write a comment' }))
+    const box = screen.getByRole('textbox', { name: 'Comment' })
+    await user.type(box, 'Looks good')
+    expect(shown).toEqual([expect.stringMatching(/^Posts on GitHub.*CancelComment$/)])
+
+    api.addComment.mockRejectedValueOnce(new Error('offline'))
+    await user.keyboard('{Meta>}{Enter}{/Meta}')
+    await screen.findByRole('alert')
+    expect(shown.slice(1)).toEqual(['offlineCancelComment'])
+    await user.clear(box)
+    spy.mockRestore()
   })
 
   it('excludes the Herdsman PR author from reviewer searches regardless of login casing', async () => {
@@ -349,6 +402,123 @@ describe('pull request preview', () => {
     await user.click(await screen.findByRole('button', { name: 'Try again' }))
     await loaded()
     expect(api.itemDetails).toHaveBeenCalledTimes(2)
+  })
+})
+
+describe('writing a comment', () => {
+  const field = () => screen.getByRole('textbox', { name: 'Comment' })
+  /** Shows items one after another as the app does: a new preview each, drawn again with every notice. */
+  function showItems() {
+    let shown: ItemDetails = fakeIssue
+    const onNotice = vi.fn((_message: string, _error?: boolean) => app.rerender(preview()))
+    const preview = () => <Inspector key={shown.url} subject={subjectOf(shown)} snoozeOpen={false} onSnoozeOpenChange={() => {}}
+      onTriage={() => {}} onOpenLink={() => {}} onNotice={onNotice} />
+    const app = render(preview())
+    const open = async (details: ItemDetails) => { shown = details; app.rerender(preview()); await loaded() }
+    return { user: userEvent.setup(), onNotice, open }
+  }
+
+  it('keeps an unsent comment for its item when another item is shown, until it is posted', async () => {
+    const { user, open } = showItems()
+    await loaded()
+    await user.click(screen.getByRole('button', { name: 'Write a comment' }))
+    await user.type(field(), 'Looks good, but')
+
+    await open(fakePull)
+    await user.click(screen.getByRole('button', { name: 'Write a comment' }))
+    expect(field()).toHaveValue('')
+
+    await open(fakeIssue)
+    await user.click(screen.getByRole('button', { name: 'Draft: Looks good, but' }))
+    expect(field()).toHaveValue('Looks good, but')
+    await user.click(screen.getByRole('button', { name: 'Comment' }))
+    expect(await screen.findByRole('button', { name: 'Write a comment' })).toBeVisible()
+    expect(api.addComment).toHaveBeenCalledExactlyOnceWith('I_fake7', 'Looks good, but')
+  })
+
+  it.each(['Cancel', 'Escape'])('shows the draft in the bar after %s', async close => {
+    const { user } = show()
+    await loaded()
+    await user.click(screen.getByRole('button', { name: 'Write a comment' }))
+    await user.type(field(), 'Looks good, but')
+    if (close === 'Cancel') await user.click(screen.getByRole('button', { name: 'Cancel' }))
+    else await user.keyboard('{Escape}')
+    expect(screen.queryByRole('textbox', { name: 'Comment' })).toBeNull()
+
+    await user.click(screen.getByRole('button', { name: 'Draft: Looks good, but' }))
+    await user.keyboard(' wait')
+    expect(field()).toHaveValue('Looks good, but wait')
+    await user.clear(field())
+    await user.click(screen.getByRole('button', { name: 'Cancel' }))
+    expect(screen.getByRole('button', { name: 'Write a comment' })).toBeVisible()
+  })
+
+  it('posts a comment once when its item is opened again before GitHub answers', async () => {
+    let answer!: () => void
+    api.addComment.mockImplementationOnce(() => new Promise<void>(resolve => { answer = resolve }))
+    const { user, open } = showItems()
+    await loaded()
+    await user.click(screen.getByRole('button', { name: 'Write a comment' }))
+    await user.type(field(), 'Ship it')
+    await user.click(screen.getByRole('button', { name: 'Comment' }))
+
+    await open(fakePull)
+    await open(fakeIssue)
+    await user.click(screen.getByRole('button', { name: 'Draft: Ship it' }))
+    expect(field()).toHaveValue('Ship it')
+    expect(field()).toHaveAttribute('readonly')
+    expect(screen.getByRole('button', { name: 'Posting…' })).toBeDisabled()
+    await user.type(field(), '{Meta>}{Enter}{/Meta}')
+
+    api.itemDetails.mockClear()
+    await act(async () => answer())
+    expect(field()).toHaveValue('')
+    expect(field()).not.toHaveAttribute('readonly')
+    expect(api.addComment).toHaveBeenCalledTimes(1)
+    // The details were read before the comment was there.
+    expect(api.itemDetails).toHaveBeenCalledExactlyOnceWith(fakeIssue.url)
+  })
+
+  it('shows a failure in the box when its item is open again', async () => {
+    let refuse!: (error: Error) => void
+    api.addComment.mockImplementationOnce(() => new Promise<void>((_, reject) => { refuse = reject }))
+    const { user, onNotice, open } = showItems()
+    await loaded()
+    await user.click(screen.getByRole('button', { name: 'Write a comment' }))
+    await user.type(field(), 'Ship it')
+    await user.click(screen.getByRole('button', { name: 'Comment' }))
+
+    await open(fakePull)
+    await open(fakeIssue)
+    await user.click(screen.getByRole('button', { name: 'Draft: Ship it' }))
+    await act(async () => refuse(new Error('offline')))
+    expect(screen.getByRole('alert')).toHaveTextContent('offline')
+    expect(onNotice).not.toHaveBeenCalled()
+    expect(field()).toHaveValue('Ship it')
+    expect(field()).not.toHaveAttribute('readonly')
+    expect(screen.getByRole('button', { name: 'Comment' })).toBeEnabled()
+    await user.clear(field())
+  })
+
+  it('reports a failure in a notice once another item is shown, and keeps the draft', async () => {
+    let refuse!: (error: Error) => void
+    api.addComment.mockImplementationOnce(() => new Promise<void>((_, reject) => { refuse = reject }))
+    const { user, onNotice, open } = showItems()
+    await loaded()
+    await user.click(screen.getByRole('button', { name: 'Write a comment' }))
+    await user.type(field(), 'Ship it')
+    await user.click(screen.getByRole('button', { name: 'Comment' }))
+
+    await open(fakePull)
+    await user.click(screen.getByRole('button', { name: 'Write a comment' }))
+    await act(async () => refuse(new Error('offline')))
+    expect(onNotice).toHaveBeenCalledExactlyOnceWith('offline', true)
+    expect(screen.queryByRole('alert')).toBeNull()
+
+    await open(fakeIssue)
+    await user.click(screen.getByRole('button', { name: 'Draft: Ship it' }))
+    expect(field()).toHaveValue('Ship it')
+    await user.clear(field())
   })
 })
 
@@ -436,7 +606,96 @@ const moreActions = async (user: ReturnType<typeof userEvent.setup>) => {
   return within(screen.getByRole('dialog', { name: 'More actions' }))
 }
 
+describe('before GitHub answers', () => {
+  it('shows the branches and the buttons a synced pull request will have, and turns them on in place', async () => {
+    let answer!: (details: ItemDetails) => void
+    api.itemDetails.mockImplementationOnce(() => new Promise<ItemDetails>(resolve => { answer = resolve }))
+    showSynced(pullIn('open'))
+    const header = ['Comments', 'Merge', 'Review'].map(name => screen.getByRole('button', { name }))
+    for (const button of header) expect(button).toBeDisabled()
+    expect(header[0]).toHaveTextContent('…')
+    const branches = screen.getByLabelText('Merging feature/picker into main')
+    expect(branches).toHaveAttribute('title', 'Merging feature/picker into main')
+    expect(screen.getByText('Reviewers')).toBeVisible()
+
+    await act(async () => answer(pullIn('open')))
+    for (const button of header) expect(button).toBeEnabled()
+    expect(header[0]).toHaveAccessibleName('2 comments')
+    expect(header.every(button => button.isConnected) && branches.isConnected).toBe(true)
+  })
+
+  it('never shows Review on your own pull request', async () => {
+    let answer!: (details: ItemDetails) => void
+    api.itemDetails.mockImplementationOnce(() => new Promise<ItemDetails>(resolve => { answer = resolve }))
+    showSynced(pullIn('open'), { author: 'ann' })
+    expect(screen.getByRole('button', { name: 'Merge' })).toBeDisabled()
+    expect(screen.queryByRole('button', { name: 'Review' })).toBeNull()
+
+    await act(async () => answer(pullIn('open', { viewerDidAuthor: true })))
+    expect(screen.getByRole('button', { name: 'Merge' })).toBeEnabled()
+    expect(screen.queryByRole('button', { name: 'Review' })).toBeNull()
+  })
+
+  it.each(['open', 'merged'] as const)('already says Approved on an approved pull request that is %s', state => {
+    api.itemDetails.mockImplementationOnce(() => new Promise<ItemDetails>(() => {}))
+    showSynced(pullIn(state), { reviewDecision: 'APPROVED' })
+    expect(screen.getByText('Approved')).toBeVisible()
+  })
+
+  it.each([
+    ['newer than the row', fakePull.summary, 'background-color: rgb(162, 238, 239);'],
+    ['as old as the row', null, undefined],
+  ])('colors a label only with a summary from GitHub: one %s', async (_, summary, style) => {
+    let answer!: (details: ItemDetails) => void
+    api.itemDetails.mockImplementationOnce(() => new Promise<ItemDetails>(resolve => { answer = resolve }))
+    showSynced(pullIn('open'), { labels: ['ui'] })
+    const dot = () => screen.getByText('ui').previousElementSibling
+    expect(dot()).toBeNull()
+    await act(async () => answer({ ...pullIn('open'), summary }))
+    expect(dot()?.getAttribute('style')).toBe(style)
+  })
+
+  it('has neither Merge nor Review on a merged pull request', () => {
+    api.itemDetails.mockImplementationOnce(() => new Promise<ItemDetails>(() => {}))
+    showSynced(pullIn('merged'), { filterMetadata: null })
+    expect(screen.getByLabelText('Merging … into main')).toBeVisible()
+    expect(screen.queryByRole('button', { name: /^(Merge|Review)$/ })).toBeNull()
+  })
+})
+
+describe('the account that writes', () => {
+  it.each([['ann', '@ann'], [null, 'your GitHub CLI account']])('is named in the comment box and the Merge dialog, with login %s', async (login, account) => {
+    api.itemDetails.mockResolvedValue(pullIn('open'))
+    render(<Inspector subject={subjectOf(fakePull)} login={login} snoozeOpen={false} onSnoozeOpenChange={() => {}}
+      onTriage={() => {}} onOpenLink={() => {}} onNotice={() => {}} />)
+    const user = userEvent.setup()
+    await loaded()
+    await user.click(screen.getByRole('button', { name: 'Write a comment' }))
+    expect(screen.getByText(`Posts on GitHub as ${account}`)).toBeVisible()
+    await user.click(screen.getByRole('button', { name: 'Merge' }))
+    expect(dialog('Merge pull request')).toHaveTextContent(`into main on GitHub, as ${account}?`)
+  })
+})
+
 describe('merge', () => {
+  it.each([
+    [['failure', 'success', 'failure', 'pending'], '2 checks failed and 1 is still running.'],
+    [['failure', 'pending', 'pending'], '1 check failed and 2 are still running.'],
+    [['failure', 'skipped'], '1 check failed.'],
+    [['pending'], '1 check is still running.'],
+    [['pending', 'pending', 'success'], '2 checks are still running.'],
+    [['success', 'skipped'], null],
+    [[], null],
+  ] as const)('says which checks did not pass, without blocking: %j', async (states, message) => {
+    const { user } = showLoaded(pullIn('open', { checks: states.map((state, index) => ({ name: `job ${index}`, state, url: null })) }))
+    await loaded()
+    await user.click(screen.getByRole('button', { name: 'Merge' }))
+    const confirm = within(dialog('Merge pull request')!)
+    if (message) expect(confirm.getByText(message)).toBeVisible()
+    else expect(confirm.queryByText(/checks? /)).toBeNull()
+    expect(confirm.getByRole('button', { name: 'Merge' })).toBeEnabled()
+  })
+
   it('asks first, sends nothing when cancelled, and merges with the chosen method once confirmed', async () => {
     const { user, onNotice, onChanged } = showLoaded(pullIn('open'))
     await loaded()
@@ -499,8 +758,26 @@ describe('merge', () => {
 })
 
 describe('review', () => {
-  it.each([false, true])('shows Approved in place of Review when viewerDidAuthor is %s', async (viewerDidAuthor) => {
-    showLoaded(pullIn('open', { approved: true, viewerDidAuthor }))
+  it('shows Approved next to Review on someone else\'s pull request', async () => {
+    const { user } = showLoaded(pullIn('open', { approved: true }))
+    await loaded()
+    expect(screen.getByText('Approved')).toBeVisible()
+    await user.click(screen.getByRole('button', { name: 'Review' }))
+    const menu = within(screen.getByRole('dialog', { name: 'Review' }))
+    expect(menu.getAllByRole('button').map(entry => entry.textContent)).toEqual(['Approve', 'Request changes…'])
+  })
+
+  it('takes no review from an open menu while a sync has the details read again', async () => {
+    api.itemDetails.mockResolvedValueOnce(pullIn('open')).mockImplementationOnce(() => new Promise<ItemDetails>(() => {}))
+    const { user, sync } = showSynced(pullIn('open'))
+    await loaded()
+    await user.click(screen.getByRole('button', { name: 'Review' }))
+    sync({ updatedAt: '2026-01-02T01:00:00Z' })
+    for (const name of ['Approve', 'Request changes…']) expect(screen.getByRole('button', { name })).toBeDisabled()
+  })
+
+  it('shows Approved without Review on your own pull request', async () => {
+    showLoaded(pullIn('open', { approved: true, viewerDidAuthor: true }))
     await loaded()
     expect(screen.getByText('Approved')).toBeVisible()
     expect(screen.queryByRole('button', { name: 'Review' })).not.toBeInTheDocument()
@@ -521,7 +798,7 @@ describe('review', () => {
     await user.click(screen.getByRole('button', { name: 'Approve' }))
     expect(api.reviewPull).toHaveBeenCalledWith('PR_fake42', 'APPROVE')
     expect(await screen.findByText('Approved')).toBeVisible()
-    expect(screen.queryByRole('button', { name: 'Review' })).not.toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Review' })).toBeEnabled()
     expect(onNotice).toHaveBeenCalledWith('Pull request approved.')
   })
 
@@ -589,6 +866,30 @@ describe('close and reopen', () => {
     await waitFor(() => expect(onNotice).toHaveBeenCalledWith(expect.stringContaining('correct permissions'), true))
     expect(onChanged).not.toHaveBeenCalled()
     expect(api.itemDetails).toHaveBeenCalledTimes(1)
+  })
+})
+
+describe('More actions', () => {
+  /** The menu's groups, each drawn after a line except the first. */
+  const groups = async (user: ReturnType<typeof userEvent.setup>) => {
+    await user.click(screen.getByRole('button', { name: 'More actions' }))
+    const entries = [...screen.getByRole('dialog', { name: 'More actions' }).children]
+    for (const group of entries) expect(group).toHaveClass('not-first:border-t')
+    const label = (entry: Element) => [...entry.childNodes].filter(node => node.nodeName !== 'KBD').map(node => node.textContent).join('')
+    return entries.map(group => [...group.children].map(label))
+  }
+
+  it('sets Close apart from the links and from what stays in GitDeck', async () => {
+    const { user } = showSynced(fakeIssue)
+    await loaded()
+    expect(await groups(user)).toEqual([['Pin', 'Mark as read', 'Archive'], ['Copy link', 'Open on GitHub'], ['Close issue']])
+  })
+
+  it('ends at Open on GitHub on a merged pull request, with no line after it', async () => {
+    api.itemDetails.mockResolvedValue(pullIn('merged'))
+    const { user } = showSynced(pullIn('merged'))
+    await loaded()
+    expect(await groups(user)).toEqual([['Pin', 'Mark as read', 'Archive'], ['Copy link', 'Open on GitHub']])
   })
 })
 

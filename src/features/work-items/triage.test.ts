@@ -3,7 +3,7 @@ import type { ItemTriage, NotifiedEvent, NotifiedThread, Repository, WorkItem } 
 import { activeFilterCount } from './filters'
 import {
   defaultFilters, describe as describeItem, groupItems, inboxViews, inView, matchesFilters, reasonFor, snoozePresets, usesStatus,
-  type InboxView, type ItemInfo, type WorkFilters,
+  type HeldRow, type InboxView, type ItemInfo, type WorkFilters,
 } from './triage'
 
 // Made-up data; timestamps compare as text, like the app's.
@@ -171,7 +171,28 @@ describe('groupItems', () => {
       ['Waiting for review', [4, 3]], ['Drafts', [2]], ['Other pull requests', [9, 1]],
     ])
     // Other views keep their groups.
-    expect(groupItems([pull(7, { author: 'bob', requestedReviewers: ['ann'] })], 'reviews').map(group => group.id)).toEqual(['new'])
+    expect(groupItems([pull(7, { author: 'bob', requestedReviewers: ['ann'] })], 'reviews').map(group => group.id)).toEqual(['needs-you'])
+  })
+  it('keeps a pull request that waits for your review in Needs you after you read it', () => {
+    const asked: Partial<WorkItem> = { id: 7, kind: 'pull_request', requestedReviewers: ['ann'] }
+    const placed = (entry: ItemInfo, view: InboxView = 'all') => groupItems([entry], view).map(group => group.id)
+    expect(placed(read(asked))).toEqual(['needs-you'])
+    // Reviewed: the next sync no longer lists you.
+    expect(placed(read({ ...asked, requestedReviewers: [] }))).toEqual(['other'])
+    expect(placed(read({ ...asked, requestedReviewers: [], author: 'ann' }))).toEqual(['yours'])
+    expect(placed(read(asked), 'pulls')).toEqual(['needs-review'])
+  })
+  it('keeps the opened item in its group once it is read, and moves it when it is unread again', () => {
+    const held = { id: 2, group: 'new' }
+    const group = (entry: ItemInfo, row: HeldRow | null = held) => groupItems([entry], 'all', undefined, row)[0].id
+    expect(group(read({ id: 2 }))).toBe('new')
+    expect(group(read({ id: 2 }), null)).toBe('other')
+    expect(group(read({ id: 3 }))).toBe('other')
+    expect(group(info({ id: 2 }), { id: 2, group: 'other' })).toBe('new')
+    // New activity that needs you: the rules place it, not the old row.
+    expect(group(info({ id: 2, assignees: ['ann'] }))).toBe('needs-you')
+    // So does a review you were asked for after you selected the row, read or not.
+    expect(group(read({ id: 2, kind: 'pull_request', requestedReviewers: ['ann'] }))).toBe('needs-you')
   })
   it('sorts pinned first, then most recently updated, then newest id', () => {
     const older = info({ id: 1, updatedAt: '2026-03-01T00:00:00Z' })
@@ -203,6 +224,9 @@ describe('reasonFor', () => {
     expect(reason(info({ assignees: ['ann'] }, { snoozedUntil: '2026-03-10T13:00:00Z' })))
       .toEqual({ kind: 'snoozed', label: 'Snoozed · until 2026-03-10T13:00:00Z' })
     expect(reason(info({ assignees: ['ann'] }, { snoozedUntil: '2026-03-10T11:00:00Z' }))).toEqual({ kind: 'snooze-ended', label: 'Snooze ended' })
+    expect(reason(info({ assignees: ['ann'], requestedReviewers: ['ann'], kind: 'pull_request' })))
+      .toEqual({ kind: 'review-requested', label: 'Review requested' })
+    expect(reason(info({ requestedReviewers: ['ann'], kind: 'pull_request' }, { snoozedUntil: '2026-03-10T11:00:00Z' })).kind).toBe('snooze-ended')
     expect(reason(info({ assignees: ['ann'], author: 'ann' }))).toEqual({ kind: 'assigned', label: 'Assigned' })
     expect(reason(info({ author: 'ann', kind: 'pull_request' }))).toEqual({ kind: 'yours', label: 'Your PR' })
     expect(reason(info({ author: 'ann' }))).toEqual({ kind: 'yours', label: 'Your issue' })
@@ -227,6 +251,12 @@ describe('snoozePresets', () => {
   it('drops this evening from 17:00', () => {
     expect(snoozePresets(new Date(2026, 2, 10, 17)).map(preset => preset.id)).toEqual(['hour', 'tomorrow', 'week'])
   })
+  it('leaves next week out on a Sunday, when it is the same morning as tomorrow', () => {
+    const sunday = snoozePresets(new Date(2026, 2, 15, 10))
+    expect(sunday.map(preset => preset.id)).toEqual(['hour', 'evening', 'tomorrow'])
+    expect(sunday.at(-1)?.until).toBe(local(16, 9))
+    expect(snoozePresets(new Date(2026, 2, 14, 10)).map(preset => preset.id)).toEqual(['hour', 'evening', 'tomorrow', 'week'])
+  })
   it('moves next week a full week ahead on a Monday', () => {
     expect(snoozePresets(new Date(2026, 2, 9, 10)).find(preset => preset.id === 'week')?.until).toBe(local(16, 9))
   })
@@ -246,6 +276,7 @@ describe('notification events', () => {
     expect(reason(withEvent('assign'))).toEqual({ kind: 'assigned', label: 'Assigned' })
     expect(reason(withEvent('review_requested'))).toEqual({ kind: 'review-requested', label: 'Review requested' })
     expect(reason(withEvent('comment'))).toEqual({ kind: 'comment', label: 'New comment' })
+    expect(reason(withEvent('comment', undefined, { kind: 'pull_request', requestedReviewers: ['ann'] })).kind).toBe('comment')
     // Someone else's issue: unread alone is New activity, the event makes it need you.
     expect(groupItems([info()], 'all').map(group => group.id)).toEqual(['new'])
     expect(groupItems([withEvent('mention')], 'all').map(group => group.id)).toEqual(['needs-you'])

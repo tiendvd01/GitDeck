@@ -41,7 +41,13 @@ export function usePullPatches(details: ItemDetails) {
 }
 
 const noPatch = 'GitHub has no text diff for this file: it is binary, too large or only renamed. Open the pull request on GitHub to see it.'
-const tones: Record<PatchRow['kind'], string> = { hunk: 'bg-muted text-muted-foreground', context: '', add: 'bg-success/12', del: 'bg-destructive/12' }
+const tones: Record<PatchRow['kind'], string> = {
+  hunk: 'bg-muted text-muted-foreground',
+  context: '',
+  // theme.ts measures code on these tints: keep the percentages the same in both.
+  add: 'bg-[color-mix(in_srgb,var(--success)_10%,var(--code))]',
+  del: 'bg-[color-mix(in_srgb,var(--destructive)_10%,var(--code))]',
+}
 const signs: Record<PatchRow['kind'], string> = { hunk: '', context: ' ', add: '+', del: '-' }
 
 /** One file's changes as a unified diff, colored with the theme's code colors. */
@@ -62,8 +68,8 @@ export function PatchView({ id, path, patch }: { id: string; path: string; patch
     <table aria-label={`Changes in ${path}`} className="w-max min-w-full border-collapse font-mono text-[length:var(--code-font-size,11.5px)] leading-[1.65]">
       <tbody>
         {rows.map((row, index) => <tr key={index} className={tones[row.kind]}>
-          <td className="w-px px-2 text-right text-muted-foreground tabular-nums select-none">{row.old}</td>
-          <td className="w-px px-2 text-right text-muted-foreground tabular-nums select-none">{row.new}</td>
+          <td className="w-px px-2 text-right text-subtle-foreground tabular-nums select-none">{row.old}</td>
+          <td className="w-px px-2 text-right text-subtle-foreground tabular-nums select-none">{row.new}</td>
           <td className="pr-4 whitespace-pre">
             <span className="inline-block w-4 text-center select-none">{signs[row.kind]}</span>
             {row.kind === 'hunk' || !colors[index] ? row.text

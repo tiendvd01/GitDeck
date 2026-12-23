@@ -7,8 +7,8 @@ import { IconButton } from '@/components/ui/button'
 import { changeCount } from '@/features/repositories/use-git-status'
 import type { SavedView } from '@/features/work-items/saved-views'
 import { inboxViews, type InboxView } from '@/features/work-items/triage'
-import { UserAvatar } from '@/features/work-items/work-item-meta'
-import { relativeTime } from '@/lib/format'
+import { initials, UserAvatar } from '@/features/work-items/work-item-meta'
+import { plural, relativeTime, repoName } from '@/lib/format'
 import { keys, overlayTitleBar } from '@/lib/platform'
 import { cn } from '@/lib/utils'
 import { PaneResizer, SIDEBAR } from './pane-resizer'
@@ -17,37 +17,39 @@ import { GitHubAccountMenu, type GitHubAccountList } from './github-account-menu
 export type Mode = 'list' | 'board'
 export type ViewCount = { total: number; unread: number }
 
-function SidebarItem({ icon: Icon, label, selected, onClick, title, collapsed, children, toggle }: {
+function SidebarItem({ icon: Icon, label, letters, selected, onClick, title, unread, collapsed, children, toggle }: {
   icon: LucideIcon
   label: string
+  /** Shown in place of the icon in the collapsed sidebar, where items with the same icon look alike. */
+  letters?: string
   selected: boolean
   onClick: () => void
   title?: string
+  /** Unread notifications: a pill before the children, or a dot on the icon in the collapsed sidebar. */
+  unread?: number
   collapsed: boolean
   children?: ReactNode
   toggle?: boolean
 }) {
+  const notifications = unread ? plural(unread, 'unread notification') : undefined
   return <button type="button" aria-current={!toggle && selected ? 'page' : undefined} aria-pressed={toggle ? selected : undefined}
-    title={collapsed ? title ?? label : title} onClick={onClick}
-    className={cn('group flex h-7 w-full shrink-0 items-center gap-2 rounded-md px-2 text-left text-[13px] text-foreground outline-none transition-colors hover:bg-accent focus-visible:ring-2 focus-visible:ring-ring',
+    title={collapsed ? [title ?? label, notifications].filter(Boolean).join(' · ') : title} onClick={onClick}
+    className={cn('group relative flex h-7 w-full shrink-0 items-center gap-2 rounded-md px-2 text-left text-[13px] text-foreground outline-none transition-colors hover:bg-accent focus-visible:ring-2 focus-visible:ring-ring',
       collapsed && 'w-7 justify-center px-0', selected && 'bg-selection font-medium hover:bg-selection')}>
-    <Icon size={16} strokeWidth={1.8} aria-hidden="true" className={selected ? 'text-primary' : 'text-subtle-foreground'} />
+    {collapsed && letters ? <span aria-hidden="true" className={cn('text-[11px] font-semibold', selected ? 'text-foreground' : 'text-subtle-foreground')}>{letters}</span>
+      : <Icon size={16} strokeWidth={1.8} aria-hidden="true" className={selected ? 'text-primary' : 'text-subtle-foreground'} />}
     <span className={collapsed ? 'sr-only' : 'min-w-0 flex-1 truncate'}>{label}</span>
+    {notifications && (collapsed ? <span role="img" aria-label={notifications} className="absolute top-1 right-1 size-1.5 rounded-full bg-primary" />
+      : <Badge variant="count" aria-label={notifications} title={notifications}>{unread}</Badge>)}
     {!collapsed && children}
   </button>
-}
-
-function Count({ count, unreadOnly = false }: { count: ViewCount; unreadOnly?: boolean }) {
-  if (count.unread) return <Badge variant="count" aria-label={`${count.unread} unread`}>{count.unread}</Badge>
-  if (unreadOnly) return null
-  return <span className="text-xs text-muted-foreground tabular-nums group-aria-[current=page]:text-foreground">{count.total || ''}</span>
 }
 
 function GitHint({ status }: { status?: GitStatus }) {
   if (!status) return null
   const changes = changeCount(status)
   if (!changes && !status.conflicted) return null
-  const label = [status.branch ?? 'Detached HEAD', `${changes} uncommitted changes`,
+  const label = [status.branch ?? 'Detached HEAD', plural(changes, 'uncommitted change'),
     status.ahead ? `${status.ahead} ahead` : '', status.behind ? `${status.behind} behind` : ''].filter(Boolean).join(' · ')
   return <span className={cn('size-1.5 shrink-0 rounded-full', status.conflicted > 0 ? 'bg-destructive' : 'bg-warning')} title={label} role="img" aria-label={label} />
 }
@@ -57,7 +59,7 @@ export function WorkspaceSidebar({ view, onView, savedViews, onSavedView, board,
   onAddFolder, onRemoveRepository, login, syncing, updated, onSettings, onAccountSettings, onSwitchAccount, onAccountsChanged, accountList, accountBusy, collapsed, width, onResize }: {
   view: InboxView
   onView: (view: InboxView) => void
-  /** Each saved view with the number of items it lists; `selected` while the list shows exactly that view. */
+  /** Each saved view with the number of items it lists; `selected` while the filters are exactly its own. */
   savedViews: { view: SavedView; count: number; selected: boolean }[]
   onSavedView: (view: SavedView, action: 'select' | 'rename' | 'delete') => void
   /** The chosen GitHub project: selected while it is shown, as a board or a timeline. */
@@ -87,6 +89,7 @@ export function WorkspaceSidebar({ view, onView, savedViews, onSavedView, board,
 }) {
   const sync = syncing ? 'Syncing…' : updated ? `synced ${relativeTime(updated).toLowerCase()}` : 'not synced yet'
   const savedShown = savedViews.some(entry => entry.selected)
+  const slugs = repositories.map(repo => repo.slug)
   const clearRepositories = selectedRepositories.size > 0 && <IconButton size="icon-sm" label="Clear repository filter"
     title="Show all repositories" onClick={onClearRepositories}><X size={13} /></IconButton>
   return <nav id="workspace-sidebar" aria-label="Sidebar" className="relative flex w-(--workspace-sidebar-width) shrink-0 flex-col border-r bg-sidebar px-2.5 pb-2.5">
@@ -96,15 +99,16 @@ export function WorkspaceSidebar({ view, onView, savedViews, onSavedView, board,
         <img src="/icon.png" alt="" className={cn('pointer-events-none size-5 shrink-0 select-none', collapsed ? 'ml-1' : overlayTitleBar ? 'ml-[74px]' : 'ml-2')} draggable={false} />{!collapsed && 'GitDeck'}
       </span>}
     </div>
-    <div className="-mx-1 flex min-h-0 flex-1 flex-col overflow-y-auto px-1">
+    {/* Collapsed, the sidebar is as wide as its icons: a scrollbar would cut them and their unread dots. */}
+    <div className={cn('-mx-1 flex min-h-0 flex-1 flex-col overflow-y-auto px-1', collapsed && '[&::-webkit-scrollbar]:hidden')}>
       {!collapsed && <div className="section-label px-2 pt-0.5 pb-1.5">Inbox</div>}
       <div className="flex flex-col gap-px">
         {(Object.keys(inboxViews) as InboxView[]).map(key => {
           const entry = inboxViews[key]
           const needsLogin = (key === 'assigned' || key === 'created' || key === 'reviews') && !login
           return <SidebarItem key={key} icon={entry.icon} label={entry.title} collapsed={collapsed} selected={!board.selected && !savedShown && view === key} onClick={() => onView(key)}
-            title={needsLogin ? 'Sign in with the GitHub CLI to use this view' : entry.description}>
-            <Count count={key === 'snoozed' || key === 'archived' ? { total: counts[key].total, unread: 0 } : counts[key]} unreadOnly={key === 'notifications'} />
+            title={needsLogin ? 'Sign in with the GitHub CLI to use this view' : entry.description} unread={counts[key].unread}>
+            {key !== 'notifications' && <span className="text-xs text-muted-foreground tabular-nums group-aria-[current=page]:text-foreground">{counts[key].total || ''}</span>}
           </SidebarItem>
         })}
       </div>
@@ -113,7 +117,7 @@ export function WorkspaceSidebar({ view, onView, savedViews, onSavedView, board,
         {!collapsed && <div className="section-label px-2 pt-4 pb-1.5">Saved</div>}
         <div className={cn('flex flex-col gap-px', collapsed && 'mt-2 border-t pt-2')}>
           {savedViews.map(({ view: saved, count, selected }) => <div key={saved.name} className="group/saved relative">
-            <SidebarItem icon={Bookmark} label={saved.name} collapsed={collapsed} selected={selected} onClick={() => onSavedView(saved, 'select')} title={saved.name}>
+            <SidebarItem icon={Bookmark} label={saved.name} collapsed={collapsed} selected={!board.selected && selected} onClick={() => onSavedView(saved, 'select')} title={saved.name}>
               {/* On hover and on focus the count gives its place to the two buttons laid over the row. */}
               <span className="shrink-0 text-right text-xs text-muted-foreground tabular-nums group-aria-[current=page]:text-foreground group-focus-within/saved:invisible group-focus-within/saved:w-11 group-hover/saved:invisible group-hover/saved:w-11">{count || ''}</span>
             </SidebarItem>
@@ -126,7 +130,7 @@ export function WorkspaceSidebar({ view, onView, savedViews, onSavedView, board,
         </div>
       </>}
 
-      {!collapsed && <div className="section-label truncate px-2 pt-4 pb-1.5" title={board.title ?? undefined}>{board.title ?? 'GitHub project'}</div>}
+      {!collapsed && <div className="section-label shrink-0 truncate px-2 pt-4 pb-1.5" title={board.title ?? undefined}>{board.title ?? 'GitHub project'}</div>}
       <div className={cn('flex flex-col gap-px', collapsed && 'mt-2 border-t pt-2')}>
         <SidebarItem icon={KanbanSquare} label="Board" collapsed={collapsed} selected={board.selected && board.layout === 'board'} onClick={() => onBoard('board')}
           title={`GitHub project board (${keys('⌘', '2')})`} />
@@ -148,7 +152,7 @@ export function WorkspaceSidebar({ view, onView, savedViews, onSavedView, board,
         {repositories.map(repo => <ContextMenu.Root key={repo.id} modal={false}>
           <ContextMenu.Trigger asChild>
             <div>
-              <SidebarItem icon={FolderGit2} label={repo.slug.split('/').at(-1) ?? repo.slug} collapsed={collapsed} toggle
+              <SidebarItem icon={FolderGit2} label={repoName(repo.slug, slugs)} letters={initials(repoName(repo.slug, slugs), 2)} collapsed={collapsed} toggle
                 title={repo.syncError ? `${repo.slug}: ${repo.syncError}` : repo.slug}
                 selected={selectedRepositories.has(repo.id)} onClick={() => onToggleRepository(repo.slug)}>
                 <GitHint status={gitStatuses[repo.id]} />
