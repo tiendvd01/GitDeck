@@ -574,6 +574,7 @@ describe('Repository removal', () => {
 
 describe('Row and batch actions', () => {
   const batch = () => screen.queryByRole('toolbar', { name: 'Selected items' })
+  const selectAll = () => screen.queryByRole<HTMLInputElement>('checkbox', { name: 'Select all items' })
 
   it('acts on one row from its hover actions', async () => {
     await renderApp()
@@ -623,14 +624,43 @@ describe('Row and batch actions', () => {
     api.sync.mockResolvedValue(dashboard)
     await renderApp()
     fireEvent.click(screen.getByRole('button', { name: /^Everything else/ }))
-    fireEvent.click(screen.getByRole('checkbox', { name: 'Select Widgets flicker' }))
-    fireEvent.click(screen.getByRole('checkbox', { name: 'Select all items' }))
+    fireEvent.click(selectAll()!)
     expect(within(batch()!).getByText('3 selected')).toBeInTheDocument()
-    expect(screen.getByRole('checkbox', { name: 'Select all items' })).toBeChecked()
+    expect(selectAll()).toBeChecked()
 
     fireEvent.click(within(batch()!).getByRole('button', { name: /^Archive/ }))
     await waitFor(() => expect(batch()).toBeNull())
     expect(api.archive.mock.calls.map(([id]) => id).sort()).toEqual([1, 2, 3])
+  })
+
+  it('selects every row when none is checked, and clears the selection when some or all are', async () => {
+    await renderApp()
+    const box = selectAll()!
+    expect(box).not.toBeChecked()
+    fireEvent.click(box)
+    expect(within(batch()!).getByText('3 selected')).toBeInTheDocument()
+    expect(box).toBeChecked()
+
+    fireEvent.click(screen.getByRole('checkbox', { name: 'Select Widgets flicker' }))
+    expect(within(batch()!).getByText('2 selected')).toBeInTheDocument()
+    expect(box).toBePartiallyChecked()
+    fireEvent.click(box)
+    expect(batch()).toBeNull()
+    expect(box).not.toBeChecked()
+    expect(box).not.toBePartiallyChecked()
+
+    fireEvent.click(box)
+    fireEvent.click(box)
+    expect(batch()).toBeNull()
+  })
+
+  it('has nothing to select while every group is collapsed or the list is empty', async () => {
+    await renderApp()
+    for (const group of [/^Needs you/, /^Yours/]) fireEvent.click(screen.getByRole('button', { name: group }))
+    expect(selectAll()).toBeDisabled()
+    expect(selectAll()).not.toBeChecked()
+    fireEvent.click(within(sidebar()!).getByRole('button', { name: /^Archived/ }))
+    expect(selectAll()).toBeNull()
   })
 
   it('unchecks the rows of a group that collapses', async () => {

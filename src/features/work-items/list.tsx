@@ -164,19 +164,24 @@ const WorkGroups = memo(function WorkGroups({ groups, selected, onSelect, collap
   </div>)
 })
 
-/** Shown while items are checked: batch actions, select all, and clearing the selection. */
+/** Above the rows, as in Gmail: a checkbox that selects every row, or clears the selection once there is one, then the batch actions. */
 function BatchBar({ groups, collapsed, checked, onCheckedChange, onTriage }: Pick<WorkGroupsProps, 'groups' | 'collapsed' | 'checked' | 'onCheckedChange' | 'onTriage'>) {
   const [snoozeOpen, setSnoozeOpen] = useState(false)
   const all = shownItems(groups, collapsed)
   const infos = all.filter(info => checked.has(info.item.id))
-  if (!infos.length) return null
-  const every = infos.length === all.length
-  return <div role="toolbar" aria-label="Selected items" className="flex h-9 shrink-0 items-center gap-1 overflow-x-auto border-b bg-muted pr-2 pl-2.5">
-    <Checkbox className="mr-1.5" aria-label="Select all items" checked={every} indeterminate={!every}
-      onChange={() => onCheckedChange(new Set(every ? [] : all.map(info => info.item.id)))} />
-    <span className="mr-1 text-xs whitespace-nowrap tabular-nums text-muted-foreground" aria-live="polite">{infos.length} selected</span>
-    <TriageButtons infos={infos} onTriage={onTriage} labelled snoozeOpen={snoozeOpen} onSnoozeOpenChange={setSnoozeOpen} />
-    <IconButton label="Clear selection" title="Clear selection (Esc)" size="icon-sm" className="ml-auto" onClick={() => onCheckedChange(new Set())}><X size={14} /></IconButton>
+  const some = infos.length > 0
+  const every = some && infos.length === all.length
+  return <div className="flex h-9 shrink-0 items-center overflow-x-auto border-b bg-muted text-xs text-muted-foreground">
+    <label className="flex h-full shrink-0 cursor-pointer items-center gap-2.5 px-2.5 has-disabled:pointer-events-none has-disabled:opacity-50">
+      <Checkbox aria-label="Select all items" disabled={!all.length} checked={every} indeterminate={some && !every}
+        onChange={() => onCheckedChange(new Set(some ? [] : all.map(info => info.item.id)))} />
+      {!some && 'Select all'}
+    </label>
+    {some && <div role="toolbar" aria-label="Selected items" className="flex flex-1 items-center gap-1 pr-2">
+      <span className="mr-1 whitespace-nowrap tabular-nums" aria-live="polite">{infos.length} selected</span>
+      <TriageButtons infos={infos} onTriage={onTriage} labelled snoozeOpen={snoozeOpen} onSnoozeOpenChange={setSnoozeOpen} />
+      <IconButton label="Clear selection" title="Clear selection (Esc)" size="icon-sm" className="ml-auto" onClick={() => onCheckedChange(new Set())}><X size={14} /></IconButton>
+    </div>}
   </div>
 }
 
@@ -199,7 +204,7 @@ export function WorkList({ groups, selected, onSelect, collapsed, onToggleGroup,
   const hasItems = groups.some(group => group.items.length)
   return <section aria-label="Work items" aria-busy={loading || filtering}
     className={cn('@container/work-list relative flex min-h-0 flex-col bg-background', className)}>
-    <BatchBar groups={groups} collapsed={collapsed} checked={checked} onCheckedChange={onCheckedChange} onTriage={onTriage} />
+    {hasItems && <BatchBar groups={groups} collapsed={collapsed} checked={checked} onCheckedChange={onCheckedChange} onTriage={onTriage} />}
     {/* The group header sticks to the top; the selected row stops below it. */}
     <div ref={scroller} className="min-h-0 flex-1 scroll-pt-7 overflow-y-auto overscroll-contain">
       {loading ? <SkeletonRows /> : !hasItems ? <div className="flex h-full flex-col">{empty}</div>

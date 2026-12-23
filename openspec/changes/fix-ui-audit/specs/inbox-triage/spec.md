@@ -149,12 +149,17 @@ Khi một thao tác trên item (Pin, đánh dấu đã đọc hay chưa đọc, 
 
 ### Requirement: Chọn tất cả chỉ gồm dòng đang thấy
 
-Ô chọn tất cả SHALL chỉ chọn các dòng đang hiện trong danh sách, không gồm dòng của nhóm đang thu gọn. Thu gọn một nhóm SHALL bỏ chọn các dòng của nhóm đó.
+Ô chọn tất cả SHALL luôn hiện phía trên danh sách khi danh sách có item, kể cả khi chưa chọn dòng nào. Bấm ô này khi chưa có dòng nào được chọn SHALL chọn mọi dòng đang hiện, không gồm dòng của nhóm đang thu gọn. Bấm khi đã có dòng được chọn, dù chỉ một phần (dấu trừ) hay tất cả, SHALL bỏ chọn hết. Khi mọi nhóm đều thu gọn, ô này SHALL bị vô hiệu. Thu gọn một nhóm SHALL bỏ chọn các dòng của nhóm đó.
 
 #### Scenario: Có nhóm đang thu gọn
 
-- **WHEN** nhóm Everything else đang thu gọn, người dùng chọn một dòng rồi bấm ô chọn tất cả
+- **WHEN** nhóm Everything else đang thu gọn, chưa có dòng nào được chọn và người dùng bấm ô chọn tất cả
 - **THEN** chỉ các dòng đang thấy được chọn, và Archive không đụng tới item nào của Everything else
+
+#### Scenario: Đã chọn một phần
+
+- **WHEN** 4 trong 73 dòng đang được chọn, ô chọn tất cả hiện dấu trừ và người dùng bấm ô đó
+- **THEN** không còn dòng nào được chọn, và ô chọn tất cả vẫn hiện
 
 #### Scenario: Thu gọn nhóm có dòng đã chọn
 
