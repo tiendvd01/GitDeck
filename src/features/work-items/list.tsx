@@ -200,7 +200,8 @@ export function WorkList({ groups, selected, onSelect, collapsed, onToggleGroup,
   return <section aria-label="Work items" aria-busy={loading || filtering}
     className={cn('@container/work-list relative flex min-h-0 flex-col bg-background', className)}>
     <BatchBar groups={groups} collapsed={collapsed} checked={checked} onCheckedChange={onCheckedChange} onTriage={onTriage} />
-    <div ref={scroller} className="min-h-0 flex-1 overflow-y-auto overscroll-contain">
+    {/* The group header sticks to the top; the selected row stops below it. */}
+    <div ref={scroller} className="min-h-0 flex-1 scroll-pt-7 overflow-y-auto overscroll-contain">
       {loading ? <SkeletonRows /> : !hasItems ? <div className="flex h-full flex-col">{empty}</div>
         : <WorkGroups groups={groups} selected={selected} onSelect={onSelect} collapsed={collapsed} onToggleGroup={onToggleGroup}
           checked={checked} onCheckedChange={onCheckedChange} onTriage={onTriage} showNotifications={showNotifications} />}
