@@ -1,5 +1,6 @@
 one
 two
-three
+3 changed
 four
 five
+six
