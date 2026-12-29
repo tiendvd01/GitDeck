@@ -2,7 +2,7 @@ import { act, fireEvent, render, screen, waitFor, within } from '@testing-librar
 import userEvent from '@testing-library/user-event'
 import { flushSync } from 'react-dom'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import type { AiAction, Dashboard, ItemDetails, ItemTriage, NotifiedEvent, Repository, WorkItem } from '@/api'
+import type { AiAction, Dashboard, ItemDetails, ItemTriage, NotifiedEvent, NotifiedThread, Repository, WorkItem } from '@/api'
 import { fakeBoard, fakeIssue, fakePull } from '@/test/fixtures'
 import { App } from './App'
 import { inboxViews } from './features/work-items/triage'
@@ -39,7 +39,7 @@ const api = vi.hoisted(() => ({
   notificationSettings: vi.fn(),
   saveNotificationSettings: vi.fn(),
   onNotified: vi.fn((_handler: () => void) => () => {}),
-  onOpenItem: vi.fn((_handler: (url: string) => void) => () => {}),
+  onOpenActivity: vi.fn((_handler: (activity: NotifiedThread) => void) => () => {}),
 }))
 vi.mock('@/api', () => ({ desktop: true, api }))
 
@@ -121,9 +121,10 @@ function answerWith(dashboard: Partial<Dashboard>) {
   api.sync.mockResolvedValue(value)
 }
 
-/** A click on an OS notification or a tray menu item sends the item's URL. */
-async function openFromNotification(url: string) {
-  act(() => api.onOpenItem.mock.calls[0][0](url))
+/** A click on an OS notification or a tray menu item sends its activity. */
+async function openFromNotification(url: string, event: Partial<NotifiedThread> = {}) {
+  act(() => api.onOpenActivity.mock.calls[0][0]({ eventId: 'assign', url, repo: 'acme/widgets', number: 42, title: '', event: 'assign',
+    actor: 'bob', updatedAt: '2026-01-03T00:00:00Z', ...event }))
   await waitFor(() => expect(panel()).toBeInTheDocument())
   return panel()!
 }
@@ -2389,6 +2390,28 @@ describe('Notifications', () => {
     expect(within(row(closed.title)!).getByText('@alice')).toBeVisible()
     expect(await within(notifications).findByLabelText('2 unread notifications')).toBeVisible()
     await waitFor(() => expect(api.setBadge).toHaveBeenLastCalledWith(2))
+  })
+
+  it('opens a new comment in the timeline from Notifications, an alert or the tray, and the summary for the rest', async () => {
+    const comment: NotifiedThread = { eventId: 'E2', url: fakePull.url, repo: 'acme/widgets', number: 42, title: 'Add the widget picker',
+      event: 'comment', actor: 'bob', updatedAt: '2026-01-03T00:00:00Z' }
+    answerWith({ notifications: [comment, { ...comment, eventId: 'E0', url: fakeIssue.url, number: 7, event: 'assign' }] })
+    await renderApp()
+    const tab = () => within(panel()!).getByRole('tab', { selected: true })
+    await openItem('Add the widget picker')
+    expect(tab()).toHaveTextContent('Summary')
+
+    fireEvent.click(within(sidebar()!).getByRole('button', { name: /^Notifications/ }))
+    await openItem('Add the widget picker')
+    expect(tab()).toHaveTextContent('Timeline')
+    fireEvent.click(within(panel()!).getByRole('tab', { name: 'Summary' }))
+    await openItem('Add the widget picker')
+    expect(tab()).toHaveTextContent('Timeline')
+    await openItem('Widgets flicker')
+    expect(tab()).toHaveTextContent('Summary')
+
+    await openFromNotification(fakePull.url, comment)
+    expect(tab()).toHaveTextContent('Timeline')
   })
 
   it('saves a switch in Settings and puts it back when saving fails', async () => {

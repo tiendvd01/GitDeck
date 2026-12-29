@@ -263,6 +263,39 @@ Khi người dùng mở tab Timeline của panel, hoặc gửi một comment, pa
 - **WHEN** người dùng mở Timeline rồi quay lại tab Summary
 - **THEN** Summary ở đúng vị trí cuộn trước đó
 
+### Requirement: Mở một hoạt động thì tới đúng comment
+
+Khi người dùng click một dòng trong view Notifications, bấm thông báo của hệ điều hành hoặc chọn một mục trong menu khay, và hoạt động đó là một comment hoặc một review, panel SHALL mở tab Timeline và cuộn tới đúng comment hoặc review đó. Review không có nội dung riêng SHALL cuộn tới comment trên code đầu tiên gửi cùng review. Khi GitHub không còn trả về comment đó, Timeline SHALL mở ở hoạt động mới nhất. Hoạt động loại khác SHALL mở panel như bình thường.
+
+#### Scenario: Click một comment mới trong Notifications
+
+- **WHEN** hoạt động mới nhất của một item là một comment và người dùng click dòng của item đó trong view Notifications
+- **THEN** panel mở tab Timeline với comment đó nằm trong khung
+
+#### Scenario: Click lại khi panel đang mở
+
+- **WHEN** panel đang hiện tab Summary của item và người dùng click lại dòng đó trong view Notifications
+- **THEN** panel chuyển sang Timeline và cuộn tới comment đó
+
+#### Scenario: Review chỉ có comment trên code
+
+- **WHEN** người dùng bấm thông báo "Review comment" của một review không có nội dung riêng
+- **THEN** Timeline cuộn tới comment trên code của review đó
+
+#### Scenario: Hoạt động không phải comment
+
+- **WHEN** người dùng click một dòng "Assigned" trong view Notifications
+- **THEN** panel mở ở tab Summary
+
+### Requirement: Copy link của từng comment
+
+Mỗi comment, review và comment trên code trong panel, của issue lẫn pull request, SHALL có một nút copy link GitHub của chính nó.
+
+#### Scenario: Copy link một comment
+
+- **WHEN** người dùng bấm nút copy link cạnh một comment
+- **THEN** clipboard chứa link GitHub của comment đó và GitDeck báo "Link copied."
+
 ### Requirement: Bản xem phóng to được ra toàn cửa sổ
 
 Panel SHALL giữ nút phóng to, cho bản xem chiếm toàn bộ workspace. Esc hoặc nút thu nhỏ SHALL đưa bản xem về lại panel.

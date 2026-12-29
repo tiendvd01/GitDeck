@@ -155,12 +155,15 @@ struct ReviewThread {
 }
 
 #[derive(Serialize, Debug, PartialEq)]
+#[serde(rename_all = "camelCase")]
 struct ReviewComment {
     id: String,
     actor: Option<String>,
     at: String,
     body: String,
     url: String,
+    /// The review the comment was sent with; notifications name the review, not the comment.
+    review_id: Option<String>,
 }
 
 #[derive(Serialize, Debug, PartialEq)]
@@ -259,7 +262,7 @@ fn details_query() -> String {
             nodes {{ __typename {COMMENT} {REVIEW} }} pageInfo {{ hasPreviousPage }} }}
           reviewThreads(last: 60) {{
             nodes {{ id path line startLine originalLine originalStartLine isOutdated isResolved
-              comments(first: 20) {{ totalCount nodes {{ id author {{ login }} createdAt body url diffHunk }} }}
+              comments(first: 20) {{ totalCount nodes {{ id author {{ login }} createdAt body url diffHunk pullRequestReview {{ id }} }} }}
             }}
             pageInfo {{ hasPreviousPage }}
           }}
@@ -525,6 +528,12 @@ struct RawReviewComment {
     body: String,
     url: String,
     diff_hunk: String,
+    pull_request_review: Option<ReviewRef>,
+}
+
+#[derive(Deserialize)]
+struct ReviewRef {
+    id: String,
 }
 
 impl RawReviewThread {
@@ -551,6 +560,7 @@ impl RawReviewThread {
                 at: comment.created_at,
                 body: comment.body,
                 url: comment.url,
+                review_id: comment.pull_request_review.map(|review| review.id),
             }).collect(),
             comment_count: self.comments.total_count,
         })
@@ -1166,7 +1176,7 @@ pub mod tests {
         let diff = "@@ -38,1 +40,1 @@\n-FROM old AS uv\n+FROM new AS uv";
         let root = json!({
             "id": "C_1", "author": { "login": "cy" }, "createdAt": "2026-01-01T04:00:00Z",
-            "body": "Sync the version in CI.", "url": comment_url, "diffHunk": diff
+            "body": "Sync the version in CI.", "url": comment_url, "diffHunk": diff, "pullRequestReview": { "id": "PRR_1" }
         });
         let mut reply = fake_pull();
         reply["repository"]["issueOrPullRequest"]["reviewThreads"] = json!({
@@ -1200,6 +1210,7 @@ pub mod tests {
         assert_eq!(outdated["diffHunk"], diff);
         assert_eq!(outdated["commentCount"], 3);
         assert_eq!(outdated["comments"][0]["url"], comment_url);
+        assert_eq!((outdated["comments"][0]["reviewId"].as_str(), outdated["comments"][1]["reviewId"].as_str()), (Some("PRR_1"), None));
         assert_eq!(outdated["comments"][1]["body"], "Updated.");
         let current = &threads["threads"][1];
         assert_eq!((current["startLine"].as_i64(), current["line"].as_i64()), (Some(44), Some(45)));

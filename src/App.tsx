@@ -2,7 +2,7 @@ import { startTransition, useCallback, useDeferredValue, useEffect, useMemo, use
 import { flushSync } from 'react-dom'
 import { CircleCheckBig, Search, UserRound, RefreshCw } from 'lucide-react'
 import { AnimatePresence, motion, useReducedMotion } from 'motion/react'
-import { api, desktop, type Dashboard, type GitHubCliStatus, type ItemTriage, type ProjectCard, type Repository, type WorkItem } from '@/api'
+import { api, desktop, type Dashboard, type GitHubCliStatus, type ItemTriage, type NotifiedThread, type ProjectCard, type Repository, type WorkItem } from '@/api'
 import { EmptyState } from '@/components/shared/empty-state'
 import { FormDialog } from '@/components/shared/form-dialog'
 import { Notice, type NoticeData } from '@/components/shared/notice'
@@ -82,6 +82,8 @@ export function App() {
   const [panelOpen, setPanelOpen] = useState(false)
   /** A board card that is not a synced item: the preview reads it from GitHub. */
   const [external, setExternal] = useState<PreviewSubject | null>(null)
+  /** The activity the selected item was opened for: the detail panel goes to its comment. */
+  const [activity, setActivity] = useState<NotifiedThread | null>(null)
   const [expanded, setExpanded] = useState(false)
   const [snoozeOpen, setSnoozeOpen] = useState(false)
   /** Merge, review, close and reopen, as far as the item shown in the detail panel allows them; the panel reports them. */
@@ -409,10 +411,15 @@ export function App() {
   const openLink = (url: string) => { void api.openLink(url).catch(error => setNotice({ message: errorText(error), error: true })) }
   const openSettings = (page: SettingsPage = 'appearance') => setSettingsPage(page)
 
-  const select = useCallback((id: number | null, open = false) => {
+  /** `asked` is the activity of a clicked alert; a row of the Notifications view stands for the latest one of its item. */
+  const select = useCallback((id: number | null, open = false, asked?: NotifiedThread) => {
     setSelected(id)
     hold(id)
     setExternal(null)
+    const row = groupsRef.current.find(group => group.id === 'notifications')?.items.find(info => info.item.id === id)
+    const next = asked ?? row?.notifications[0]
+    // A new object each time, so that opening the same activity again goes back to its comment.
+    setActivity(next ? { ...next } : null)
     if (open && id !== null) setPanelOpen(true)
   }, [hold])
   const selectListItem = useCallback((id: number) => select(id, true), [select])
@@ -645,13 +652,13 @@ export function App() {
     dashboardVersion.current++
     void refresh().catch(() => {})
   }), [refresh])
-  /** The URL of the item a clicked notification or tray menu item asks for, until the item is loaded. */
-  const [wanted, setWanted] = useState<string | null>(null)
-  useEffect(() => api.onOpenItem(setWanted), [])
+  /** The activity a clicked notification or tray menu item asks for, until its item is loaded. */
+  const [wanted, setWanted] = useState<NotifiedThread | null>(null)
+  useEffect(() => api.onOpenActivity(setWanted), [])
   useEffect(() => {
     if (!wanted) return
-    const id = itemIdsByUrl.get(wanted)
-    if (id !== undefined) { setWanted(null); setSettingsPage(null); select(id, true); return }
+    const id = itemIdsByUrl.get(wanted.url)
+    if (id !== undefined) { setWanted(null); setSettingsPage(null); select(id, true, wanted); return }
     // Its repository may still be syncing. Give up after a while, so the panel does not open out of the blue later.
     const timer = window.setTimeout(() => setWanted(null), 30_000)
     return () => window.clearTimeout(timer)
@@ -895,7 +902,7 @@ export function App() {
                   initial={reduceMotion ? false : { x: '100%' }} animate={{ x: 0 }}
                   exit={{ x: '100%', transition: reduceMotion ? { duration: 0 } : { duration: 0.18, ease: 'easeIn' } }}
                   transition={{ type: 'spring', stiffness: 420, damping: 38 }}>
-                  <Inspector key={`${login ?? ''}:${preview.subject.url}`} subject={preview.subject} info={preview.info} login={login} compact={!expanded && detailWidth < 420}
+                  <Inspector key={`${login ?? ''}:${preview.subject.url}`} subject={preview.subject} info={preview.info} activity={activity} login={login} compact={!expanded && detailWidth < 420}
                     repositoryId={preview.info?.item.repositoryId ?? data.repositories.find(repo => repo.slug === preview.subject.repo.toLowerCase())?.id}
                     expanded={expanded} onToggleExpand={() => setExpanded(!expanded)}
                     snoozeOpen={snoozeOpen} onSnoozeOpenChange={setSnoozeOpen}

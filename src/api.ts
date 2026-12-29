@@ -83,7 +83,12 @@ export type ItemEvent = {
   detail: string | null
   url: string | null
 }
-export type ReviewComment = Pick<ItemEvent, 'id' | 'actor' | 'at'> & { body: string; url: string }
+export type ReviewComment = Pick<ItemEvent, 'id' | 'actor' | 'at'> & {
+  body: string
+  url: string
+  /** The review the comment was sent with: the eventId of its notification. */
+  reviewId: string | null
+}
 export type ReviewThread = {
   id: string
   path: string
@@ -368,7 +373,7 @@ export const api = {
   /** Calls `handler` after a notification poll raised events and synced their repositories. */
   onNotified: (handler: () => void) => on<null>('notified', handler),
   /** Calls `handler` with the GitHub URL of the item that a clicked notification or tray menu item is about. */
-  onOpenItem: (handler: (url: string) => void) => on<string>('open-item', handler),
+  onOpenActivity: (handler: (activity: NotifiedThread) => void) => on<NotifiedThread>('open-activity', handler),
   openLink: (url: string) => {
     if (desktop) return invoke<void>('open_link', { url })
     if (/^https?:\/\//i.test(url)) window.open(url, '_blank', 'noopener,noreferrer')

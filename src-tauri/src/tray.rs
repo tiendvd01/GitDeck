@@ -32,7 +32,8 @@ fn menu(app: &AppHandle, recent: &[NotifiedThread]) -> tauri::Result<Menu<tauri:
         let title: String = thread.title.chars().take(60).collect();
         let action = notifications::activity_label(thread.event, thread.kind == "pull_request");
         let text = format!("{action} · @{} · {} #{} · {title}", thread.actor, thread.repo, thread.number);
-        menu.append(&item(&format!("{ITEM}{}", thread.url), &text)?)?;
+        // The id is all a click hands back, so it carries the activity to open.
+        menu.append(&item(&format!("{ITEM}{}", serde_json::to_string(thread)?), &text)?)?;
     }
     menu.append_items(&[
         &PredefinedMenuItem::separator(app)?,
@@ -55,8 +56,8 @@ pub fn build(app: &AppHandle, keep_running: bool, recent: &[NotifiedThread]) -> 
             "tray-sync" => drop(app.emit("menu", "sync")),
             "tray-quit" => app.exit(0),
             id => {
-                if let Some(url) = id.strip_prefix(ITEM) {
-                    notifications::open_item(app, url);
+                if let Some(activity) = id.strip_prefix(ITEM).and_then(|json| serde_json::from_str(json).ok()) {
+                    notifications::open_activity(app, &activity);
                 }
             }
         });

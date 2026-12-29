@@ -1,7 +1,7 @@
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import type { ItemDetails, PlanningStatus, PullDetails, WorkItem } from '@/api'
+import type { ItemDetails, NotifiedEvent, NotifiedThread, PlanningStatus, PullDetails, ReviewThread, WorkItem } from '@/api'
 import type { Command } from '@/features/workspace/command-palette'
 import { fakeIssue, fakeLabels, fakePeople, fakePull, subjectOf } from '@/test/fixtures'
 import { checksSummary, Inspector } from './inspector'
@@ -45,7 +45,7 @@ function show(details: ItemDetails = fakePull) {
 
 /** Shows `details` as an item synced for ann: its row is known before GitHub answers. `sync` changes the row. */
 function showSynced(details: ItemDetails, row: Partial<WorkItem> = {}) {
-  const preview = (changes: Partial<WorkItem>) => {
+  const preview = (changes: Partial<WorkItem>, activity?: NotifiedThread) => {
     const item: WorkItem = {
       id: 1, repositoryId: 1, kind: details.kind, number: details.number, title: details.summary!.title, body: '', state: details.state,
       author: 'bob', labels: [], assignees: [], url: details.url, updatedAt: details.updatedAt, baseRef: 'main', baseSha: null, headSha: null,
@@ -53,11 +53,11 @@ function showSynced(details: ItemDetails, row: Partial<WorkItem> = {}) {
       filterMetadata: { createdAt: null, closedAt: null, mergedAt: null, milestone: null, issueType: null, headRef: 'feature/picker', locked: null, stateReason: null },
       ...row, ...changes,
     }
-    return <Inspector subject={{ ...item, repo: details.repo }} info={describeItem(item, undefined, undefined, 'ann', details.updatedAt)} login="ann"
+    return <Inspector subject={{ ...item, repo: details.repo }} info={describeItem(item, undefined, undefined, 'ann', details.updatedAt)} login="ann" activity={activity}
       snoozeOpen={false} onSnoozeOpenChange={() => {}} onTriage={() => {}} onOpenLink={() => {}} onNotice={() => {}} />
   }
   const app = render(preview({}))
-  return { user: userEvent.setup(), sync: (changes: Partial<WorkItem>) => app.rerender(preview(changes)) }
+  return { user: userEvent.setup(), sync: (changes: Partial<WorkItem>, activity?: NotifiedThread) => app.rerender(preview(changes, activity)) }
 }
 
 const loaded = () => screen.findByRole('button', { name: '2 comments' })
@@ -280,8 +280,8 @@ describe('pull request preview', () => {
           diffHunk: '@@ -39,1 +40,1 @@\n-FROM old AS uv\n+FROM new AS uv',
           commentCount: 3,
           comments: [
-            { id: 'C_1', actor: 'cy', at: '2026-01-01T04:00:00Z', url: commentUrl, body: 'Sync `setup-uv` with the Dockerfile.' },
-            { id: 'C_2', actor: 'ann', at: '2026-01-01T05:00:00Z', url: `${fakePull.url}#discussion_r43`, body: '**Updated** in CI.' },
+            { id: 'C_1', actor: 'cy', at: '2026-01-01T04:00:00Z', url: commentUrl, body: 'Sync `setup-uv` with the Dockerfile.', reviewId: 'E3' },
+            { id: 'C_2', actor: 'ann', at: '2026-01-01T05:00:00Z', url: `${fakePull.url}#discussion_r43`, body: '**Updated** in CI.', reviewId: null },
           ],
         }],
       },
@@ -306,6 +306,31 @@ describe('pull request preview', () => {
     const timeline = within(screen.getByRole('list', { name: 'Timeline' }))
     expect(timeline.getByText('Nice work')).toBeVisible()
     expect(timeline.getByText('setup-uv', { selector: 'code' })).toBeVisible()
+  })
+
+  it.each([['issue', fakeIssue, false], ['pull request', fakePull, true]] as const)('copies the link of each comment: %s', async (_kind, details, isPull) => {
+    const url = `${details.url}#issuecomment-1`
+    const comment = { ...details.timeline[1], url }
+    const inline = { id: 'C_1', actor: 'cy', at: comment.at, url: `${details.url}#discussion_r1`, body: 'Rename this', reviewId: null }
+    const { user, onNotice } = showLoaded({ ...details, timeline: [details.timeline[0], comment], pull: details.pull && {
+      ...details.pull, discussion: { events: [comment], hasOlder: false },
+      reviewThreads: { hasOlder: false, threads: [{ id: 'RT_1', path: 'a.ts', line: 1, startLine: null, isOutdated: false, isResolved: false, diffHunk: null, commentCount: 1, comments: [inline] }] },
+    } })
+    const comments = await screen.findByRole('button', { name: isPull ? '3 comments' : '2 comments' })
+    const copyAll = async () => {
+      const copied = []
+      for (const button of screen.getAllByRole('button', { name: /^Copy link to / })) {
+        await user.click(button)
+        copied.push([button.getAttribute('aria-label'), await navigator.clipboard.readText()])
+      }
+      return copied.sort()
+    }
+    const expected = [["Copy link to bob's comment", url], ...isPull ? [["Copy link to cy's comment", inline.url]] : []]
+    if (isPull) expect(await copyAll()).toEqual(expected)
+    await user.click(comments)
+    // The commit in the timeline has a link too, but it is no comment.
+    expect(await copyAll()).toEqual(expected)
+    expect(onNotice).toHaveBeenLastCalledWith('Link copied.')
   })
 
   it('shows Merge and syncs the repository even when the first reload still returns a draft', async () => {
@@ -1104,6 +1129,69 @@ describe('opening the timeline', () => {
     expect(await screen.findByText('On it')).toBeInTheDocument()
     expect(jump).not.toHaveBeenCalled()
     expect(screen.getByRole('tabpanel').scrollTop).toBe(300)
+  })
+
+  const activity = (eventId: string, event: NotifiedEvent): NotifiedThread =>
+    ({ eventId, event, url: fakePull.url, repo: fakePull.repo, number: 42, title: '', actor: 'bob', updatedAt: fakePull.updatedAt })
+  const inspector = (activity?: NotifiedThread) => <Inspector subject={subjectOf(fakePull)} activity={activity} snoozeOpen={false}
+    onSnoozeOpenChange={() => {}} onTriage={() => {}} onOpenLink={() => {}} onNotice={() => {}} />
+  const thread: ReviewThread = {
+    id: 'RT_1', path: 'src/app.tsx', line: 3, startLine: null, isOutdated: false, isResolved: false, diffHunk: null, commentCount: 2,
+    comments: [
+      { id: 'C_1', actor: 'cy', at: '2026-01-01T00:30:00Z', url: `${fakePull.url}#discussion_r1`, body: 'Old question', reviewId: 'E0' },
+      { id: 'C_2', actor: 'cy', at: '2026-01-01T03:00:00Z', url: `${fakePull.url}#discussion_r2`, body: 'New reply', reviewId: 'E3' },
+    ],
+  }
+  const reviewed = (body: string | null): ItemDetails => ({
+    ...pullIn('open', { reviewThreads: { threads: [thread], hasOlder: false } }),
+    timeline: [...fakePull.timeline, { ...fakePull.pull!.discussion.events[1], body }, { ...fakePull.timeline[0], id: 'E9', at: '2026-01-01T09:00:00Z', detail: 'Newest commit' }],
+  })
+
+  it.each([
+    ['a comment', activity('E2', 'comment'), null, /^.bob.*Nice work$/],
+    ['a review with text', activity('E3', 'changes_requested'), 'Please split this', /^.cy.*Please split this$/],
+    ['the inline comment of a review without text', activity('E3', 'review_commented'), null, /^.cy.*New reply$/],
+    ['the newest entry when GitHub no longer sends the comment', activity('gone', 'comment'), null, /Newest commit/],
+  ])('opens at %s an activity is about', async (_name, opened, body, text) => {
+    api.itemDetails.mockResolvedValue(reviewed(body))
+    render(inspector(opened))
+    expect(screen.getByRole('tab', { selected: true })).toHaveTextContent('Timeline')
+    await waitFor(() => expect(jump.mock.calls).toEqual([[expect.stringMatching(text)]]))
+  })
+
+  it('goes back to the comment when its activity is opened again, and to the newest entry from the tab', async () => {
+    api.itemDetails.mockResolvedValue(reviewed(null))
+    const user = userEvent.setup()
+    const { rerender } = render(inspector(activity('E2', 'comment')))
+    await waitFor(() => expect(jump).toHaveBeenCalledTimes(1))
+    await user.click(screen.getByRole('tab', { name: 'Summary' }))
+    await openTimeline(user)
+    expect(jump).toHaveBeenLastCalledWith(expect.stringContaining('Newest commit'))
+    rerender(inspector(activity('E2', 'comment')))
+    expect(jump).toHaveBeenLastCalledWith(expect.stringContaining('Nice work'))
+    // Selecting the item somewhere else leaves the reader alone.
+    jump.mockClear()
+    rerender(inspector())
+    expect(jump).not.toHaveBeenCalled()
+  })
+
+  it('goes on to the comment of an alert once a sync brings it to the open panel', async () => {
+    const details = reviewed(null)
+    api.itemDetails.mockResolvedValue(details)
+    const { sync } = showSynced(details)
+    await screen.findByRole('button', { name: '4 comments' })
+    const alert = activity('E10', 'comment')
+    sync({}, alert)
+    expect(jump).toHaveBeenLastCalledWith(expect.stringContaining('Newest commit'))
+    api.itemDetails.mockResolvedValue({ ...details, timeline: [{ ...fakePull.timeline[1], id: 'E10', body: 'Just in' }, ...details.timeline] })
+    sync({ updatedAt: '2026-01-02T01:00:00Z' }, alert)
+    await waitFor(() => expect(jump).toHaveBeenLastCalledWith(expect.stringContaining('Just in')))
+  })
+
+  it('stays in the summary for an activity that is no comment', async () => {
+    render(inspector(activity('I_fake', 'mention')))
+    await loaded()
+    expect(screen.getByRole('tab', { selected: true })).toHaveTextContent('Summary')
   })
 
   it('goes to a comment posted while reading older entries', async () => {

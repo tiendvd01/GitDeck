@@ -269,7 +269,7 @@ pub fn activity_label(event: NotificationEvent, is_pull: bool) -> &'static str {
 }
 
 /// More than three individual alerts become one summary with counts by action.
-fn messages(raised: &[NotifiedThread]) -> Vec<(String, String, Option<&str>)> {
+fn messages(raised: &[NotifiedThread]) -> Vec<(String, String, Option<&NotifiedThread>)> {
     let label = |event: &NotifiedThread| activity_label(event.event, event.kind == "pull_request");
     if raised.len() > 3 {
         let mut actions = BTreeMap::new();
@@ -283,7 +283,7 @@ fn messages(raised: &[NotifiedThread]) -> Vec<(String, String, Option<&str>)> {
         (
             format!("{} · {} #{}", label(event), event.repo, event.number),
             format!("@{} · {}", event.actor, event.title),
-            Some(event.url.as_str()),
+            Some(event),
         )
     }).collect()
 }
@@ -294,10 +294,10 @@ fn notify(app: &AppHandle, raised: &[NotifiedThread]) {
     if !matches!(notification.request_permission(), Ok(PermissionState::Granted)) {
         return;
     }
-    for (title, body, url) in messages(raised) {
+    for (title, body, activity) in messages(raised) {
         let mut builder = notification.builder().title(title).body(body);
-        if let Some(url) = url {
-            builder = builder.extra("url", url);
+        if let Some(activity) = activity {
+            builder = builder.extra("activity", activity);
         }
         let _ = builder.show();
     }
@@ -312,10 +312,10 @@ pub fn show_window(app: &AppHandle) {
     }
 }
 
-/// Shows the window and asks the frontend to open the item with this URL in the detail panel.
-pub fn open_item(app: &AppHandle, url: &str) {
+/// Shows the window and asks the frontend to open the item of this activity (a `NotifiedThread` as JSON) in the detail panel.
+pub fn open_activity(app: &AppHandle, activity: &serde_json::Value) {
     show_window(app);
-    let _ = app.emit("open-item", url);
+    let _ = app.emit("open-activity", activity);
 }
 
 struct Account {
@@ -407,12 +407,8 @@ pub fn start(app: &AppHandle) {
     // Registered before the first notification: the plugin reports clicks only for those shown after.
     let handle = app.clone();
     let _ = app.notification().on_action(move |action| {
-        let url = action
-            .notification()
-            .and_then(|notification| notification.extra().get("url"))
-            .and_then(|url| url.as_str());
-        match url {
-            Some(url) => open_item(&handle, url),
+        match action.notification().and_then(|notification| notification.extra().get("activity")) {
+            Some(activity) => open_activity(&handle, activity),
             None => show_window(&handle),
         }
     });
@@ -519,6 +515,7 @@ mod tests {
         assert_eq!(raised[0].url, "https://github.com/Owner/Repo/pull/42");
         assert_eq!(messages(&raised)[0].0, "PR merged · owner/repo #42");
         assert_eq!(messages(&raised)[0].1, "@bob · Widgets");
+        assert_eq!(messages(&raised)[0].2.map(|event| event.event_id.as_str()), Some("merged"));
         assert!(record(&db, &PollCursor::read(&db).await?, None, at, activity()?).await?.is_empty());
         assert_eq!(db::dashboard(&db).await?.notifications.len(), 2);
 

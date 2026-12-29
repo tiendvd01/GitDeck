@@ -1,11 +1,11 @@
 import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useReducer, useRef, useState, type Dispatch, type ReactNode, type SetStateAction } from 'react'
 import {
   Archive, ArchiveRestore, Check, ChevronDown, ChevronRight, CircleCheck, CircleDot, CircleSlash2, CircleX, Clock, Copy, Ellipsis, ExternalLink, FileDiff,
-  GitCommitHorizontal, GitMerge, GitPullRequest, Layers, Mail, MailOpen, Maximize2, MessageSquare, Minimize2, Moon,
+  GitCommitHorizontal, GitMerge, GitPullRequest, Layers, Link, Mail, MailOpen, Maximize2, MessageSquare, Minimize2, Moon,
   PanelRightClose, Pin, PinOff, Tag, TriangleAlert, UserPlus, X, type LucideIcon,
 } from 'lucide-react'
 import { AnimatePresence, useIsPresent } from 'motion/react'
-import { api, desktop, type Check as CheckRun, type IssueStatusUpdate, type ItemDetails, type ItemEvent, type Label, type MergeMethod, type Person, type PlanningStatus, type ReviewComment, type ReviewThread, type WorkItem } from '@/api'
+import { api, desktop, type Check as CheckRun, type IssueStatusUpdate, type ItemDetails, type ItemEvent, type Label, type MergeMethod, type NotifiedEvent, type NotifiedThread, type Person, type PlanningStatus, type ReviewComment, type ReviewThread, type WorkItem } from '@/api'
 import { FormDialog } from '@/components/shared/form-dialog'
 import { FormField } from '@/components/shared/form-field'
 import { Notice } from '@/components/shared/notice'
@@ -328,7 +328,13 @@ function eventText(event: ItemEvent) {
   }
 }
 
-type DiscussionProps = { events: ItemEvent[]; threads: ReviewThread[]; repo: string; onOpenLink: (url: string) => void }
+type LinkProps = { repo: string; onOpenLink: (url: string) => void; onCopyLink: (url: string) => void }
+type DiscussionProps = LinkProps & { events: ItemEvent[]; threads: ReviewThread[] }
+
+function CopyLinkButton({ actor, url, onCopyLink }: { actor: string | null; url: string; onCopyLink: (url: string) => void }) {
+  return <IconButton size="icon-sm" className="-my-1 text-muted-foreground" label={`Copy link to ${actor ?? 'someone'}'s comment`} title="Copy link"
+    onClick={() => onCopyLink(url)}><Link size={13} /></IconButton>
+}
 
 function discussionEntries(events: ItemEvent[], threads: ReviewThread[]) {
   if (!threads.length) return events
@@ -336,21 +342,23 @@ function discussionEntries(events: ItemEvent[], threads: ReviewThread[]) {
   return [...events, ...threads].sort((a, b) => at(a).localeCompare(at(b)))
 }
 
-function Timeline({ events, threads, repo, onOpenLink }: DiscussionProps) {
+function Timeline({ events, threads, ...links }: DiscussionProps) {
+  const { repo, onOpenLink, onCopyLink } = links
   const entries = discussionEntries(events, threads)
   if (!entries.length) return <p className="text-xs text-muted-foreground">No activity yet.</p>
   return <ol aria-label="Timeline" className="flex flex-col gap-3">
     {entries.map(event => {
-      if ('comments' in event) return <li key={event.id}><ReviewThreadCard thread={event} repo={repo} onOpenLink={onOpenLink} /></li>
+      if ('comments' in event) return <li key={event.id}><ReviewThreadCard thread={event} {...links} /></li>
       const Icon = eventIcons[event.kind]
-      return <li key={event.id} className="flex gap-2.5">
+      return <li key={event.id} data-entry={event.id} className="flex gap-2.5">
         {event.actor ? <UserAvatar name={event.actor} size={22} className="mt-px" /> : <span className="grid size-[22px] shrink-0 place-items-center"><Icon size={14} className="text-muted-foreground" /></span>}
         <div className="min-w-0 flex-1">
-          <p className="text-xs text-subtle-foreground">
-            <b className="font-semibold text-foreground">{event.actor ?? 'Someone'}</b> {event.url && event.kind !== 'comment'
+          <div className="flex items-start gap-2 text-xs text-subtle-foreground">
+            <p className="min-w-0 flex-1"><b className="font-semibold text-foreground">{event.actor ?? 'Someone'}</b> {event.url && event.kind !== 'comment'
               ? <a href={event.url} className="hover:text-primary hover:underline" onClick={click => { click.preventDefault(); onOpenLink(event.url!) }}>{eventText(event)}</a>
-              : eventText(event)} · <span title={new Date(event.at).toLocaleString()}>{relativeTime(event.at).toLowerCase()}</span>
-          </p>
+              : eventText(event)} · <span title={new Date(event.at).toLocaleString()}>{relativeTime(event.at).toLowerCase()}</span></p>
+            {event.url && (event.kind === 'comment' || event.kind === 'review') && <CopyLinkButton actor={event.actor} url={event.url} onCopyLink={onCopyLink} />}
+          </div>
           {event.body && <div className="mt-1.5 rounded-lg border border-border-subtle px-3 py-2"><Markdown text={event.body} repo={repo} onOpenLink={onOpenLink} /></div>}
         </div>
       </li>
@@ -358,7 +366,7 @@ function Timeline({ events, threads, repo, onOpenLink }: DiscussionProps) {
   </ol>
 }
 
-function CommentContent({ comment, repo, onOpenLink }: { comment: ItemEvent | ReviewComment; repo: string; onOpenLink: (url: string) => void }) {
+function CommentContent({ comment, repo, onOpenLink, onCopyLink }: LinkProps & { comment: ItemEvent | ReviewComment }) {
   const { actor, at, body, url } = comment
   const review = 'kind' in comment && comment.kind === 'review'
   const tone = review ? reviewTone[comment.detail ?? ''] : undefined
@@ -369,16 +377,19 @@ function CommentContent({ comment, repo, onOpenLink }: { comment: ItemEvent | Re
       <span className="min-w-0 font-semibold wrap-anywhere">{actor ?? 'Someone'}</span>
       {url ? <a href={url} className="text-muted-foreground hover:text-primary hover:underline"
         onClick={event => { event.preventDefault(); onOpenLink(url) }}>{time}</a> : <span className="text-muted-foreground">{time}</span>}
-      {review && <span className="ml-auto inline-flex items-center gap-1 rounded-md bg-secondary px-1.5 py-0.5 text-[11px] text-secondary-foreground">
-        <span className={cn('size-1.5 rounded-full', tone?.className ?? 'bg-draft')} aria-hidden="true" />
-        <span className="first-letter:uppercase">{tone?.label ?? 'Reviewed'}</span>
-      </span>}
+      <span className="ml-auto flex items-center gap-1">
+        {review && <span className="inline-flex items-center gap-1 rounded-md bg-secondary px-1.5 py-0.5 text-[11px] text-secondary-foreground">
+          <span className={cn('size-1.5 rounded-full', tone?.className ?? 'bg-draft')} aria-hidden="true" />
+          <span className="first-letter:uppercase">{tone?.label ?? 'Reviewed'}</span>
+        </span>}
+        {url && <CopyLinkButton actor={actor} url={url} onCopyLink={onCopyLink} />}
+      </span>
     </div>
     {body && <div className="mt-2"><Markdown text={body} repo={repo} onOpenLink={onOpenLink} /></div>}
   </>
 }
 
-function ReviewThreadCard({ thread, repo, onOpenLink }: { thread: ReviewThread; repo: string; onOpenLink: (url: string) => void }) {
+function ReviewThreadCard({ thread, ...links }: LinkProps & { thread: ReviewThread }) {
   const { path, line, startLine, diffHunk, comments } = thread
   const [showDiff, setShowDiff] = useState(false)
   const diffId = useId()
@@ -400,21 +411,22 @@ function ReviewThreadCard({ thread, repo, onOpenLink }: { thread: ReviewThread; 
     </div>
     {showDiff && diffHunk && <PatchView id={diffId} path={path} patch={diffHunk} />}
     <ol aria-label="Inline comments" className="divide-y divide-border-subtle">
-      {comments.map(comment => <li key={comment.id} className="px-3 py-2.5"><CommentContent comment={comment} repo={repo} onOpenLink={onOpenLink} /></li>)}
+      {/* Scrolled to, a comment leaves room for the row above it, where a new thread names its file. */}
+      {comments.map(comment => <li key={comment.id} data-entry={comment.id} className="scroll-mt-9 px-3 py-2.5"><CommentContent comment={comment} {...links} /></li>)}
     </ol>
     {comments.length < thread.commentCount && comments[0] && <Button variant="link" size="inline" className="mx-3 mb-2 text-xs"
-      onClick={() => onOpenLink(comments[0].url)}>View remaining replies on GitHub</Button>}
+      onClick={() => links.onOpenLink(comments[0].url)}>View remaining replies on GitHub</Button>}
   </div>
 }
 
-function Comments({ events, threads, repo, onOpenLink }: DiscussionProps) {
+function Comments({ events, threads, ...links }: DiscussionProps) {
   const entries = discussionEntries(events, threads)
   if (!entries.length) return <p className="text-xs text-muted-foreground">No comments yet.</p>
   return <ol aria-label="Comments and reviews" className="flex flex-col gap-2">
     {entries.slice().reverse().map(entry => 'comments' in entry
-      ? <li key={entry.id}><ReviewThreadCard thread={entry} repo={repo} onOpenLink={onOpenLink} /></li>
+      ? <li key={entry.id}><ReviewThreadCard thread={entry} {...links} /></li>
       : <li key={entry.id} className="rounded-lg border border-border-subtle bg-card px-3 py-2.5 text-card-foreground">
-        <CommentContent comment={entry} repo={repo} onOpenLink={onOpenLink} />
+        <CommentContent comment={entry} {...links} />
       </li>)}
   </ol>
 }
@@ -470,6 +482,9 @@ function Field({ icon: Icon, label, picker, children }: { icon: LucideIcon; labe
 
 type Tab = 'summary' | 'timeline' | 'code'
 
+/** The activities that are a comment or a review. A mention is in the description, which the Summary shows. */
+const commentEvents: NotifiedEvent[] = ['comment', 'comment_mention', 'review_commented', 'changes_requested', 'approved']
+
 /** Comments being written, by item URL, and the items whose comment GitHub has not answered yet. They outlive the panel, not the app. */
 const drafts = new Map<string, string>()
 const posting = new Set<string>()
@@ -477,6 +492,13 @@ const posting = new Set<string>()
 let commentBox: { url: string; fail: (message: string) => void } | null = null
 /** Focusing a field leaves the caret before its text; a draft goes on from its end. */
 const caretToEnd = (field: HTMLTextAreaElement | null) => field?.setSelectionRange(field.value.length, field.value.length)
+
+/** The timeline row of a notified comment. A review without text of its own is read at the first inline comment sent with it. */
+function commentEntry(list: Element, eventId: string, details: ItemDetails | null) {
+  const inline = details?.timeline.some(event => event.id === eventId && event.body) ? undefined
+    : details?.pull?.reviewThreads.threads.flatMap(thread => thread.comments).find(comment => comment.reviewId === eventId)
+  return list.querySelector(`[data-entry="${inline?.id ?? eventId}"]`)
+}
 
 const menuGroup = 'not-first:mt-1 not-first:border-t not-first:pt-1'
 const mergeMethodNames: Record<MergeMethod, string> = { MERGE: 'Create a merge commit', SQUASH: 'Squash and merge', REBASE: 'Rebase and merge' }
@@ -519,10 +541,12 @@ function IssueStatusControl({ planning, state, busy, onSelect }: {
  * review, close and reopen) change the item on GitHub with the GitHub CLI account, then reload. Inbox actions (pin, read,
  * archive, snooze) need a synced item.
  */
-export function Inspector({ subject, info, login, repositoryId, compact = false, expanded, onToggleExpand, snoozeOpen, onSnoozeOpenChange, onTriage, onOpenLink, onClose, onNotice, onChanged, onCommands }: {
+export function Inspector({ subject, info, activity, login, repositoryId, compact = false, expanded, onToggleExpand, snoozeOpen, onSnoozeOpenChange, onTriage, onOpenLink, onClose, onNotice, onChanged, onCommands }: {
   subject: PreviewSubject
   /** The synced work item, when the preview shows one: enables pin, read, archive and snooze. */
   info?: ItemInfo
+  /** The activity the item was opened for. Each new object opens the timeline at its comment. */
+  activity?: NotifiedThread | null
   /** The GitHub CLI account that comments and merges, once it is known. */
   login?: string | null
   repositoryId?: number
@@ -549,6 +573,19 @@ export function Inspector({ subject, info, login, repositoryId, compact = false,
     onChanged()
   }, [newerSummaryAt, onChanged])
   const [tab, setTab] = useState<Tab>('summary')
+  /** The activity whose comment the timeline shows, until the user opens a tab or posts a comment. */
+  const [target, setTarget] = useState<NotifiedThread | null>(null)
+  useLayoutEffect(() => {
+    if (!activity || !commentEvents.includes(activity.event)) return
+    setTarget(activity)
+    setTab('timeline')
+    holdEntry.current = true
+  }, [activity])
+  const openTab = (next: Tab) => {
+    if (next === tab) return
+    setTarget(null)
+    setTab(next)
+  }
   const [descriptionOpen, setDescriptionOpen] = useState(true)
   const [checksOpen, setChecksOpen] = useState(true)
   const [commentsOpen, setCommentsOpen] = useState(true)
@@ -586,22 +623,27 @@ export function Inspector({ subject, info, login, repositoryId, compact = false,
   const collapsed = scrolled && !snoozeOpen
 
   const scroller = useRef<HTMLDivElement>(null)
-  /** On from the moment the timeline opens until the reader scrolls, clicks or tabs into it. */
-  const holdNewest = useRef(false)
-  const release = () => { holdNewest.current = false }
+  /** Keeps the entry the timeline opened at in view, until the reader scrolls, clicks or tabs into it. */
+  const holdEntry = useRef(false)
+  const release = () => { holdEntry.current = false }
   const timeline = tab === 'timeline' && details?.timeline.length ? details.timeline : undefined
   const timelineOpen = !!timeline
-  const showNewest = () => {
-    if (holdNewest.current) scroller.current?.querySelector('[aria-label="Timeline"]')?.lastElementChild?.scrollIntoView()
+  /** Scrolls to the comment of the activity, or else to the newest entry, at the bottom. */
+  const showEntry = useRef(() => {})
+  showEntry.current = () => {
+    const list = scroller.current?.querySelector('[aria-label="Timeline"]')
+    if (!list || !holdEntry.current) return
+    const entry = (target && commentEntry(list, target.eventId, details)) ?? list.lastElementChild
+    entry?.scrollIntoView()
   }
-  // The timeline opens at its newest entry, at the bottom. Images load later and would push that entry out of view.
+  // Images load after the timeline opened, and would push its entry out of view.
   useLayoutEffect(() => {
     const panel = scroller.current
     const list = panel?.querySelector('[aria-label="Timeline"]')
     if (!panel || !list) return
     const before = panel.scrollTop
-    holdNewest.current = true
-    const growth = new ResizeObserver(showNewest)
+    holdEntry.current = true
+    const growth = new ResizeObserver(() => showEntry.current())
     growth.observe(list)
     return () => {
       growth.disconnect()
@@ -611,7 +653,7 @@ export function Inspector({ subject, info, login, repositoryId, compact = false,
     }
   }, [timelineOpen])
   // Entries read again leave a reader who scrolled where they are.
-  useLayoutEffect(showNewest, [timeline])
+  useLayoutEffect(() => showEntry.current(), [timeline, target])
 
   const isPull = subject.kind === 'pull_request'
   const pull = details?.pull ?? null
@@ -698,6 +740,7 @@ export function Inspector({ subject, info, login, repositoryId, compact = false,
     return () => onCommands(current => current === commands ? [] : current)
   }, [details, moved, busy])
   const copy = (text: string, done: string) => void navigator.clipboard.writeText(text).then(() => onNotice(done), () => window.prompt('Copy', text))
+  const copyLink = (url: string) => copy(url, 'Link copied.')
   const loadLabels = useCallback((search: string) => api.repoLabels(repo, search), [repo])
   const loadPeople = useCallback((search: string) => api.repoPeople(repo, search), [repo])
   const loadReviewers = useCallback(async (search: string) => {
@@ -711,7 +754,7 @@ export function Inspector({ subject, info, login, repositoryId, compact = false,
     const posted = await act(async id => {
       try { await api.addComment(id, comment); setComment('') } finally { posting.delete(subject.url) }
     }, 'Comment posted.', message => commentBox?.url === subject.url ? commentBox.fail(message) : onNotice(message, true))
-    if (posted) { setComposing(false); setTab('timeline'); holdNewest.current = true }
+    if (posted) { setComposing(false); setTarget(null); setTab('timeline'); holdEntry.current = true }
   }
 
   /** Collapses the header once the content scrolls, and brings it back at the top. */
@@ -719,7 +762,7 @@ export function Inspector({ subject, info, login, repositoryId, compact = false,
     if (scrolled) { if (panel.scrollTop < 8) setScrolled(false); return }
     // Collapse only if the content still scrolls once the header gives its height back, or the header would flap.
     const spare = panel.scrollHeight - panel.clientHeight - (collapsible.current?.offsetHeight ?? 0)
-    if (!holdNewest.current && panel.scrollTop > 24 && spare > 24) setScrolled(true)
+    if (!holdEntry.current && panel.scrollTop > 24 && spare > 24) setScrolled(true)
   }
 
   const tabs: { id: Tab; label: string }[] = [{ id: 'summary', label: 'Summary' }, { id: 'timeline', label: 'Timeline' }, ...(isPull ? [{ id: 'code' as const, label: 'Code' }] : [])]
@@ -757,7 +800,7 @@ export function Inspector({ subject, info, login, repositoryId, compact = false,
         </a>
         {/* Wraps: at the panel's narrowest the buttons of an open pull request do not fit one row. */}
         <div className="ml-auto flex flex-wrap items-center justify-end gap-1.5">
-        {(details || synced) && <Button variant="ghost" size="sm" disabled={!details} title="Show the timeline" onClick={() => setTab('timeline')}
+        {(details || synced) && <Button variant="ghost" size="sm" disabled={!details} title="Show the timeline" onClick={() => openTab('timeline')}
           aria-label={!details ? 'Comments' : hasOlderThreads ? `${commentCountLabel} comments` : plural(commentCount, 'comment')}>
           <MessageSquare size={14} /><span className="min-w-[2ch] text-left">{details ? commentCountLabel : '…'}</span>
         </Button>}
@@ -792,7 +835,7 @@ export function Inspector({ subject, info, login, repositoryId, compact = false,
               </MenuItem>
             </div>}
             <div className={menuGroup}>
-              <MenuItem onClick={() => copy(subject.url, 'Link copied.')}><Copy />Copy link</MenuItem>
+              <MenuItem onClick={() => copyLink(subject.url)}><Copy />Copy link</MenuItem>
               <MenuItem onClick={() => onOpenLink(subject.url)}><ExternalLink />Open on GitHub<kbd className="kbd">o</kbd></MenuItem>
             </div>
             {(openNow || details?.state === 'closed') && <div className={menuGroup}>
@@ -820,7 +863,7 @@ export function Inspector({ subject, info, login, repositoryId, compact = false,
         <span className="flex min-w-0 flex-1 items-center gap-1.5" title={`Merging ${branches.head} into ${branches.base}`} aria-label={`Merging ${branches.head} into ${branches.base}`}>
           <Layers size={13} aria-hidden="true" className="shrink-0" /><span className="max-w-1/2 shrink-0 truncate">{branches.base}</span><span aria-hidden="true">←</span><span className="truncate">{branches.head}</span>
         </span>
-        {pull && <button type="button" onClick={() => setTab('code')}
+        {pull && <button type="button" onClick={() => openTab('code')}
           className="-mx-1 flex min-h-6 shrink-0 items-center gap-1.5 rounded-sm px-1 font-sans text-xs outline-none hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring">
           <FileDiff size={14} aria-hidden="true" /><span className="text-foreground">{plural(pull.changedFiles, 'file')}</span>
           <span className="font-mono text-success">+{pull.additions.toLocaleString()}</span><span className="font-mono text-destructive">-{pull.deletions.toLocaleString()}</span>
@@ -834,7 +877,7 @@ export function Inspector({ subject, info, login, repositoryId, compact = false,
     <div className={cn('flex items-center gap-2 border-b py-2', pad)}>
       <div role="tablist" aria-label="Preview sections" className="flex rounded-lg bg-secondary p-0.5">
         {tabs.map(entry => <button key={entry.id} type="button" role="tab" id={`preview-tab-${entry.id}`} aria-selected={tab === entry.id} aria-controls="preview-panel"
-          onClick={() => setTab(entry.id)}
+          onClick={() => openTab(entry.id)}
           className="h-6 rounded-md px-2.5 text-xs font-medium text-subtle-foreground outline-none hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring aria-selected:bg-background aria-selected:text-foreground aria-selected:shadow-sm">
           {entry.label}
         </button>)}
@@ -887,7 +930,7 @@ export function Inspector({ subject, info, login, repositoryId, compact = false,
           </SummarySection>
           <SummarySection title={`Comments (${pull.discussion.events.length + threads.length}${pull.discussion.hasOlder || hasOlderThreads ? '+' : ''})`}
             open={commentsOpen} onToggle={() => setCommentsOpen(open => !open)}>
-            <Comments events={pull.discussion.events} threads={threads} repo={repo} onOpenLink={onOpenLink} />
+            <Comments events={pull.discussion.events} threads={threads} repo={repo} onOpenLink={onOpenLink} onCopyLink={copyLink} />
             {(pull.discussion.hasOlder || hasOlderThreads) && <Button variant="link" size="inline" className="mt-2 text-xs" onClick={() => onOpenLink(details.url)}>
               View older comments on GitHub
             </Button>}
@@ -895,7 +938,7 @@ export function Inspector({ subject, info, login, repositoryId, compact = false,
         </>}
       </>}
       {tab === 'timeline' && details && <>
-        <Timeline events={details.timeline} threads={threads} repo={repo} onOpenLink={onOpenLink} />
+        <Timeline events={details.timeline} threads={threads} repo={repo} onOpenLink={onOpenLink} onCopyLink={copyLink} />
         {hasOlderThreads && <Button variant="link" size="inline" className="self-start text-xs" onClick={() => onOpenLink(details.url)}>
           View older comments on GitHub
         </Button>}
