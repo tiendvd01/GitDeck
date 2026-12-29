@@ -88,7 +88,7 @@ function WorkRow({ info, selected, checked, onSelect, onCheck, onTriage, showNot
           {!showNotifications && <PullSignals item={item} />}
           {item.state !== 'open' && <WorkStatus item={item} />}
         </span>
-        {showNotifications && info.notifications.map(event => <span key={event.eventId} className="flex min-w-0 items-center gap-1.5 text-[11px]">
+        {showNotifications && info.notifications.slice(0, 1).map(event => <span key={event.eventId} className="flex min-w-0 items-center gap-1.5 text-[11px]">
           <ReasonChip reason={notificationReason(event.event, item)} />
           <span className={cn('min-w-0 truncate', meta)} title={`@${event.actor}`}>@{event.actor}</span>
           <time className={cn('shrink-0 whitespace-nowrap tabular-nums', meta)} dateTime={event.updatedAt}

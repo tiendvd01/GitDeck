@@ -2361,7 +2361,7 @@ describe('Notifications', () => {
     await waitFor(() => expect(api.setBadge).toHaveBeenLastCalledWith(0))
   })
 
-  it('lists distinct actions and actors for merged and closed items in Notifications', async () => {
+  it('shows only the latest action and its actor for merged and closed items in Notifications', async () => {
     const merged: WorkItem = { ...fakeItems[1], state: 'merged' }
     const closed: WorkItem = { ...fakeItems[0], state: 'closed' }
     const updatedAt = '2026-01-04T00:00:00Z'
@@ -2381,8 +2381,9 @@ describe('Notifications', () => {
     fireEvent.click(notifications)
     expect(await within(list()).findByText(merged.title)).toBeVisible()
     const pull = within(row(merged.title)!)
-    for (const text of ['PR merged', 'Review requested', 'Changes requested', 'New comment', '@bob', '@dee', '@sam', '@lee']) {
-      expect(pull.getByText(text)).toBeVisible()
+    for (const text of ['PR merged', '@bob']) expect(pull.getByText(text)).toBeVisible()
+    for (const text of ['Review requested', 'Changes requested', 'New comment', '@dee', '@sam', '@lee']) {
+      expect(pull.queryByText(text)).toBeNull()
     }
     expect(within(row(closed.title)!).getByText('Issue closed')).toBeVisible()
     expect(within(row(closed.title)!).getByText('@alice')).toBeVisible()
