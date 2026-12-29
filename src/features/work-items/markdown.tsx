@@ -1,5 +1,5 @@
-import { Fragment, useEffect, useState, type ComponentProps, type ReactNode } from 'react'
-import ReactMarkdown from 'react-markdown'
+import { Fragment, useEffect, useMemo, useRef, useState, type ComponentProps, type ReactNode } from 'react'
+import ReactMarkdown, { type Components } from 'react-markdown'
 import rehypeRaw from 'rehype-raw'
 import rehypeSanitize from 'rehype-sanitize'
 import remarkGfm from 'remark-gfm'
@@ -71,14 +71,18 @@ function MarkdownImage({ src, alt, width, height }: ComponentProps<'img'>) {
 
 /** The same Markdown renderer serves issue and PR descriptions, comments and reviews. */
 export function Markdown({ text, repo, onOpenLink }: { text: string; repo?: string; onOpenLink: (url: string) => void }) {
+  const openLink = useRef(onOpenLink)
+  openLink.current = onOpenLink
+  // New functions here would mount every link and table anew on each draw, and the images in them would load again.
+  const components = useMemo<Components>(() => ({
+    a: ({ href, children }) => href && /^https?:\/\//i.test(href)
+      ? <a href={href} onClick={event => { event.preventDefault(); openLink.current(href) }}>{children}</a> : <span>{children}</span>,
+    code: HighlightedCode,
+    img: MarkdownImage,
+    table: ({ children }) => <div className="overflow-x-auto"><table>{children}</table></div>,
+  }), [])
   return <div className="work-markdown">
     <ReactMarkdown remarkPlugins={[remarkGfm, linkReferences(repo)]} rehypePlugins={[rehypeRaw, rehypeSanitize]}
-      disallowedElements={['picture', 'source']} unwrapDisallowed components={{
-      a: ({ href, children }) => href && /^https?:\/\//i.test(href)
-        ? <a href={href} onClick={event => { event.preventDefault(); onOpenLink(href) }}>{children}</a> : <span>{children}</span>,
-      code: HighlightedCode,
-      img: MarkdownImage,
-      table: ({ children }) => <div className="overflow-x-auto"><table>{children}</table></div>,
-    }}>{text}</ReactMarkdown>
+      disallowedElements={['picture', 'source']} unwrapDisallowed components={components}>{text}</ReactMarkdown>
   </div>
 }

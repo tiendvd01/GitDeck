@@ -257,6 +257,8 @@ export function ProjectBoardView({ state, filterRef, selectedUrl, panelOpen = fa
   const loose = sliced.filter(card => !card.column)
   if (loose.length) columns.unshift({ id: '', name: `No ${board.field}`, color: 'GRAY', cards: loose })
   const timeline = selection.layout === 'timeline'
+  // Dimmed while the cards are those of another filter; the same board read again stays as it is.
+  const outdated = loading && selection.filter !== null && selection.filter.trim() !== board.filter
   const toggleAssignees = () => {
     localStorage.setItem(hideAssigneesKey, String(!hideAssignees))
     setHideAssignees(!hideAssignees)
@@ -286,7 +288,7 @@ export function ProjectBoardView({ state, filterRef, selectedUrl, panelOpen = fa
         <AssigneeSlice cards={cards} value={assignee} onChange={setAssignee} />
         <PaneResizer size={ASSIGNEES} label="Resize assignees" width={assigneesWidth} onResize={setAssigneesWidth} />
       </div>}
-      <div className={cn('flex min-h-0 min-w-0 flex-1 flex-col bg-background transition-opacity', loading && 'opacity-60')}>
+      <div className={cn('flex min-h-0 min-w-0 flex-1 flex-col bg-background transition-opacity', outdated && 'opacity-60')}>
         {(error || board.truncated) && <p className="mx-3.5 mt-3 flex shrink-0 items-center gap-1.5 text-xs text-warning">
           <TriangleAlert size={13} aria-hidden="true" />{error ?? 'Showing the first 2,000 items. Narrow the filter to see the rest.'}
         </p>}

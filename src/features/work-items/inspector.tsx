@@ -87,7 +87,7 @@ export type PreviewSubject = {
 type DetailUpdate = Pick<ItemDetails, 'state'> | IssueStatusUpdate
 type DetailTransition = { from: ItemDetails; to: DetailUpdate }
 
-/** Live fields supplement the synced row. A write refreshes the whole item. */
+/** Live fields supplement the synced row. A write refreshes the whole item. While the item is read again, the last answer stays. */
 function useItemDetails(url: string, synced?: WorkItem) {
   const syncedUpdatedAt = synced?.updatedAt
   // A sync can change the row without advancing updatedAt, especially for CI and reviews.
@@ -95,11 +95,14 @@ function useItemDetails(url: string, synced?: WorkItem) {
     synced.updatedAt, synced.state, synced.title, synced.author, synced.body, synced.labels, synced.assignees,
     synced.baseRef, synced.headSha, synced.checks, synced.reviewDecision, synced.requestedReviewers,
   ]) : '', [synced])
-  const [snapshot, setSnapshot] = useState<{ version: string; details: ItemDetails } | null>(null)
+  const code = synced && `${synced.baseRef} ${synced.headSha}`
+  const [snapshot, setSnapshot] = useState<{ code?: string; details: ItemDetails } | null>(null)
   const [error, setError] = useState<string | null>(null)
   const [loading, setLoading] = useState(true)
   const [request, setRequest] = useState<{ refreshVersion?: string; transition?: DetailTransition }>({})
-  const details = snapshot?.version === version ? snapshot.details : null
+  const details = snapshot?.details ?? null
+  /** The row knows of a newer head or base than the details: a merge or review would act on code not shown here. */
+  const moved = !!snapshot && !!synced && snapshot.code !== code && Date.parse(synced.updatedAt) > Date.parse(snapshot.details.updatedAt)
   const updatedAt = request.refreshVersion === version ? undefined : syncedUpdatedAt
   useEffect(() => {
     let stale = false
@@ -111,24 +114,25 @@ function useItemDetails(url: string, synced?: WorkItem) {
         if (stale) return
         // The first read after a successful write can still show the previous state.
         const transition = request.refreshVersion === version ? request.transition : undefined
-        setSnapshot({ version, details: withTransition(result, transition) })
+        setSnapshot(current => {
+          // GitHub leaves out a summary the row already has. An unchanged item keeps the one read before, with its label colors.
+          const summary = result.summary ?? (current?.details.updatedAt === result.updatedAt ? current.details.summary : null)
+          return { code, details: withTransition({ ...result, summary }, transition) }
+        })
       }, failure => { if (!stale) setError(errorText(failure)) })
       .finally(() => { if (!stale) setLoading(false) })
     return () => { stale = true }
   }, [url, updatedAt, version, request])
   const reload = useCallback((from?: ItemDetails, to?: DetailUpdate) => {
     const transition = from && to ? { from, to } : undefined
-    if (transition) {
-      setSnapshot(current => current?.version === version
-        ? { version, details: withTransition(current.details, transition) } : current)
-    }
+    if (transition) setSnapshot(current => current && { ...current, details: withTransition(current.details, transition) })
     setRequest(current => ({
       refreshVersion: from ? version : current.refreshVersion,
       transition,
     }))
   }, [version])
   const newerSummaryAt = updatedAt && details?.summary && Date.parse(details.updatedAt) > Date.parse(updatedAt) ? details.updatedAt : null
-  return { details, error, loading, reload, newerSummaryAt }
+  return { details, moved, error, loading, reload, newerSummaryAt }
 }
 
 function withTransition(details: ItemDetails, transition?: DetailTransition): ItemDetails {
@@ -424,7 +428,7 @@ const changeLetters: Record<string, { letter: string; className: string }> = {
 
 function Files({ details, onOpenLink }: { details: ItemDetails; onOpenLink: (url: string) => void }) {
   const pull = details.pull!
-  const { files, error, retry } = usePullPatches(details)
+  const { files, outdated, error, retry } = usePullPatches(details)
   // Only the files the user folded or unfolded; the rest are open unless their patch is large.
   const [toggled, setToggled] = useState<Record<string, boolean>>({})
   return <div className="flex flex-col gap-1">
@@ -434,7 +438,7 @@ function Files({ details, onOpenLink }: { details: ItemDetails; onOpenLink: (url
       {pull.files.map((file, index) => {
         const change = changeLetters[file.changeType] ?? { letter: 'M', className: 'text-warning' }
         // A file past the first 100 is missing from the patches GitHub sends: no text diff for it.
-        const patch = files && (files.get(file.path) ?? null)
+        const patch = files && (outdated && !files.has(file.path) ? undefined : files.get(file.path) ?? null)
         const open = toggled[file.path] ?? (patch?.split('\n').length ?? 0) <= LARGE_PATCH_ROWS
         const id = `patch-${index}`
         return <li key={file.path}>
@@ -537,7 +541,7 @@ export function Inspector({ subject, info, login, repositoryId, compact = false,
   onCommands?: Dispatch<SetStateAction<Command[]>>
 }) {
   const synced = info?.item
-  const { details, error, loading, reload, newerSummaryAt } = useItemDetails(subject.url, synced)
+  const { details, moved, error, loading, reload, newerSummaryAt } = useItemDetails(subject.url, synced)
   const refreshedSummaryAt = useRef<string | null>(null)
   useEffect(() => {
     if (!newerSummaryAt || !onChanged || refreshedSummaryAt.current === newerSummaryAt) return
@@ -574,7 +578,7 @@ export function Inspector({ subject, info, login, repositoryId, compact = false,
   const [busy, setBusy] = useState(false)
   const [dialog, setDialog] = useState<'merge' | 'changes' | { status: PlanningStatus } | null>(null)
   const [dialogError, setDialogError] = useState('')
-  /** The method chosen in the Merge dialog. A sync that lands meanwhile has the details read again and the dialog drawn anew. */
+  /** The method chosen in the Merge dialog. A push that lands meanwhile has the dialog drawn anew. */
   const mergeMethod = useRef<string>()
   const [scrolled, setScrolled] = useState(false)
   const collapsible = useRef<HTMLDivElement>(null)
@@ -585,16 +589,18 @@ export function Inspector({ subject, info, login, repositoryId, compact = false,
   /** On from the moment the timeline opens until the reader scrolls, clicks or tabs into it. */
   const holdNewest = useRef(false)
   const release = () => { holdNewest.current = false }
-  const timeline = tab === 'timeline' ? details?.timeline : undefined
+  const timeline = tab === 'timeline' && details?.timeline.length ? details.timeline : undefined
+  const timelineOpen = !!timeline
+  const showNewest = () => {
+    if (holdNewest.current) scroller.current?.querySelector('[aria-label="Timeline"]')?.lastElementChild?.scrollIntoView()
+  }
   // The timeline opens at its newest entry, at the bottom. Images load later and would push that entry out of view.
   useLayoutEffect(() => {
     const panel = scroller.current
     const list = panel?.querySelector('[aria-label="Timeline"]')
     if (!panel || !list) return
     const before = panel.scrollTop
-    const showNewest = () => { if (holdNewest.current) list.lastElementChild?.scrollIntoView() }
     holdNewest.current = true
-    showNewest()
     const growth = new ResizeObserver(showNewest)
     growth.observe(list)
     return () => {
@@ -603,7 +609,9 @@ export function Inspector({ subject, info, login, repositoryId, compact = false,
       // The tabs share one scroller; the others stay where they were.
       panel.scrollTop = before
     }
-  }, [timeline])
+  }, [timelineOpen])
+  // Entries read again leave a reader who scrolled where they are.
+  useLayoutEffect(showNewest, [timeline])
 
   const isPull = subject.kind === 'pull_request'
   const pull = details?.pull ?? null
@@ -672,10 +680,11 @@ export function Inspector({ subject, info, login, repositoryId, compact = false,
         : !pull.mergeMethods.length ? `${repo} has no merge method enabled.` : null
   // GitHub rejects a review of your own pull request.
   const canReview = pull ? openNow && !pull.viewerDidAuthor : !!syncedPull && !info?.mine
+  const codeLocked = !pull || moved || busy
   const account = login ? `@${login}` : 'your GitHub CLI account'
   const commands: Command[] = !details || busy ? [] : [
-    ...(showMerge && !mergeBlocked ? [{ id: 'merge-pull', title: 'Merge pull request…', run: () => openDialog('merge') }] : []),
-    ...(canReview ? [
+    ...(showMerge && !mergeBlocked && !moved ? [{ id: 'merge-pull', title: 'Merge pull request…', run: () => openDialog('merge') }] : []),
+    ...(canReview && !moved ? [
       { id: 'approve-pull', title: 'Approve pull request', run: approve },
       { id: 'request-changes', title: 'Request changes…', run: () => openDialog('changes') },
     ] : []),
@@ -687,7 +696,7 @@ export function Inspector({ subject, info, login, repositoryId, compact = false,
     onCommands(commands)
     // Only while the list is still this one: a panel that is sliding out must not clear the list of the panel that replaced it.
     return () => onCommands(current => current === commands ? [] : current)
-  }, [details, busy])
+  }, [details, moved, busy])
   const copy = (text: string, done: string) => void navigator.clipboard.writeText(text).then(() => onNotice(done), () => window.prompt('Copy', text))
   const loadLabels = useCallback((search: string) => api.repoLabels(repo, search), [repo])
   const loadPeople = useCallback((search: string) => api.repoPeople(repo, search), [repo])
@@ -702,7 +711,7 @@ export function Inspector({ subject, info, login, repositoryId, compact = false,
     const posted = await act(async id => {
       try { await api.addComment(id, comment); setComment('') } finally { posting.delete(subject.url) }
     }, 'Comment posted.', message => commentBox?.url === subject.url ? commentBox.fail(message) : onNotice(message, true))
-    if (posted) { setComposing(false); setTab('timeline') }
+    if (posted) { setComposing(false); setTab('timeline'); holdNewest.current = true }
   }
 
   /** Collapses the header once the content scrolls, and brings it back at the top. */
@@ -756,15 +765,15 @@ export function Inspector({ subject, info, login, repositoryId, compact = false,
           onClick={() => void change(api.markReady, 'Marked ready for review.', undefined, 'open')}>
           <GitPullRequest size={13} />Ready for review
         </Button>}
-        {showMerge && <Button disabled={!pull || busy || !!mergeBlocked} aria-describedby={mergeBlocked ? 'merge-blocked' : undefined} onClick={() => openDialog('merge')}>
+        {showMerge && <Button disabled={codeLocked || !!mergeBlocked} aria-describedby={mergeBlocked ? 'merge-blocked' : undefined} onClick={() => openDialog('merge')}>
           <GitMerge size={13} />Merge
         </Button>}
         {canReview && <Popover>
-          <PopoverTrigger asChild><Button disabled={!pull || busy}><CircleCheck size={13} />Review<ChevronDown size={13} /></Button></PopoverTrigger>
+          <PopoverTrigger asChild><Button disabled={codeLocked}><CircleCheck size={13} />Review<ChevronDown size={13} /></Button></PopoverTrigger>
           <PopoverContent align="end" aria-label="Review" className="w-56 p-1">
-            {/* The menu can still be open when a sync has the details read again. */}
-            <MenuItem disabled={!pull || busy} onClick={approve}><CircleCheck />Approve</MenuItem>
-            <MenuItem disabled={!pull || busy} onClick={() => openDialog('changes')}><FileDiff />Request changes…</MenuItem>
+            {/* The menu can still be open when a sync brings a push. */}
+            <MenuItem disabled={codeLocked} onClick={approve}><CircleCheck />Approve</MenuItem>
+            <MenuItem disabled={codeLocked} onClick={() => openDialog('changes')}><FileDiff />Request changes…</MenuItem>
           </PopoverContent>
         </Popover>}
         {info && <SnoozeMenu canEnd={info.snoozed || info.snoozeEnded} open={snoozeOpen} onOpenChange={onSnoozeOpenChange}
@@ -927,7 +936,7 @@ export function Inspector({ subject, info, login, repositoryId, compact = false,
           <Input name="original" placeholder="#123 or GitHub issue URL" data-initial-focus />
         </FormField>
       </FormDialog>}
-      {dialog === 'merge' && details && pull && <FormDialog key="merge" title="Merge pull request" submitLabel="Merge" busyLabel="Merging…" busy={busy} error={dialogError}
+      {dialog === 'merge' && details && pull && !moved && <FormDialog key="merge" title="Merge pull request" submitLabel="Merge" busyLabel="Merging…" busy={busy} error={dialogError}
         onClose={() => setDialog(null)} onSave={fields => void submit(id => api.mergePull(id, fields.get('method') as MergeMethod), 'Pull request merged.')}>
         <p className="text-[13px] wrap-anywhere">
           Merge <b className="font-semibold">#{details.number} {title}</b> into <code className="font-mono text-xs">{pull.base}</code> on GitHub, as {account}?

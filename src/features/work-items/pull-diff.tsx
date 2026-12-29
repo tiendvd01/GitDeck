@@ -24,20 +24,20 @@ function patches(url: string, updatedAt: string) {
   return cached.files
 }
 
-/** Each file's patch, by path (null when GitHub sent none), read when the Code tab opens. */
+/** Each file's patch, by path (null when GitHub sent none), read when the Code tab opens. The last ones stay, `outdated`, while they are read again. */
 export function usePullPatches(details: ItemDetails) {
-  const [state, setState] = useState<{ files?: Map<string, string | null>; error?: string }>({})
+  const [state, setState] = useState<{ files?: Map<string, string | null>; updatedAt?: string; error?: string }>({})
   const [attempt, setAttempt] = useState(0)
   useEffect(() => {
     let live = true
-    setState({})
+    setState(current => ({ ...current, error: undefined }))
     patches(details.url, details.updatedAt).then(
-      files => { if (live) setState({ files: new Map(files.map(file => [file.path, file.patch])) }) },
-      error => { if (live) setState({ error: errorText(error) }) },
+      files => { if (live) setState({ files: new Map(files.map(file => [file.path, file.patch])), updatedAt: details.updatedAt }) },
+      error => { if (live) setState(current => ({ ...current, error: errorText(error) })) },
     )
     return () => { live = false }
   }, [details.url, details.updatedAt, attempt])
-  return { ...state, retry: () => setAttempt(count => count + 1) }
+  return { files: state.files, error: state.error, outdated: state.updatedAt !== details.updatedAt, retry: () => setAttempt(count => count + 1) }
 }
 
 const noPatch = 'GitHub has no text diff for this file: it is binary, too large or only renamed. Open the pull request on GitHub to see it.'
@@ -53,16 +53,18 @@ const signs: Record<PatchRow['kind'], string> = { hunk: '', context: ' ', add: '
 /** One file's changes as a unified diff, colored with the theme's code colors. */
 export function PatchView({ id, path, patch }: { id: string; path: string; patch: string | null | undefined }) {
   const rows = useMemo(() => patch ? patchRows(patch) : [], [patch])
-  const [colors, setColors] = useState<CodeToken[][]>([])
+  const [highlight, setHighlight] = useState<{ rows: PatchRow[]; lines: CodeToken[][] }>()
   useEffect(() => {
     // A hunk header is colored as an empty line, so the grammar does not read it as code.
     const text = rows.map(row => row.kind === 'hunk' ? '' : row.text).join('\n')
     if (!rows.length || text.length > HIGHLIGHT_CHARS) return
     let live = true
-    tokenLines(text, path).then(lines => { if (live) setColors(lines) }, () => { /* A grammar that fails leaves the text uncolored. */ })
+    tokenLines(text, path).then(lines => { if (live) setHighlight({ rows, lines }) }, () => { /* A grammar that fails leaves the text uncolored. */ })
     return () => { live = false }
   }, [rows, path])
 
+  // The tokens carry the text, so those of an earlier patch must not be drawn.
+  const colors = highlight?.rows === rows ? highlight.lines : []
   if (!patch) return <p id={id} className="px-1.5 pb-2 text-xs text-muted-foreground">{patch === null ? noPatch : null}</p>
   return <div id={id} className="mb-3 overflow-x-auto rounded-md border border-border-subtle bg-code">
     <table aria-label={`Changes in ${path}`} className="w-max min-w-full border-collapse font-mono text-[length:var(--code-font-size,11.5px)] leading-[1.65]">

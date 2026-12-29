@@ -71,6 +71,18 @@ describe('project board', () => {
     expect(choose).toHaveBeenCalledWith(expect.objectContaining({ filter: '' }))
   })
 
+  it('dims the cards only while those of another filter load', () => {
+    const board = (filter: string | null) => <ProjectBoardView state={{ ...state, loading: true, selection: { ...state.selection!, filter } }}
+      filterRef={createRef()} selectedUrl={null} onPreview={() => {}} />
+    const { rerender, container } = render(board(null))
+    const dimmed = () => container.querySelector('.opacity-60') !== null
+    expect(dimmed()).toBe(false)
+    rerender(board(` ${fakeBoard.filter} `))
+    expect(dimmed()).toBe(false)
+    rerender(board('is:open'))
+    expect(dimmed()).toBe(true)
+  })
+
   it('has the whole title of a card as tooltip, and counts one matching item as one', () => {
     show(null, {}, { ...fakeBoard, cards: fakeBoard.cards.slice(0, 1) })
     const { title } = fakeBoard.cards[0]

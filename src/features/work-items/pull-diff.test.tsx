@@ -1,9 +1,10 @@
-import { render, screen, waitFor, within } from '@testing-library/react'
+import { act, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
-import type { ItemDetails } from '@/api'
+import type { ItemDetails, PullFilePatch, WorkItem } from '@/api'
 import { fakePull, subjectOf } from '@/test/fixtures'
 import { Inspector } from './inspector'
+import { describe as describeItem } from './triage'
 
 // Every GitHub call is a fake: no test reaches the network or a real pull request.
 const api = vi.hoisted(() => ({ itemDetails: vi.fn(), pullFiles: vi.fn() }))
@@ -22,12 +23,19 @@ const onOpenLink = vi.fn<(url: string) => void>()
 async function showCode(updatedAt: string) {
   const details: ItemDetails = { ...fakePull, updatedAt }
   api.itemDetails.mockResolvedValue(details)
-  render(<Inspector subject={subjectOf(details)} snoozeOpen={false} onSnoozeOpenChange={() => {}}
-    onTriage={() => {}} onOpenLink={onOpenLink} onNotice={() => {}} onClose={() => {}} onToggleExpand={() => {}} />)
+  const item: WorkItem = {
+    id: 1, repositoryId: 1, kind: 'pull_request', number: details.number, title: 'Add the widget picker', body: '', state: 'draft', author: 'ann',
+    labels: [], assignees: [], url: details.url, updatedAt, baseRef: 'main', baseSha: null, headSha: null, requestedReviewers: [], reviewDecision: null, checks: null, filterMetadata: null,
+  }
+  const preview = (row: WorkItem) => <Inspector subject={subjectOf(details)} info={describeItem(row, undefined, undefined, 'ann', updatedAt)} snoozeOpen={false} onSnoozeOpenChange={() => {}}
+    onTriage={() => {}} onOpenLink={onOpenLink} onNotice={() => {}} onClose={() => {}} onToggleExpand={() => {}} />
+  const app = render(preview(item))
   const user = userEvent.setup()
   await user.click(await screen.findByRole('tab', { name: 'Code' }))
   const file = (name: RegExp) => within(screen.getByRole('list', { name: 'Changed files' })).getByRole('button', { name })
-  return { user, file }
+  /** A sync changes the row, so the details are read again. */
+  const sync = () => app.rerender(preview({ ...item, checks: 'success' }))
+  return { user, file, sync }
 }
 
 const changes = (path: string) => screen.queryByRole('table', { name: `Changes in ${path}` })
@@ -84,6 +92,26 @@ describe('the Code tab', () => {
     await user.click(screen.getByRole('tab', { name: 'Code' }))
     await waitFor(() => expect(changes('src/app.tsx')).toBeInTheDocument())
     expect(api.pullFiles).toHaveBeenCalledTimes(1)
+  })
+
+  it('keeps the changes shown while they are read again after an update', async () => {
+    const { sync } = await showCode('2026-02-07T00:00:00Z')
+    await waitFor(() => expect(changes('src/app.tsx')).toBeInTheDocument())
+    const shown = changes('src/app.tsx')
+    let answer!: (files: PullFilePatch[]) => void
+    api.pullFiles.mockImplementationOnce(() => new Promise<PullFilePatch[]>(resolve => { answer = resolve }))
+    const files = [...fakePull.pull!.files, { path: 'src/new.tsx', additions: 1, deletions: 0, changeType: 'added' }]
+    api.itemDetails.mockResolvedValue({ ...fakePull, updatedAt: '2026-02-08T00:00:00Z', pull: { ...fakePull.pull!, files } })
+    sync()
+    expect(await screen.findByText('src/new.tsx')).toBeVisible()
+    expect(changes('src/app.tsx')).toBe(shown)
+    expect(screen.queryByText('Reading changes…')).toBeNull()
+    // README.md had no patch; whether the new file has one is not known yet.
+    expect(screen.getAllByText(/GitHub has no text diff for this file/)).toHaveLength(1)
+
+    await act(async () => answer([{ path: 'src/app.tsx', patch: patch.replace('+b = 3', '+b = 4') }, { path: 'src/new.tsx', patch }]))
+    expect(rowText('src/app.tsx').at(-1)).toEqual(['', '11', '+b = 4'])
+    expect(changes('src/new.tsx')).toBeVisible()
   })
 
   it('explains a file that GitHub sends no text diff for', async () => {

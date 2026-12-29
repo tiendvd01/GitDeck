@@ -606,6 +606,54 @@ const moreActions = async (user: ReturnType<typeof userEvent.setup>) => {
   return within(screen.getByRole('dialog', { name: 'More actions' }))
 }
 
+describe('when a sync has the details read again', () => {
+  it('keeps everything shown until the new details are here', async () => {
+    let answer!: (details: ItemDetails) => void
+    api.itemDetails.mockResolvedValueOnce(pullIn('open')).mockImplementation(() => new Promise<ItemDetails>(resolve => { answer = resolve }))
+    const { sync } = showSynced(pullIn('open'))
+    await loaded()
+    const kept = [screen.getByRole('button', { name: '2 comments' }), screen.getByRole('list', { name: 'Checks' }), screen.getByRole('list', { name: 'Comments and reviews' })]
+    sync({ updatedAt: '2026-01-02T01:00:00Z', checks: 'success' })
+    expect(api.itemDetails).toHaveBeenCalledTimes(2)
+    expect(screen.queryByText('Loading from GitHub…')).toBeNull()
+    for (const element of kept) expect(element).toBeVisible()
+    for (const name of ['2 comments', 'Merge', 'Review']) expect(screen.getByRole('button', { name })).toBeEnabled()
+
+    await act(async () => answer({ ...pullIn('open'), updatedAt: '2026-01-02T01:00:00Z', comments: 3 }))
+    expect(kept[0]).toHaveAccessibleName('3 comments')
+    expect(kept.every(element => element.isConnected)).toBe(true)
+  })
+
+  it('keeps the details next to the error when that fails', async () => {
+    api.itemDetails.mockResolvedValueOnce(pullIn('open')).mockRejectedValue(new Error('Could not reach GitHub.'))
+    const { sync } = showSynced(pullIn('open'))
+    await loaded()
+    sync({ updatedAt: '2026-01-02T01:00:00Z' })
+    expect(await screen.findByText('Could not reach GitHub.')).toBeVisible()
+    expect(screen.getByRole('list', { name: 'Checks' })).toBeVisible()
+  })
+
+  it('keeps the color of the labels once the row is as new as the details', async () => {
+    api.itemDetails.mockResolvedValueOnce(pullIn('open')).mockResolvedValue({ ...pullIn('open'), summary: null })
+    const { sync } = showSynced(pullIn('open'), { labels: ['ui'], updatedAt: '2026-01-01T00:00:00Z' })
+    await loaded()
+    await act(async () => sync({ updatedAt: fakePull.updatedAt }))
+    expect(api.itemDetails).toHaveBeenCalledTimes(2)
+    expect(screen.getByText('ui').previousElementSibling).toHaveStyle({ backgroundColor: 'rgb(162, 238, 239)' })
+  })
+
+  it('does not load the images in tables and links again', async () => {
+    const image = 'https://user-images.githubusercontent.com/1/screenshot.png'
+    const body = `| Before |\n| --- |\n| ![In a table](${image}) |\n\n[![In a link](${image})](https://example.com)`
+    api.itemDetails.mockResolvedValue({ ...pullIn('open'), summary: null })
+    const { sync } = showSynced(pullIn('open'), { body })
+    await loaded()
+    const images = ['In a table', 'In a link'].map(name => screen.getByRole('img', { name }))
+    await act(async () => sync({ checks: 'success' }))
+    expect(images.every(element => element.isConnected)).toBe(true)
+  })
+})
+
 describe('before GitHub answers', () => {
   it('shows the branches and the buttons a synced pull request will have, and turns them on in place', async () => {
     let answer!: (details: ItemDetails) => void
@@ -722,17 +770,22 @@ describe('merge', () => {
     expect(screen.getByText('Merged')).toBeVisible()
   })
 
-  it('keeps the chosen method when a sync lands while the dialog is open', async () => {
+  it('keeps the dialog open when a sync lands, takes it away for a push, and keeps the chosen method', async () => {
     let answer!: (details: ItemDetails) => void
-    api.itemDetails.mockResolvedValueOnce(pullIn('open')).mockImplementationOnce(() => new Promise<ItemDetails>(resolve => { answer = resolve }))
+    api.itemDetails.mockResolvedValueOnce(pullIn('open')).mockImplementation(() => new Promise<ItemDetails>(resolve => { answer = resolve }))
     const { user, sync } = showSynced(pullIn('open'))
     await loaded()
     await user.click(screen.getByRole('button', { name: 'Merge' }))
     const method = () => screen.findByRole('combobox', { name: 'Merge method' })
     await user.selectOptions(await method(), 'Squash and merge')
+    const shown = dialog('Merge pull request')
     sync({ labels: ['ui'] })
+    await act(async () => answer(pullIn('open')))
+    expect(dialog('Merge pull request')).toBe(shown)
+
+    sync({ headSha: 'pushed', updatedAt: '2026-01-02T01:00:00Z' })
     await waitFor(() => expect(dialog('Merge pull request')).toBeNull())
-    answer(pullIn('open'))
+    answer({ ...pullIn('open'), updatedAt: '2026-01-02T01:00:00Z' })
     expect(await method()).toHaveDisplayValue('Squash and merge')
 
     // Opened again, it starts at the first method the repository allows.
@@ -787,13 +840,23 @@ describe('review', () => {
     expect(menu.getAllByRole('button').map(entry => entry.textContent)).toEqual(['Approve', 'Request changes…'])
   })
 
-  it('takes no review from an open menu while a sync has the details read again', async () => {
-    api.itemDetails.mockResolvedValueOnce(pullIn('open')).mockImplementationOnce(() => new Promise<ItemDetails>(() => {}))
+  it('takes no review from an open menu while the details of a push are read', async () => {
+    api.itemDetails.mockResolvedValueOnce(pullIn('open')).mockImplementation(() => new Promise<ItemDetails>(() => {}))
     const { user, sync } = showSynced(pullIn('open'))
     await loaded()
     await user.click(screen.getByRole('button', { name: 'Review' }))
     sync({ updatedAt: '2026-01-02T01:00:00Z' })
+    for (const name of ['Approve', 'Request changes…']) expect(screen.getByRole('button', { name })).toBeEnabled()
+    sync({ updatedAt: '2026-01-02T02:00:00Z', headSha: 'pushed' })
     for (const name of ['Approve', 'Request changes…']) expect(screen.getByRole('button', { name })).toBeDisabled()
+  })
+
+  it('stays on when a sync only catches up with the code already shown', async () => {
+    api.itemDetails.mockResolvedValueOnce(pullIn('open')).mockImplementation(() => new Promise<ItemDetails>(() => {}))
+    const { sync } = showSynced(pullIn('open'), { updatedAt: '2026-01-01T00:00:00Z', headSha: 'old' })
+    await loaded()
+    sync({ updatedAt: fakePull.updatedAt, headSha: 'pushed' })
+    expect(screen.getByRole('button', { name: 'Review' })).toBeEnabled()
   })
 
   it('shows Approved without Review on your own pull request', async () => {
@@ -1027,6 +1090,20 @@ describe('opening the timeline', () => {
     expect(screen.getByRole('tabpanel').scrollTop).toBe(1500)
     await user.click(screen.getByRole('tab', { name: 'Summary' }))
     expect(screen.getByRole('tabpanel').scrollTop).toBe(20)
+  })
+
+  it('leaves a reader of older entries there when a sync brings a new one', async () => {
+    const { user, sync } = showSynced(pullIn('open'))
+    await loaded()
+    await openTimeline(user)
+    fireEvent.wheel(screen.getByRole('tabpanel'))
+    scrollTo(300)
+    jump.mockClear()
+    api.itemDetails.mockResolvedValue({ ...pullIn('open'), timeline: [...fakePull.timeline, { ...fakePull.timeline[1], id: 'E9', body: 'On it' }] })
+    sync({ updatedAt: '2026-01-02T01:00:00Z' })
+    expect(await screen.findByText('On it')).toBeInTheDocument()
+    expect(jump).not.toHaveBeenCalled()
+    expect(screen.getByRole('tabpanel').scrollTop).toBe(300)
   })
 
   it('goes to a comment posted while reading older entries', async () => {
