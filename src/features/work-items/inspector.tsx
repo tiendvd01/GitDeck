@@ -16,7 +16,7 @@ import { Input } from '@/components/ui/input'
 import { NativeSelect } from '@/components/ui/native-select'
 import { MenuItem, Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover'
 import type { Command } from '@/features/workspace/command-palette'
-import { errorText, plural, relativeTime, untilTime } from '@/lib/format'
+import { clockTime, errorText, plural, relativeTime, untilTime } from '@/lib/format'
 import { cn } from '@/lib/utils'
 import { AiActionsMenu } from './ai-actions-menu'
 import { isOpen, snoozePresets, type ItemInfo } from './triage'
@@ -55,7 +55,8 @@ export function SnoozeMenu({ canEnd, open, onOpenChange, onSnooze, compact, trig
     <PopoverContent align="end" className="w-60 p-1" aria-label="Snooze until">
       <div className="section-label px-2 pt-1.5 pb-1">Snooze until</div>
       {presets.map(preset => <MenuItem key={preset.id} onClick={() => onSnooze(preset.until)}>
-        <span className="flex-1">{preset.label}</span><span className="text-[11px] text-muted-foreground">{untilTime(preset.until)}</span>
+        <span className="flex-1">{preset.label}</span>
+        <span className="text-[11px] text-muted-foreground">{preset.id === 'tomorrow' ? clockTime(preset.until) : untilTime(preset.until)}</span>
       </MenuItem>)}
       <form className="mt-1 flex items-center gap-1.5 border-t border-border-subtle px-1 pt-1.5 pb-1" onSubmit={event => {
         event.preventDefault()
@@ -215,7 +216,7 @@ function ReviewerAvatar({ login, state }: { login: string; state: string | null 
   const label = `${login}: ${tone?.label ?? 'review requested'}`
   return <span className="relative" title={label} role="img" aria-label={label}>
     <UserAvatar name={login} size={24} />
-    <span className={cn('absolute -right-0.5 -bottom-0.5 size-2.5 rounded-full ring-2 ring-(--background)', tone?.className ?? 'bg-warning')} aria-hidden="true" />
+    <span className={cn('absolute -right-0.5 -bottom-0.5 size-2.5 rounded-full ring-2 ring-(--popover)', tone?.className ?? 'bg-warning')} aria-hidden="true" />
   </span>
 }
 
@@ -254,7 +255,7 @@ function ChecksMenu({ checks, onOpenLink }: { checks: CheckRun[]; onOpenLink: (u
   const { icon: Icon, className } = checkStatus[summary.state]
   return <Popover>
     <PopoverTrigger asChild>
-      <Button variant="ghost" size="sm" className="text-xs text-foreground"><Icon size={14} className={className} />{summary.text}</Button>
+      <Button variant="ghost" size="sm" className="-mr-2.5 text-xs text-foreground"><Icon size={14} className={className} />{summary.text}</Button>
     </PopoverTrigger>
     <PopoverContent align="end" aria-label="Checks" className="w-72 p-1">
       <div className="max-h-72 overflow-y-auto">
@@ -399,10 +400,10 @@ function ReviewThreadCard({ thread, ...links }: LinkProps & { thread: ReviewThre
     {lineLabel && <span className="shrink-0 text-muted-foreground">{lineLabel}</span>}
   </>
   return <div className="min-w-0 rounded-lg border border-border-subtle bg-card text-card-foreground">
-    <div className="flex min-h-8 flex-wrap items-center gap-x-2 gap-y-1 border-b border-border-subtle px-3 py-1.5 text-xs">
+    <div className="flex min-h-8 flex-wrap items-center gap-x-2 gap-y-1 border-b border-border-subtle px-3 py-1 text-xs">
       {diffHunk ? <button type="button" aria-label={lineLabel ? `${path} ${lineLabel}` : path} aria-expanded={showDiff} aria-controls={showDiff ? diffId : undefined}
         onClick={() => setShowDiff(open => !open)}
-        className="flex min-w-0 items-center gap-1.5 rounded-sm text-left outline-none hover:text-primary focus-visible:ring-2 focus-visible:ring-ring">
+        className="flex min-h-6 min-w-0 items-center gap-1.5 rounded-sm text-left outline-none hover:text-primary focus-visible:ring-2 focus-visible:ring-ring">
         <ChevronRight size={13} aria-hidden="true" className={cn('shrink-0 text-muted-foreground', showDiff && 'rotate-90')} />
         {location}
       </button> : <div className="flex min-w-0 items-center gap-1.5">{location}</div>}
@@ -767,12 +768,49 @@ export function Inspector({ subject, info, activity, login, repositoryId, compac
 
   const tabs: { id: Tab; label: string }[] = [{ id: 'summary', label: 'Summary' }, { id: 'timeline', label: 'Timeline' }, ...(isPull ? [{ id: 'code' as const, label: 'Code' }] : [])]
 
+  /** The last buttons of a pull request's actions. An issue has no such row, so there they end the author's line. */
+  const itemButtons = <div className="ml-auto flex items-center gap-1.5">
+    {(details || synced) && <Button variant="ghost" size="sm" disabled={!details} title="Show the timeline" onClick={() => openTab('timeline')}
+      aria-label={!details ? 'Comments' : hasOlderThreads ? `${commentCountLabel} comments` : plural(commentCount, 'comment')}>
+      <MessageSquare size={14} /><span className="min-w-[2ch] text-left">{details ? commentCountLabel : '…'}</span>
+    </Button>}
+    {info && <SnoozeMenu canEnd={info.snoozed || info.snoozeEnded} open={snoozeOpen} onOpenChange={onSnoozeOpenChange}
+      onSnooze={until => { onTriage({ type: 'snooze', until }); onSnoozeOpenChange(false) }}
+      trigger={<IconButton label="Snooze" title="Snooze (s)" className={info.snoozed ? 'text-primary hover:text-primary' : undefined}><Moon size={15} /></IconButton>} />}
+    <Popover>
+      <PopoverTrigger asChild><IconButton label="More actions"><Ellipsis size={15} /></IconButton></PopoverTrigger>
+      <PopoverContent align="end" className="w-56 p-1" aria-label="More actions">
+        {info && <div className={menuGroup}>
+          <MenuItem onClick={() => onTriage({ type: 'pin', value: !info.pinned })}>{info.pinned ? <PinOff /> : <Pin />}{info.pinned ? 'Unpin' : 'Pin'}<kbd className="kbd">p</kbd></MenuItem>
+          <MenuItem onClick={() => onTriage({ type: 'seen', value: info.unread })}>
+            {info.unread ? <MailOpen /> : <Mail />}{info.unread ? 'Mark as read' : 'Mark as unread'}<kbd className="kbd">u</kbd>
+          </MenuItem>
+          <MenuItem onClick={() => onTriage({ type: 'archive', value: !info.archived })}>
+            {info.archived ? <ArchiveRestore /> : <Archive />}{info.archived ? 'Unarchive' : 'Archive'}<kbd className="kbd">e</kbd>
+          </MenuItem>
+        </div>}
+        <div className={menuGroup}>
+          <MenuItem onClick={() => copyLink(subject.url)}><Copy />Copy link</MenuItem>
+          <MenuItem onClick={() => onOpenLink(subject.url)}><ExternalLink />Open on GitHub<kbd className="kbd">o</kbd></MenuItem>
+        </div>
+        {(openNow || details?.state === 'closed') && <div className={menuGroup}>
+          {openNow ? <MenuItem disabled={busy} onClick={() => setOpen(false)}><CircleX />Close {kindName}</MenuItem>
+            : <MenuItem disabled={busy} onClick={() => setOpen(true)}><CircleDot />Reopen {kindName}</MenuItem>}
+        </div>}
+      </PopoverContent>
+    </Popover>
+  </div>
+
   return <aside aria-label="Preview" className="relative flex h-full min-h-0 min-w-0 flex-col overflow-x-hidden overflow-y-auto rounded-[inherit]">
-    <div data-collapsed={collapsed || undefined} className={cn('flex flex-col border-b pt-3 transition-[padding-bottom] duration-200', collapsed ? 'pb-3' : 'pb-2.5', pad)}>
+    <div data-collapsed={collapsed || undefined} className={cn('flex flex-col pt-3 transition-[padding-bottom] duration-200', collapsed ? 'pb-1' : 'pb-1.5', pad)}>
       <div className="flex items-center gap-1">
-        <span className="inline-flex h-6 shrink-0 items-center gap-1.5 rounded-full bg-secondary px-2.5 text-xs text-subtle-foreground">
-          <WorkKindIcon item={{ kind: subject.kind, state }} size={13} />#{number}
-        </span>
+        <a href={subject.url} title={`${repo}#${number} · Open on GitHub (o)`} onClick={event => { event.preventDefault(); onOpenLink(subject.url) }}
+          className={cn('group flex h-7 min-w-0 items-center gap-1.5 rounded-full text-xs text-subtle-foreground outline-none hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring', collapsed && 'shrink-0')}>
+          <WorkKindIcon item={{ kind: subject.kind, state }} size={16} />
+          {!collapsed && <span className="truncate">{repo}</span>}
+          <span className="shrink-0 font-medium text-foreground">#{number}</span>
+          {!collapsed && <ExternalLink size={12} className="shrink-0 opacity-70 group-hover:opacity-100" aria-hidden="true" />}
+        </a>
         <span aria-hidden={!collapsed} title={title}
           className={cn('min-w-0 flex-1 truncate pl-1.5 text-[13px] font-semibold transition-opacity duration-200', collapsed ? 'opacity-100' : 'invisible opacity-0')}>
           {title}
@@ -790,65 +828,7 @@ export function Inspector({ subject, info, activity, login, repositoryId, compac
       <div className={cn('grid transition-[grid-template-rows,opacity,visibility] duration-200', collapsed ? 'invisible grid-rows-[0fr] opacity-0' : 'grid-rows-[1fr]')}>
       {/* Padding sits inside the clipped box, so the fold reaches zero; the inset keeps room for focus rings. */}
       <div className="-mx-1 min-h-0 overflow-hidden px-1">
-      <div ref={collapsible} className="flex flex-col gap-2.5 pt-2.5 pb-1">
-      <div className="flex flex-wrap items-center gap-1.5">
-        <a href={subject.url} title="Open on GitHub (o)" onClick={event => { event.preventDefault(); onOpenLink(subject.url) }}
-          className="group inline-flex min-w-0 items-center gap-1 text-[13px] text-foreground">
-          <span className="truncate">{repo}</span>
-          <span className="text-muted-foreground underline decoration-dotted underline-offset-2 group-hover:text-primary">#{number}</span>
-          <ExternalLink size={12} className="shrink-0 text-muted-foreground group-hover:text-primary" aria-hidden="true" />
-        </a>
-        {/* Wraps: at the panel's narrowest the buttons of an open pull request do not fit one row. */}
-        <div className="ml-auto flex flex-wrap items-center justify-end gap-1.5">
-        {(details || synced) && <Button variant="ghost" size="sm" disabled={!details} title="Show the timeline" onClick={() => openTab('timeline')}
-          aria-label={!details ? 'Comments' : hasOlderThreads ? `${commentCountLabel} comments` : plural(commentCount, 'comment')}>
-          <MessageSquare size={14} /><span className="min-w-[2ch] text-left">{details ? commentCountLabel : '…'}</span>
-        </Button>}
-        {isPull && state === 'draft' && <Button disabled={!details || busy} title="Mark this pull request ready for review on GitHub"
-          onClick={() => void change(api.markReady, 'Marked ready for review.', undefined, 'open')}>
-          <GitPullRequest size={13} />Ready for review
-        </Button>}
-        {showMerge && <Button disabled={codeLocked || !!mergeBlocked} aria-describedby={mergeBlocked ? 'merge-blocked' : undefined} onClick={() => openDialog('merge')}>
-          <GitMerge size={13} />Merge
-        </Button>}
-        {canReview && <Popover>
-          <PopoverTrigger asChild><Button disabled={codeLocked}><CircleCheck size={13} />Review<ChevronDown size={13} /></Button></PopoverTrigger>
-          <PopoverContent align="end" aria-label="Review" className="w-56 p-1">
-            {/* The menu can still be open when a sync brings a push. */}
-            <MenuItem disabled={codeLocked} onClick={approve}><CircleCheck />Approve</MenuItem>
-            <MenuItem disabled={codeLocked} onClick={() => openDialog('changes')}><FileDiff />Request changes…</MenuItem>
-          </PopoverContent>
-        </Popover>}
-        {info && <SnoozeMenu canEnd={info.snoozed || info.snoozeEnded} open={snoozeOpen} onOpenChange={onSnoozeOpenChange}
-          onSnooze={until => { onTriage({ type: 'snooze', until }); onSnoozeOpenChange(false) }}
-          trigger={<IconButton label="Snooze" title="Snooze (s)" className={info.snoozed ? 'text-primary hover:text-primary' : undefined}><Moon size={15} /></IconButton>} />}
-        <Popover>
-          <PopoverTrigger asChild><IconButton label="More actions"><Ellipsis size={15} /></IconButton></PopoverTrigger>
-          <PopoverContent align="end" className="w-56 p-1" aria-label="More actions">
-            {info && <div className={menuGroup}>
-              <MenuItem onClick={() => onTriage({ type: 'pin', value: !info.pinned })}>{info.pinned ? <PinOff /> : <Pin />}{info.pinned ? 'Unpin' : 'Pin'}<kbd className="kbd">p</kbd></MenuItem>
-              <MenuItem onClick={() => onTriage({ type: 'seen', value: info.unread })}>
-                {info.unread ? <MailOpen /> : <Mail />}{info.unread ? 'Mark as read' : 'Mark as unread'}<kbd className="kbd">u</kbd>
-              </MenuItem>
-              <MenuItem onClick={() => onTriage({ type: 'archive', value: !info.archived })}>
-                {info.archived ? <ArchiveRestore /> : <Archive />}{info.archived ? 'Unarchive' : 'Archive'}<kbd className="kbd">e</kbd>
-              </MenuItem>
-            </div>}
-            <div className={menuGroup}>
-              <MenuItem onClick={() => copyLink(subject.url)}><Copy />Copy link</MenuItem>
-              <MenuItem onClick={() => onOpenLink(subject.url)}><ExternalLink />Open on GitHub<kbd className="kbd">o</kbd></MenuItem>
-            </div>
-            {(openNow || details?.state === 'closed') && <div className={menuGroup}>
-              {openNow ? <MenuItem disabled={busy} onClick={() => setOpen(false)}><CircleX />Close {kindName}</MenuItem>
-                : <MenuItem disabled={busy} onClick={() => setOpen(true)}><CircleDot />Reopen {kindName}</MenuItem>}
-            </div>}
-          </PopoverContent>
-        </Popover>
-        </div>
-      </div>
-      {/* Shown as text: a disabled button takes no pointer, so it could not show the reason as a tooltip. */}
-      {showMerge && mergeBlocked && <p id="merge-blocked" className="text-xs text-subtle-foreground">{mergeBlocked}</p>}
-
+      <div ref={collapsible} className="flex flex-col gap-2 pt-1.5 pb-1">
       <h2 className={cn('font-semibold wrap-anywhere', compact ? 'text-[15px] leading-[21px]' : 'text-[17px] leading-6')}>{title}</h2>
 
       <div className="flex min-h-6 flex-wrap items-center gap-x-2 gap-y-1 text-xs text-subtle-foreground">
@@ -857,6 +837,7 @@ export function Inspector({ subject, info, activity, login, repositoryId, compac
         {!isPull && <IssueStatusControl planning={details?.issuePlanning ?? null} state={state} busy={busy} onSelect={selectIssueStatus} />}
         {isPull && state !== 'open' && <WorkStatus item={{ kind: subject.kind, state }} />}
         {approved && <Badge variant="success"><Check aria-hidden="true" />Approved</Badge>}
+        {!isPull && itemButtons}
       </div>
 
       {branches && <div className="flex min-h-6 items-center gap-3 font-mono text-[11.5px] text-subtle-foreground">
@@ -869,6 +850,27 @@ export function Inspector({ subject, info, activity, login, repositoryId, compac
           <span className="font-mono text-success">+{pull.additions.toLocaleString()}</span><span className="font-mono text-destructive">-{pull.deletions.toLocaleString()}</span>
         </button>}
       </div>}
+      {/* Wraps: at the panel's narrowest the buttons of an open pull request do not fit one row. */}
+      {isPull && <div className="flex flex-wrap items-center gap-1.5">
+        {state === 'draft' && <Button disabled={!details || busy} title="Mark this pull request ready for review on GitHub"
+          onClick={() => void change(api.markReady, 'Marked ready for review.', undefined, 'open')}>
+          <GitPullRequest size={13} />Ready for review
+        </Button>}
+        {showMerge && <Button disabled={codeLocked || !!mergeBlocked} aria-describedby={mergeBlocked ? 'merge-blocked' : undefined} onClick={() => openDialog('merge')}>
+          <GitMerge size={13} />Merge
+        </Button>}
+        {canReview && <Popover>
+          <PopoverTrigger asChild><Button disabled={codeLocked}><CircleCheck size={13} />Review<ChevronDown size={13} /></Button></PopoverTrigger>
+          <PopoverContent align="start" aria-label="Review" className="w-56 p-1">
+            {/* The menu can still be open when a sync brings a push. */}
+            <MenuItem disabled={codeLocked} onClick={approve}><CircleCheck />Approve</MenuItem>
+            <MenuItem disabled={codeLocked} onClick={() => openDialog('changes')}><FileDiff />Request changes…</MenuItem>
+          </PopoverContent>
+        </Popover>}
+        {itemButtons}
+      </div>}
+      {/* Shown as text: a disabled button takes no pointer, so it could not show the reason as a tooltip. */}
+      {showMerge && mergeBlocked && <p id="merge-blocked" className="text-xs text-subtle-foreground">{mergeBlocked}</p>}
       </div>
       </div>
       </div>
@@ -878,7 +880,7 @@ export function Inspector({ subject, info, activity, login, repositoryId, compac
       <div role="tablist" aria-label="Preview sections" className="flex rounded-full bg-well p-0.5">
         {tabs.map(entry => <button key={entry.id} type="button" role="tab" id={`preview-tab-${entry.id}`} aria-selected={tab === entry.id} aria-controls="preview-panel"
           onClick={() => openTab(entry.id)}
-          className="h-6 rounded-full px-[11px] text-xs font-medium text-subtle-foreground outline-none hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring aria-selected:bg-control aria-selected:text-foreground aria-selected:shadow-[inset_0_1px_0_var(--glass-glint),0_1px_3px_rgba(0,0,0,.18)]">
+          className="h-6 rounded-full px-[11px] text-xs font-medium text-subtle-foreground outline-none hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring aria-selected:bead aria-selected:text-foreground">
           {entry.label}
         </button>)}
       </div>
@@ -961,7 +963,7 @@ export function Inspector({ subject, info, activity, login, repositoryId, compac
         <Button variant="ghost" onClick={() => setComposing(false)}>Cancel</Button>
         <Button type="submit" variant="default" disabled={!comment.trim() || busy || sending || !details}>{sending ? 'Posting…' : 'Comment'}</Button>
       </div>
-    </form> : <div data-comment="bar" className={cn('sticky bottom-0 shrink-0 border-t bg-(--popover) py-2.5', pad)}>
+    </form> : <div data-comment="bar" className={cn('veil sticky bottom-0 shrink-0 py-2.5', pad)}>
       <button type="button" disabled={!details} onClick={() => { setCommentError(''); setComposing(true) }}
         className="flex h-7 w-full items-center gap-2 rounded-full border border-input bg-well px-3 text-left text-xs text-subtle-foreground outline-none hover:bg-accent focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-45">
         <MessageSquare size={14} aria-hidden="true" className="shrink-0" /><span className="truncate">{comment.trim() ? `Draft: ${comment.trim()}` : 'Write a comment'}</span>

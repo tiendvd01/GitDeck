@@ -29,9 +29,15 @@ export function WorkKindIcon({ item, size = 16, className }: { item: Pick<WorkIt
   return <Icon size={size} strokeWidth={1.8} className={cn('shrink-0', stateTone(item).text, className)} role="img" aria-label={label} />
 }
 
+/**
+ * A chip on the selected row gives up its color, which would fight the color of the row. Its fill goes toward the background, away
+ * from the text, so the text reads at least as well as on the row itself, in every theme.
+ */
+const onSelectedRow = 'group-aria-[current=true]:bg-background/45 group-aria-[current=true]:text-foreground'
+
 export function WorkStatus({ item }: { item: Pick<WorkItem, 'kind' | 'state'> }) {
   const Icon = kindIcon(item)
-  return <Badge variant={stateTone(item).badge}><Icon strokeWidth={2} aria-hidden="true" />{stateLabels[item.state]}</Badge>
+  return <Badge variant={stateTone(item).badge} className={onSelectedRow}><Icon strokeWidth={2} aria-hidden="true" />{stateLabels[item.state]}</Badge>
 }
 
 type Signal = { icon: LucideIcon; variant: BadgeVariant; label: string }
@@ -48,7 +54,7 @@ const reviewSignals: Record<NonNullable<WorkItem['reviewDecision']>, Signal> = {
 
 function SignalChip({ icon: Icon, variant, label, compact }: Signal & { compact?: boolean }) {
   return <Badge variant={variant} title={label}
-    className={compact ? 'px-1 group-aria-[current=true]:text-foreground @min-[36rem]/work-list:px-1.5' : undefined}>
+    className={compact ? cn('px-1 @min-[36rem]/work-list:px-1.5', onSelectedRow) : undefined}>
     <Icon strokeWidth={2} aria-hidden="true" />
     <span className={compact ? 'sr-only @min-[36rem]/work-list:not-sr-only' : undefined}>{label}</span>
   </Badge>
@@ -75,7 +81,7 @@ export function ReasonChip({ reason }: { reason: Reason }) {
   // The author chip has no icon: the row shows the author's avatar next to it.
   const Icon = reason.kind !== 'author' && reasonIcons[reason.kind]
   const variant: BadgeVariant = reason.kind === 'snooze-ended' ? 'warning' : reason.kind === 'snoozed' || reason.kind === 'author' ? 'chip' : 'accent'
-  return <Badge variant={variant} className="min-w-0">{Icon && <Icon strokeWidth={2} aria-hidden="true" />}<span className="truncate">{reason.label}</span></Badge>
+  return <Badge variant={variant} className={cn('min-w-0', onSelectedRow)}>{Icon && <Icon strokeWidth={2} aria-hidden="true" />}<span className="truncate">{reason.label}</span></Badge>
 }
 
 /** The first letters of the first two words, or the first `letters` of a name with one word. */
@@ -89,6 +95,6 @@ export function UserAvatar({ name, size = 20, className }: { name: string; size?
   const login = /^[a-z\d](?:[a-z\d-]{0,38})$/i.test(name) ? name : null
   return <Avatar title={name} aria-label={name} role="img" className={className} style={{ width: size, height: size } as CSSProperties}>
     {login && <AvatarImage src={`https://avatars.githubusercontent.com/${login}?s=${Math.ceil(size * 2)}`} alt="" />}
-    <AvatarFallback style={{ fontSize: Math.max(8, Math.round(size * 0.4)) }}>{initials(name)}</AvatarFallback>
+    <AvatarFallback className={onSelectedRow} style={{ fontSize: Math.max(8, Math.round(size * 0.4)) }}>{initials(name)}</AvatarFallback>
   </Avatar>
 }

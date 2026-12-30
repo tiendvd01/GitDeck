@@ -1,4 +1,4 @@
-import { render, screen, within } from '@testing-library/react'
+import { cleanup, render, screen, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { describe, expect, it, vi } from 'vitest'
 import type { ProjectCard } from '@/api'
@@ -57,9 +57,9 @@ describe('timeline groups', () => {
 })
 
 describe('timeline view', () => {
-  function show(selectedUrl: string | null = null, board = fakeBoard) {
+  function show(selectedUrl: string | null = null, board = fakeBoard, now = new Date(2026, 11, 10)) {
     const onPreview = vi.fn()
-    render(<ProjectTimeline board={board} cards={board.cards} fields={auto} selectedUrl={selectedUrl} onPreview={onPreview} now={new Date(2026, 11, 10)} />)
+    render(<ProjectTimeline board={board} cards={board.cards} fields={auto} selectedUrl={selectedUrl} onPreview={onPreview} now={now} />)
     return { user: userEvent.setup(), onPreview }
   }
 
@@ -111,11 +111,35 @@ describe('timeline view', () => {
     expect(marker.firstElementChild).not.toHaveClass('absolute')
   })
 
-  it('keeps the today line clear of the item column and the axis as it scrolls into view', () => {
+  it('keeps the today line and each mark clear of the item column and the axis as they scroll into view', () => {
     show()
     const { style } = screen.getByTestId('today')
     expect(style.scrollMarginLeft).toBe('var(--timeline-label-width, 260px)')
     expect(style.scrollMarginTop).toBe('57px')
+    for (const name of [/^#42 Add the widget picker,/, /^#7 Widgets flicker,/, /^Think about themes, from its iteration/]) {
+      const mark = screen.getByRole('button', { name })
+      expect(mark.style.scrollMarginLeft).toBe('calc(var(--timeline-label-width, 260px) + 8px)')
+      expect(mark.style.scrollMarginTop).toBe('57px')
+    }
+    expect(screen.getByRole('button', { name: /Write the docs/ }).style.scrollMarginTop).toBe('57px')
+  })
+
+  it('names today on the axis, in place of the date of a Monday next to it', () => {
+    show(null, fakeBoard, new Date(2026, 11, 8))
+    expect(screen.getByText('Today 8')).toBeInTheDocument()
+    expect(screen.queryByText('7')).toBeNull()
+    expect(screen.getByText('14')).toBeInTheDocument()
+  })
+
+  it('names each month, but not one that the axis cuts to a few days', () => {
+    const month = (day: string) => new Date(day).toLocaleDateString(undefined, { month: 'short', year: 'numeric', timeZone: 'UTC' })
+    // The axis starts on the Monday a week before the first item: 23 November, then the 30th.
+    show()
+    expect(screen.getByText(month('2026-11-23'))).toBeInTheDocument()
+    cleanup()
+    show(null, { ...fakeBoard, cards: [card('N', 3, { dates: { 'Start date': '2026-12-07', Deadline: '2026-12-09' } })] })
+    expect(screen.queryByText(month('2026-11-30'))).toBeNull()
+    expect(screen.getByText(month('2026-12-01'))).toBeInTheDocument()
   })
 
   it('marks the item the preview shows', () => {

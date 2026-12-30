@@ -68,23 +68,28 @@ function WorkRow({ info, selected, checked, onSelect, onCheck, onTriage, showNot
   const [snoozeOpen, setSnoozeOpen] = useState(false)
   // A filled row is a rounded shape without its divider, which would curl up at the corners.
   return <div className={cn('group/row relative mx-1.5 flex border-b',
-    selected ? 'rounded-md border-transparent bg-selection' : checked ? 'rounded-md border-transparent bg-accent' : 'border-border-subtle hover:rounded-md hover:border-transparent hover:bg-accent')}>
-    <label className="flex shrink-0 cursor-pointer items-start py-2.5 pr-1 pl-2">
+    selected ? 'rounded-xl border-transparent bg-selection' : checked ? 'rounded-xl border-transparent bg-accent' : 'border-border-subtle hover:rounded-xl hover:border-transparent hover:bg-accent')}>
+    <label className="relative flex shrink-0 cursor-pointer items-start py-2.5 pr-1 pl-[15px]">
+      {unread && <span aria-hidden="true" className="pointer-events-none absolute top-[15px] left-1 size-[7px] rounded-full bg-primary" />}
       <Checkbox className="mt-px" aria-label={`Select ${item.title}`} checked={checked} onChange={onCheck} />
     </label>
     <button type="button" data-item-id={item.id} aria-current={selected || undefined} onClick={onSelect}
-      className={cn('group flex min-w-0 flex-1 gap-[9px] py-2.5 pr-9 rounded-md pl-1 text-left outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset',
+      className={cn('group flex min-w-0 flex-1 gap-[9px] rounded-md py-2.5 pr-3 pl-1 text-left outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset',
         // While the actions show, the text stops short of them instead of running underneath: what is left over is cut.
         'group-focus-within/row:pr-32 group-hover/row:pr-32', snoozeOpen && 'pr-32')}>
       <span className="shrink-0 pt-px"><WorkKindIcon item={item} /></span>
       <span className="flex min-w-0 flex-1 flex-col gap-[5px]">
-        <span title={item.title} className={cn('truncate text-[13px] leading-[17px]', unread ? 'font-semibold' : 'font-normal')}>{unread && <span className="sr-only">Unread: </span>}{item.title}</span>
+        <span className="flex min-w-0 items-baseline gap-3">
+          <span title={item.title} className={cn('min-w-0 flex-1 truncate text-[13px] leading-[17px]', unread ? 'font-semibold' : 'font-normal')}>{unread && <span className="sr-only">Unread: </span>}{item.title}</span>
+          {/* It gives its place to the actions, yet stays in the name a screen reader gives the focused row. */}
+          <time dateTime={item.updatedAt} title={new Date(item.updatedAt).toLocaleString()}
+            className={cn('shrink-0 text-[11px] whitespace-nowrap tabular-nums group-focus-within/row:sr-only group-hover/row:sr-only', meta, snoozeOpen && 'sr-only')}>{shortTime(item.updatedAt)}</time>
+        </span>
         <span className="flex min-w-0 items-center gap-1.5 overflow-hidden">
           {item.author && <UserAvatar name={item.author} size={16} />}
           {!showNotifications && <span className="flex max-w-[45%] shrink-0"><ReasonChip reason={reasonFor(info, untilTime)} /></span>}
           <span className={cn('min-w-0 truncate font-mono text-[11px]', meta)}>{repo?.slug}</span>
           <span className={cn('shrink-0 font-mono text-[11px]', meta)}>#{item.number}</span>
-          <time className={cn('shrink-0 text-[11px] whitespace-nowrap tabular-nums', meta)} dateTime={item.updatedAt} title={new Date(item.updatedAt).toLocaleString()}>{shortTime(item.updatedAt)}</time>
           {pinned && <Pin size={12} className={cn('shrink-0', meta)} role="img" aria-label="Pinned" />}
           {!showNotifications && <PullSignals item={item} />}
           {item.state !== 'open' && <WorkStatus item={item} />}
@@ -96,8 +101,6 @@ function WorkRow({ info, selected, checked, onSelect, onCheck, onTriage, showNot
             title={new Date(event.updatedAt).toLocaleString()}>{shortTime(event.updatedAt)}</time>
         </span>)}
       </span>
-      {unread && <span aria-hidden="true" className={cn('pointer-events-none absolute top-1/2 right-4 size-[7px] -translate-y-1/2 rounded-full bg-primary',
-        'group-hover/row:hidden group-focus-within/row:hidden', snoozeOpen && 'hidden')} />}
     </button>
     <div role="group" aria-label={`Actions for ${item.title}`}
       className={cn('absolute top-1/2 right-2 hidden -translate-y-1/2 items-center gap-0.5 group-focus-within/row:flex group-hover/row:flex', snoozeOpen && 'flex')}>
@@ -106,10 +109,27 @@ function WorkRow({ info, selected, checked, onSelect, onCheck, onTriage, showNot
   </div>
 }
 
+/** Whether a header with `-top-px` is stuck, with rows passing under it: only then does it need its blur. Stuck, it loses its first pixel. */
+function useStuck() {
+  const header = useRef<HTMLButtonElement>(null)
+  const [stuck, setStuck] = useState(false)
+  useEffect(() => {
+    const observer = new IntersectionObserver(entries => {
+      const { boundingClientRect, rootBounds } = entries.at(-1)!
+      setStuck(boundingClientRect.top < rootBounds!.top)
+    }, { root: header.current!.closest('[data-scroller]'), threshold: [0, 1] })
+    observer.observe(header.current!)
+    return () => observer.disconnect()
+  }, [])
+  return [header, stuck] as const
+}
+
 function GroupHeader({ group, collapsed, onToggle }: { group: ItemGroup; collapsed: boolean; onToggle: () => void }) {
-  return <button type="button" aria-expanded={!collapsed} onClick={onToggle}
-    className="sticky top-0 z-10 flex h-7 w-full items-center gap-1.5 border-b border-border-subtle bg-(--muted) pr-4 pl-3.5 text-muted-foreground outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset">
-    <ChevronDown size={12} aria-hidden="true" className={cn('transition-transform', collapsed && '-rotate-90')} />
+  const [header, stuck] = useStuck()
+  return <button ref={header} type="button" aria-expanded={!collapsed} onClick={onToggle}
+    className={cn('sticky -top-px z-10 flex h-7 w-full items-center gap-1.5 pr-4 pl-[22px] text-muted-foreground outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset',
+      stuck && !collapsed && 'veil')}>
+    <ChevronDown size={13} aria-hidden="true" className={cn('transition-transform', collapsed && '-rotate-90')} />
     <span className="section-label text-subtle-foreground">{group.title}</span>
     <span className="text-[11px] tabular-nums">{group.items.length}</span>
     {group.hint && <span className="ml-auto text-[11px]">{group.hint}</span>}
@@ -118,7 +138,7 @@ function GroupHeader({ group, collapsed, onToggle }: { group: ItemGroup; collaps
 
 function SkeletonRows() {
   return <div aria-hidden="true">
-    {Array.from({ length: 9 }, (_, index) => <div key={index} className="flex h-[60px] gap-[9px] border-b border-border-subtle py-2.5 pr-3.5 pl-2">
+    {Array.from({ length: 9 }, (_, index) => <div key={index} className="flex h-[60px] gap-[9px] border-b border-border-subtle py-2.5 pr-3.5 pl-5">
       <span className="w-3.5 shrink-0" />
       <span className="size-4 shrink-0 animate-pulse rounded-full bg-secondary" />
       <span className="flex flex-1 flex-col gap-2 pt-0.5">
@@ -172,8 +192,8 @@ function BatchBar({ groups, collapsed, checked, onCheckedChange, onTriage }: Pic
   const infos = all.filter(info => checked.has(info.item.id))
   const some = infos.length > 0
   const every = some && infos.length === all.length
-  return <div className="flex h-9 shrink-0 items-center overflow-x-auto border-b text-xs text-muted-foreground">
-    <label className="flex h-full shrink-0 cursor-pointer items-center gap-2.5 px-3.5 has-disabled:pointer-events-none has-disabled:opacity-50">
+  return <div className="flex h-9 shrink-0 items-center overflow-x-auto text-xs text-muted-foreground">
+    <label className="flex h-full shrink-0 cursor-pointer items-center gap-2.5 pr-3.5 pl-[21px] has-disabled:pointer-events-none has-disabled:opacity-50">
       <Checkbox aria-label="Select all items" disabled={!all.length} checked={every} indeterminate={some && !every}
         onChange={() => onCheckedChange(new Set(some ? [] : all.map(info => info.item.id)))} />
       {!some && 'Select all'}
@@ -204,21 +224,21 @@ export function WorkList({ groups, selected, onSelect, collapsed, onToggleGroup,
 
   const hasItems = groups.some(group => group.items.length)
   return <section aria-label="Work items" aria-busy={loading || filtering}
-    className={cn('@container/work-list glass relative flex min-h-0 flex-col overflow-hidden rounded-pane bg-glass-pane', className)}>
+    className={cn('@container/work-list plate rim flex min-h-0 flex-col overflow-hidden rounded-pane', className)}>
     {hasItems && <BatchBar groups={groups} collapsed={collapsed} checked={checked} onCheckedChange={onCheckedChange} onTriage={onTriage} />}
     {/* The group header sticks to the top; the selected row stops below it. */}
-    <div ref={scroller} className="min-h-0 flex-1 scroll-pt-7 overflow-y-auto overscroll-contain">
+    <div ref={scroller} data-scroller="" className="min-h-0 flex-1 scroll-pt-7 overflow-y-auto overscroll-contain">
       {loading ? <SkeletonRows /> : !hasItems ? <div className="flex h-full flex-col">{empty}</div>
         : <WorkGroups groups={groups} selected={selected} onSelect={onSelect} collapsed={collapsed} onToggleGroup={onToggleGroup}
           checked={checked} onCheckedChange={onCheckedChange} onTriage={onTriage} showNotifications={showNotifications} />}
     </div>
-    <footer className="flex h-[30px] shrink-0 items-center gap-3 overflow-hidden border-t px-4 text-[11px] text-muted-foreground">
+    {hasItems && <footer className="flex h-[30px] shrink-0 items-center gap-3 overflow-hidden border-t px-4 text-[11px] text-muted-foreground">
       <Hint keys={['j', 'k']} label="Move" />
       <Hint keys={['x']} label="Select" />
       <Hint keys={['e']} label="Archive" />
       <Hint keys={['s']} label="Snooze" />
       <Hint keys={['p']} label="Pin" />
       <Hint keys={['↩']} label="Open" />
-    </footer>
+    </footer>}
   </section>
 }

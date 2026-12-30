@@ -15,6 +15,7 @@ mod notifications;
 mod projects;
 mod themes;
 mod tray;
+mod window;
 
 use std::{
     future::Future,
@@ -948,6 +949,7 @@ fn main() {
                 notification_history_visible: AtomicBool::new(false),
                 notification_delivery: Mutex::new(()),
             });
+            window::open(app)?;
             notifications::start(app.handle());
             Ok(())
         })

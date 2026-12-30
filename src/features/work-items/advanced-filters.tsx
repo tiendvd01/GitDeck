@@ -59,7 +59,7 @@ export function AdvancedFilters({ id, items, repositories, login, statusApplies,
   const fields = useMemo(() => filterFields(items, repositories, login, statusApplies, openOnly, assigneeApplies), [items, repositories, login, statusApplies, openOnly, assigneeApplies])
   const invalidRange = !!filters.from && !!filters.to && filters.from > filters.to
   return <div id={id} role="group" aria-label="Advanced filters"
-    className="flex min-w-0 flex-col gap-1.5 border-t border-border-subtle px-4 py-2.5">
+    className="flex min-w-0 flex-col gap-1.5">
     <FilterQueryInput fields={fields} value={serializedQuery} inputRef={inputRef} onApply={onApplyQuery}
       label="Filter query" clearLabel="Clear filter query" negatedFields={['label']}
       valueError={invalidRange ? 'Choose an end date on or after the start date.' : null}

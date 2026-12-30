@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useState, useSyncExternalStore } from 'react'
 import { invoke, isTauri } from '@tauri-apps/api/core'
+import { overlayTitleBar } from './platform'
 
 /*
  * Every color the UI uses is a role below. A theme lists only the roles it wants to change; the
@@ -14,8 +15,11 @@ import { invoke, isTauri } from '@tauri-apps/api/core'
 
 export type ThemeMode = 'system' | 'light' | 'dark'
 export type Appearance = 'light' | 'dark'
-/** `light` and `dark` are the theme ids used in each appearance. */
-export type Theme = { mode: ThemeMode; light: string; dark: string }
+/**
+ * `light` and `dark` are the theme ids used in each appearance. `transparency` is how much of the desktop shows through the
+ * window, in percent, and `blur` how far that is blurred, in px.
+ */
+export type Theme = { mode: ThemeMode; light: string; dark: string; transparency: number; blur: number }
 
 // `color` reads another role (its listed value or its own rule).
 type Derive = (dark: boolean, color: (key: string) => string) => string
@@ -30,9 +34,9 @@ const roles = {
   primary: pick('#0661cf', '#5aa2ff'),
   // Surfaces
   sidebar: blend(6),
-  muted: blend(3), // toolbar, group headers, board columns
+  muted: blend(5), // cards in Settings, sprint bands of the timeline
   secondary: blend(9), // chips, segmented controls, filter field
-  card: same('background'),
+  card: same('background'), // comments
   popover: (dark, color) => dark ? mix(color('background'), color('foreground'), 6) : color('background'),
   code: (dark, color) => mix(color('background'), dark ? '#000000' : color('foreground'), dark ? 25 : 4),
   selection: (dark, color) => mix(color('background'), color('primary-solid'), dark ? 40 : 15), // selected row
@@ -83,32 +87,32 @@ export type ThemeSet = { id: string; name: string; appearance: Appearance; color
 
 export const builtinThemes: ThemeSet[] = [
   { id: 'light', name: 'Light', appearance: 'light', colors: {
-    background: '#ffffff', foreground: '#1d1d1f', primary: '#0661cf', secondary: '#ececeb', muted: '#f7f7f6',
+    background: '#ffffff', foreground: '#1d1d1f', primary: '#0661cf', secondary: '#ececeb', selection: '#b4d0f1',
     'muted-foreground': '#59595f', 'subtle-foreground': '#45454b', border: '#dcdcdb', 'border-subtle': '#ebebea',
     sidebar: '#f1f1f0', code: '#f5f5f4',
   } },
   { id: 'paper', name: 'Paper', appearance: 'light', colors: {
-    background: '#fbf8f2', foreground: '#2b2822', primary: '#9f470e', sidebar: '#f1ece1', muted: '#f6f2e9',
+    background: '#fbf8f2', foreground: '#2b2822', primary: '#9f470e', sidebar: '#f1ece1', selection: '#dfc3ae',
     'muted-foreground': '#57544e', 'subtle-foreground': '#4a4741', border: '#ddd5c5', 'border-subtle': '#ebe5d8', code: '#f3eee3',
   } },
   { id: 'clear-light', name: 'Clear Light', appearance: 'light', colors: {
-    background: '#fdfdfc', foreground: '#16181d', primary: '#1a56b8', sidebar: '#f4f5f7', muted: '#eef0f3',
+    background: '#fdfdfc', foreground: '#16181d', primary: '#1a56b8', sidebar: '#f4f5f7',
     'muted-foreground': '#5b616b', border: '#c3c8d0', selection: '#c9dcf5', code: '#f4f5f7',
     success: '#1d6b33', destructive: '#b3261e', warning: '#7a5200', violet: '#8a2d8f',
   } },
   { id: 'minimal', name: 'Minimal', appearance: 'light', colors: {
-    background: '#fcfcfa', foreground: '#111111', primary: '#1f1fd6', sidebar: '#f3f3f0', muted: '#f3f3f0',
+    background: '#fcfcfa', foreground: '#111111', primary: '#1f1fd6', sidebar: '#f3f3f0',
     'muted-foreground': '#55554f', border: '#dcdcd7', selection: '#e3e3df', code: '#f3f3f0',
     success: '#197436', destructive: '#be2b28', warning: '#875d04', violet: '#8a2be2', draft: '#55554f',
   } },
   { id: 'dark', name: 'Dark', appearance: 'dark', colors: {
     background: '#1e1e20', foreground: '#ececef', popover: '#2a2a2d', primary: '#5aa2ff', 'primary-solid': '#2a6fd6',
-    secondary: '#333336', muted: '#242426', 'muted-foreground': '#b0b0b6', 'subtle-foreground': '#c4c4c9',
+    secondary: '#333336', selection: '#24487f', 'muted-foreground': '#b0b0b6', 'subtle-foreground': '#c4c4c9',
     border: '#3b3b3e', 'border-subtle': '#2f2f32', sidebar: '#28282a', code: '#161618',
   } },
   { id: 'midnight', name: 'Midnight', appearance: 'dark', colors: {
     background: '#10141d', foreground: '#dde3ee', primary: '#7aa2f7', 'primary-solid': '#3d63c9', popover: '#1a202c', 'muted-foreground': '#9fa6b4', 'subtle-foreground': '#b7bdca',
-    sidebar: '#151a25', muted: '#141925', secondary: '#232a38', border: '#2c3445', 'border-subtle': '#1f2633', code: '#0b0e15',
+    sidebar: '#151a25', selection: '#273d76', secondary: '#232a38', border: '#2c3445', 'border-subtle': '#1f2633', code: '#0b0e15',
   } },
   { id: 'catppuccin-frappe', name: 'Catppuccin Frappé', appearance: 'dark', colors: {
     background: '#303446', foreground: '#c6d0f5', primary: '#93b1f5', sidebar: '#292c3c', popover: '#292c3c',
@@ -130,20 +134,20 @@ export const themeModes: { value: ThemeMode; label: string }[] = [
 
 const hex = /^#[0-9a-f]{6}$/i
 
-function mix(a: string, b: string, pct: number) {
-  const channel = (color: string, i: number) => parseInt(color.slice(1 + i * 2, 3 + i * 2), 16)
-  return '#' + [0, 1, 2].map(i => Math.round(channel(a, i) + (channel(b, i) - channel(a, i)) * pct / 100).toString(16).padStart(2, '0')).join('')
+const channels = (color: string) => [1, 3, 5].map(i => parseInt(color.slice(i, i + 2), 16))
+const toHex = (values: number[]) => '#' + values.map(value => Math.round(value).toString(16).padStart(2, '0')).join('')
+
+export function mix(a: string, b: string, pct: number) {
+  const to = channels(b)
+  return toHex(channels(a).map((from, i) => from + (to[i] - from) * pct / 100))
 }
 
 function luminance(color: string) {
-  const [r, g, b] = [1, 3, 5].map(i => {
-    const c = parseInt(color.slice(i, i + 2), 16) / 255
-    return c <= 0.03928 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4
-  })
+  const [r, g, b] = channels(color).map(value => value / 255).map(c => c <= 0.03928 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4)
   return 0.2126 * r + 0.7152 * g + 0.0722 * b
 }
 
-function contrast(a: string, b: string) {
+export function contrast(a: string, b: string) {
   const [hi, lo] = [luminance(a), luminance(b)].sort((x, y) => y - x)
   return (hi + 0.05) / (lo + 0.05)
 }
@@ -166,6 +170,10 @@ export function resolveColors(set: ThemeSet): Record<ColorKey, string> {
 type Surface = ColorKey | [ColorKey, ColorKey, number]
 type Pair = [ColorKey, Surface, number]
 
+/** How much of its color a chip has in its fill, in percent: the same as in badge.tsx. */
+const CHIP_TINT = 12
+const statusColors = ['primary', 'success', 'destructive', 'warning', 'violet', 'draft'] as const
+
 // Text needs 4.5:1 on every surface it is drawn on, the focus ring 3:1 (WCAG 1.4.3 and 1.4.11).
 const surfaces = ['background', 'muted', 'sidebar'] as const
 const contrastPairs: Pair[] = [
@@ -174,11 +182,7 @@ const contrastPairs: Pair[] = [
   ...[...surfaces, 'selection' as const].map((bg): Pair => ['ring', bg, 3]),
   // Plain chips, count labels and search fields.
   ['foreground', 'secondary', 4.5], ['subtle-foreground', 'secondary', 4.5],
-  // Tinted chips, with the percentages of badge.tsx.
-  ['primary', ['primary', 'background', 13], 4.5], ['violet', ['violet', 'background', 13], 4.5], ['draft', ['draft', 'background', 14], 4.5],
-  ['success', ['success', 'background', 13], 4.5], ['destructive', ['destructive', 'background', 12], 4.5], ['warning', ['warning', 'background', 14], 4.5],
-  // The icon-only CI and review chips of the selected row are drawn in the text color.
-  ['foreground', ['success', 'background', 13], 4.5], ['foreground', ['destructive', 'background', 12], 4.5], ['foreground', ['warning', 'background', 14], 4.5],
+  ...statusColors.map((key): Pair => [key, [key, 'background', CHIP_TINT], 4.5]),
 ]
 // Plain code, syntax colors and line numbers, on the plain, added and removed rows of a diff.
 const codeColors = ['foreground' as const, ...colorKeys.filter(key => key.startsWith('token-')), 'subtle-foreground' as const]
@@ -195,19 +199,64 @@ export function contrastProblems(colors: Record<ColorKey, string>) {
   })
 }
 
-// Glass surfaces and how much of the backdrop each one hides, in percent: keep the numbers of --glass-* in styles.css the same.
-const glass = [['sidebar', 70], ['background', 80], ['popover', 80]] as const
-const glassText = ['foreground', 'subtle-foreground', 'muted-foreground', 'primary'] as const
+/**
+ * What the system's glass makes of a white desktop in a dark theme and of a black one in a light theme, the hardest to read on.
+ * Measured on macOS 26, which at times draws the dark glass lighter than the usual #4c4c4d: this is the lighter one.
+ */
+const GLASS_LIMIT = { dark: '#545454', light: '#d7d7d7' }
 
-/** The three ribbons of the backdrop, each as strong as it can be while text on the glass over it still reads. */
-export function ribbonColors(colors: Record<ColorKey, string>, dark: boolean) {
-  const readable = (ribbon: string) => glass.every(([surface, hides]) =>
-    glassText.every(text => contrast(colors[text], mix(ribbon, colors[surface], hides)) >= 4.5))
-  return [colors['primary-solid'], mix(colors.primary, colors.success, 50), mix(colors.warning, colors.destructive, 50)].map(hue => {
-    let strength = dark ? 75 : 50
-    while (strength > 0 && !readable(mix(colors.background, hue, strength))) strength -= 5
-    return mix(colors.background, hue, strength)
-  })
+/** What text lies on, at its hardest to read: the window's glass, a plate of content, a card on a plate. The mixes are those of --ground, --plate and --control in styles.css. */
+export function glassSurfaces(colors: Record<ColorKey, string>, dark: boolean, see: number) {
+  const ground = dark ? mix(colors.background, '#000000', 22) : mix(colors.sidebar, colors.foreground, 4)
+  const window = mix(ground, GLASS_LIMIT[dark ? 'dark' : 'light'], see * 100)
+  const plate = mix(colors.background, window, see * 78)
+  return { window, plate, card: mix(plate, '#ffffff', dark ? 9 : 62) }
+}
+
+/**
+ * Text colors over glass that shows `see` (0 to 1) of the desktop: each stays as close to the theme's own as 4.5:1 allows,
+ * whatever lies behind the window. A solid window keeps the theme's own.
+ */
+export function onGlass(colors: Record<ColorKey, string>, dark: boolean, see: number): Record<ColorKey, string> {
+  if (!see) return colors
+  const { window, plate, card } = glassSurfaces(colors, dark, see)
+  // The fill of an avatar, a plain chip, a dark theme's button or a light theme's field brings what is under it nearer to the text.
+  const filled = [window, card].map(surface => mix(surface, dark ? '#ffffff' : '#000000', 10))
+  const strengthen = (key: ColorKey, most: number, surfaces: (color: string) => string[]) => {
+    // 4.6 and not 4.5, because the real surfaces are up to 2 of 255 away from the ones worked out here.
+    const reads = (color: string) => surfaces(color).every(surface => contrast(color, surface) >= 4.6)
+    let color = colors[key]
+    for (let pct = 5; pct <= most && !reads(color); pct += 5) color = mix(colors[key], dark ? '#ffffff' : '#000000', pct)
+    return [key, color]
+  }
+  return { ...colors, ...Object.fromEntries([
+    strengthen('foreground', 100, () => filled),
+    strengthen('subtle-foreground', 100, () => filled),
+    // Placeholders and key caps are muted text on a field. A dark theme's field is darker than what is under it, which only helps.
+    strengthen('muted-foreground', 100, () => dark ? [window, card] : filled),
+    // Not all the way, or one status would look like another. The focus ring goes with the accent.
+    ...[...statusColors, 'ring' as const].map(key => strengthen(key, 60, color => [mix(plate, color, CHIP_TINT), card])),
+  ]) }
+}
+
+/** The most see-through color that looks like `color` when it lies on `base`. */
+function seeThrough(color: string, base: string) {
+  const under = channels(base)
+  const over = channels(color)
+  // The channel furthest from the base says how strong the color has to be.
+  const alpha = Math.ceil(Math.max(...over.map((value, i) => value > under[i] ? (value - under[i]) / (255 - under[i]) : 1 - value / (under[i] || 1))) * 255)
+  return toHex([...over.map((value, i) => alpha && under[i] + (value - under[i]) * 255 / alpha), alpha])
+}
+
+const layers = ['border', 'border-subtle', 'input', 'sidebar-border', 'secondary', 'muted'] as const
+
+/** A theme's borders and fills as see-through colors that look the same on its background: solid, they would cut holes in the glass. */
+export function layerColors(colors: Record<ColorKey, string>): Partial<Record<ColorKey, string>> {
+  return {
+    ...Object.fromEntries(layers.map(key => [key, seeThrough(colors[key], colors.background)])),
+    // Without a color of its own a card is the background's and would vanish, so it takes the fill of a control.
+    card: colors.card === colors.background ? 'var(--control)' : seeThrough(colors.card, colors.background),
+  }
 }
 
 export type ThemeProblem = { file: string; message: string; skipped: boolean }
@@ -262,8 +311,12 @@ export function readThemeFiles(files: ThemeFile[]): { custom: ThemeSet[]; proble
 const storageKey = 'gitdeck.theme'
 // Custom themes as last read, so the next launch paints them before the folder is read again.
 const customCacheKey = 'gitdeck.custom-themes'
-const defaultTheme: Theme = { mode: 'system', light: 'light', dark: 'dark' }
-const darkQuery = '(prefers-color-scheme: dark)'
+/** The ranges of the two sliders in Settings; `base` is the default. */
+export const GLASS = {
+  transparency: { min: 0, max: 100, step: 5, base: 70 },
+  blur: { min: 0, max: 60, step: 2, base: 20 },
+} as const
+const defaultTheme: Theme = { mode: 'system', light: 'light', dark: 'dark', transparency: GLASS.transparency.base, blur: GLASS.blur.base }
 
 function readJson(key: string): unknown {
   try {
@@ -273,12 +326,17 @@ function readJson(key: string): unknown {
   }
 }
 
+const inRange = (value: unknown, { min, max, base }: { min: number; max: number; base: number }) =>
+  typeof value === 'number' && value >= min && value <= max ? value : base
+
 export function loadTheme(): Theme {
   const saved = (readJson(storageKey) ?? {}) as Partial<Theme>
   return {
     mode: themeModes.some(mode => mode.value === saved.mode) ? saved.mode! : defaultTheme.mode,
     light: typeof saved.light === 'string' ? saved.light : defaultTheme.light,
     dark: typeof saved.dark === 'string' ? saved.dark : defaultTheme.dark,
+    transparency: inRange(saved.transparency, GLASS.transparency),
+    blur: inRange(saved.blur, GLASS.blur),
   }
 }
 
@@ -295,30 +353,48 @@ export function pickTheme(theme: Theme, custom: ThemeSet[], dark: boolean): Them
   return all.find(set => set.id === theme[appearance] && set.appearance === appearance) ?? all.find(set => set.id === appearance)!
 }
 
-export function applyTheme(theme: Theme, custom = cachedCustomThemes(), dark = theme.mode === 'dark' || (theme.mode === 'system' && window.matchMedia(darkQuery).matches)) {
-  const colors = resolveColors(pickTheme(theme, custom, dark))
+const media = (query: string) => ({
+  matches: () => window.matchMedia(query).matches,
+  subscribe: (onChange: () => void) => {
+    const list = window.matchMedia(query)
+    list.addEventListener('change', onChange)
+    return () => list.removeEventListener('change', onChange)
+  },
+})
+const systemDark = media('(prefers-color-scheme: dark)')
+/** Reduce transparency, in the system's accessibility settings. */
+const lessTransparency = media('(prefers-reduced-transparency: reduce)')
+
+/** The mode the window has, so that moving a slider does not set it again. */
+let windowMode: ThemeMode | undefined
+
+export function applyTheme(theme: Theme, custom = cachedCustomThemes(), dark = theme.mode === 'dark' || (theme.mode === 'system' && systemDark.matches()), solid = lessTransparency.matches()) {
+  const see = overlayTitleBar && !solid ? theme.transparency / 100 : 0
+  const own = resolveColors(pickTheme(theme, custom, dark))
+  const colors: Record<ColorKey, string> = { ...onGlass(own, dark, see), ...layerColors(own) }
   const root = document.documentElement
   for (const key of colorKeys) root.style.setProperty(`--${key}`, colors[key])
-  ribbonColors(colors, dark).forEach((color, index) => root.style.setProperty(`--ribbon-${index + 1}`, color))
+  root.style.setProperty('--see', String(see))
+  root.style.setProperty('--blur', `${theme.blur}px`)
   root.style.colorScheme = dark ? 'dark' : 'light'
   root.classList.toggle('dark', dark)
   document.querySelector('meta[name="theme-color"]')?.setAttribute('content', colors.background)
-}
-
-const subscribeDark = (onChange: () => void) => {
-  const media = window.matchMedia(darkQuery)
-  media.addEventListener('change', onChange)
-  return () => media.removeEventListener('change', onChange)
+  // The system's glass is light or dark after the window, not after this page. prefers-color-scheme follows the window too, so the system mode hands it back.
+  if (overlayTitleBar && theme.mode !== windowMode) {
+    windowMode = theme.mode
+    void import('@tauri-apps/api/window').then(({ getCurrentWindow }) => getCurrentWindow().setTheme(theme.mode === 'system' ? null : theme.mode)).catch(() => {})
+  }
 }
 
 export function useTheme() {
   const [theme, setThemeState] = useState(loadTheme)
   const [custom, setCustom] = useState(cachedCustomThemes)
   const [folder, setFolder] = useState<{ dir: string; problems: ThemeProblem[] } | null>(null)
-  const systemDark = useSyncExternalStore(subscribeDark, () => window.matchMedia(darkQuery).matches)
-  const dark = theme.mode === 'dark' || (theme.mode === 'system' && systemDark)
+  const inDarkSystem = useSyncExternalStore(systemDark.subscribe, systemDark.matches)
+  const dark = theme.mode === 'dark' || (theme.mode === 'system' && inDarkSystem)
+  const solid = useSyncExternalStore(lessTransparency.subscribe, lessTransparency.matches)
 
-  useEffect(() => applyTheme(theme, custom, dark), [theme, custom, dark])
+  useEffect(() => applyTheme(theme, custom, dark, solid), [theme, custom, dark, solid])
 
   /** Re-read the themes folder: at launch and every time Settings › Appearance opens. */
   const reload = useCallback(async () => {
@@ -343,7 +419,7 @@ export function useTheme() {
     })
   }, [])
 
-  return { theme, setTheme, dark, themes: [...builtinThemes, ...custom], folder, reload }
+  return { theme, setTheme, dark, solid, themes: [...builtinThemes, ...custom], folder, reload }
 }
 
 export type ThemeState = ReturnType<typeof useTheme>

@@ -1060,7 +1060,7 @@ describe('Detail panel layout', () => {
     await renderApp()
     expect(screen.queryByRole('separator', { name: 'Resize list' })).toBeNull()
     const open = await openItem('Widgets flicker')
-    expect(open).toHaveClass('absolute', 'right-2')
+    expect(open).toHaveClass('absolute', 'right-1.5')
     const edge = within(open).getByRole('separator', { name: 'Resize detail panel' })
     expect(edge).toHaveAttribute('aria-valuenow', '440')
     press('Escape')
@@ -1081,6 +1081,8 @@ describe('Detail panel layout', () => {
     expect(panel()).toBeNull()
     fireEvent.click(screen.getByRole('button', { name: /Widgets flicker/ }))
     const open = await waitFor(() => panel()!)
+    // Below the project's own bar, which stays in use.
+    expect(open).toHaveClass('top-(--project-bar)')
     expect(within(open).getByRole('separator', { name: 'Resize detail panel' })).toBeInTheDocument()
     fireEvent.click(within(open).getByRole('button', { name: 'Action with AI' }))
     expect(await screen.findByRole('button', { name: 'Draft a response' })).toBeVisible()
@@ -1255,7 +1257,7 @@ describe('Expanded preview', () => {
     expect(isCovered()).toBe(true)
     isKept()
     await user.click(preview.getByRole('button', { name: 'Collapse preview' }))
-    expect(open).toHaveClass('right-2')
+    expect(open).toHaveClass('right-1.5')
     expect(isCovered()).toBe(false)
     isKept()
     await user.clear(comment)
@@ -1267,7 +1269,7 @@ describe('Expanded preview', () => {
     if (way === 'Escape') press(way)
     else fireEvent.click(within(open).getByRole('button', { name: way }))
     expect(panel()).toBe(open)
-    expect(open).toHaveClass('right-2')
+    expect(open).toHaveClass('right-1.5')
     expect(isCovered()).toBe(false)
   })
 
@@ -1398,6 +1400,33 @@ describe('Selected row', () => {
     expect(selected).toHaveClass('group')
     expect(selected.querySelector('time')).toHaveClass('group-aria-[current=true]:text-foreground')
     for (const text of ['acme/widgets', '#7']) expect(within(selected).getByText(text)).toHaveClass('group-aria-[current=true]:text-foreground')
+  })
+})
+
+describe('A group header', () => {
+  it('blurs what is behind it only while rows pass under it', async () => {
+    const watching = new Map<Element, (entries: object[]) => void>()
+    vi.stubGlobal('IntersectionObserver', class {
+      constructor(private report: (entries: object[]) => void) {}
+      observe(element: Element) { watching.set(element, this.report) }
+      disconnect() {}
+    })
+    try {
+      await renderApp()
+      const header = screen.getByRole('button', { name: /^Needs you/ })
+      /** The top of the header at each change, against the top of the list. */
+      const report = (...tops: number[]) => act(() => watching.get(header)!(tops.map(top => ({ boundingClientRect: { top }, rootBounds: { top: 1 } }))))
+      report(1)
+      expect(header).not.toHaveClass('veil')
+      report(0)
+      expect(header).toHaveClass('veil')
+      report(0, 1)
+      expect(header).not.toHaveClass('veil')
+      report(0)
+      fireEvent.click(header)
+      expect(header).toHaveAttribute('aria-expanded', 'false')
+      expect(header).not.toHaveClass('veil')
+    } finally { vi.unstubAllGlobals() }
   })
 })
 
@@ -1695,6 +1724,14 @@ describe('An empty list', () => {
     expect(screen.getByRole('heading', { name: 'Snoozed' })).toBeVisible()
     expect(row('Widgets flicker')).toBeVisible()
   })
+
+  it('has no key hints, which act on rows', async () => {
+    await renderApp()
+    expect(within(list()).getByText('Move')).toBeVisible()
+    fireEvent.change(screen.getByRole('searchbox'), { target: { value: 'no such item' } })
+    expect(await screen.findByRole('heading', { name: 'No matching items' })).toBeVisible()
+    expect(within(list()).queryByText('Move')).toBeNull()
+  })
 })
 
 describe('A status chosen in another view', () => {
@@ -1704,6 +1741,7 @@ describe('A status chosen in another view', () => {
     fireEvent.click(screen.getByRole('radio', { name: 'Closed' }))
     fireEvent.click(within(sidebar()!).getByRole('button', { name: /^Snoozed/ }))
     expect(await screen.findByRole('heading', { name: 'Nothing snoozed' })).toBeVisible()
+    expect(screen.queryByRole('radiogroup', { name: 'Status' })).toBeNull()
     expect(screen.queryByRole('button', { name: 'Reset filter options' })).toBeNull()
     fireEvent.click(screen.getByRole('button', { name: 'Label All labels' }))
     fireEvent.click(screen.getByRole('option', { name: 'bug' }))
@@ -2033,6 +2071,7 @@ it('applies the expanded filter query locally and sends unsupported qualifiers t
 
 describe('Saved views', () => {
   const listed = (title: string) => within(list()).queryByText(title)
+  const saveButton = () => screen.queryByRole('button', { name: 'Save as view…' })
   const savedRow = (name: string) => within(sidebar()!).queryByRole('button', { name: new RegExp(`^${name}`) })
   const filter = (text: string) => fireEvent.change(screen.getByRole('searchbox'), { target: { value: text } })
   async function saveAs(name: string) {
@@ -2099,9 +2138,10 @@ describe('Saved views', () => {
   it('saves the filters as a view in the sidebar, and selecting it applies them', async () => {
     await renderApp()
     expect(within(sidebar()!).queryByText('Saved')).toBeNull()
-    expect(screen.getByRole('button', { name: 'Save as view…' })).toBeDisabled()
+    expect(saveButton()).toBeNull()
 
     filter('picker')
+    expect(saveButton()).toBeEnabled()
     await waitFor(() => expect(listed('Widgets flicker')).toBeNull())
     await saveAs('Picker work')
     await waitFor(() => expect(savedRow('Picker work')).toHaveAttribute('aria-current', 'page'))
@@ -2115,6 +2155,7 @@ describe('Saved views', () => {
     filter('')
     await waitFor(() => expect(listed('Widgets flicker')).toBeInTheDocument())
     expect(savedRow('Picker work')).not.toHaveAttribute('aria-current')
+    expect(saveButton()).toBeNull()
     fireEvent.click(savedRow('Picker work')!)
     await waitFor(() => expect(listed('Widgets flicker')).toBeNull())
     expect(screen.getByRole('searchbox')).toHaveValue('picker')
@@ -2248,8 +2289,9 @@ describe('Pull request status', () => {
     api.sync.mockResolvedValue(data)
     await renderApp()
     const pull = within(row('Add the widget picker'))
+    const titleLine = within(pull.getByText('Add the widget picker').parentElement!)
+    expect(titleLine.getByRole('time')).toHaveAttribute('datetime', asked.updatedAt)
     const metadata = within(pull.getByText('#42').parentElement!)
-    expect(metadata.getByRole('time')).toHaveAttribute('datetime', asked.updatedAt)
     expect(metadata.getByTitle('Checks failed')).toHaveTextContent('Checks failed')
     expect(metadata.getByTitle('Review required')).toHaveTextContent('Review required')
     expect(within(row('Widgets flicker')).queryByText(/Checks|Review|Approved/)).toBeNull()
@@ -2470,13 +2512,13 @@ describe('Settings', () => {
   it('lists the key of every inbox view, as g and that key work', async () => {
     await renderApp()
     openSettingsPage('Shortcuts')
-    const names = screen.getByText(/^Go to All/).textContent!.replace('Go to ', '').split(', ')
-    const keys = screen.getByText(/ · /, { selector: 'kbd' }).textContent!.split(' · ')
-    expect(names).toHaveLength(Object.keys(inboxViews).length)
+    const views = within(screen.getByRole('heading', { name: 'Go to a view' }).closest('section')!).getAllByRole('listitem')
+      .map(view => ({ name: view.firstChild!.textContent!, keys: [...view.querySelectorAll('kbd')].map(key => key.textContent!) }))
+    expect(views).toHaveLength(Object.keys(inboxViews).length)
     fireEvent.click(screen.getByText('Back'))
-    for (const [index, name] of names.entries()) {
-      press('g')
-      press(keys[index])
+    for (const { name, keys } of views) {
+      expect(keys).toHaveLength(2)
+      for (const key of keys) press(key)
       await waitFor(() => expect(screen.getByRole('heading', { level: 1 })).toHaveTextContent(new RegExp(`^${name}`)))
     }
   })

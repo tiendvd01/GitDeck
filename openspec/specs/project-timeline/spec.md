@@ -103,7 +103,7 @@ Khi có field chia nhóm, các item đã lên lịch SHALL được chia nhóm t
 
 ### Requirement: Trục ngày, dải iteration và hôm nay
 
-Trục ngày SHALL phủ mọi thanh, mọi mốc và ngày hôm nay. Khi có field iteration, nền timeline SHALL có một dải cho mỗi iteration của field đó, cả iteration đã xong, nằm trong trục ngày, kèm tên iteration. Timeline SHALL có một vạch ở ngày hôm nay, và cuộn ngang tới hôm nay khi mở một project.
+Trục ngày SHALL phủ mọi thanh, mọi mốc và ngày hôm nay. Khi có field iteration, nền timeline SHALL có một dải cho mỗi iteration của field đó, cả iteration đã xong, nằm trong trục ngày, kèm tên iteration. Trục ngày SHALL hiện tên tháng, và tên của tháng đang xem SHALL vẫn thấy khi cuộn ngang trong tháng đó. Timeline SHALL có một vạch ở ngày hôm nay, với nhãn "Today" kèm số ngày trên trục, và cuộn ngang tới hôm nay khi mở một project.
 
 #### Scenario: Dải iteration
 
@@ -115,9 +115,19 @@ Trục ngày SHALL phủ mọi thanh, mọi mốc và ngày hôm nay. Khi có fi
 - **WHEN** người dùng mở Timeline của một project
 - **THEN** vạch hôm nay hiện trong vùng đang nhìn thấy
 
+#### Scenario: Nhãn hôm nay
+
+- **WHEN** hôm nay là 2026-12-30
+- **THEN** trục ngày có nhãn "Today 30" ở đầu vạch hôm nay
+
+#### Scenario: Tên tháng khi cuộn ngang
+
+- **WHEN** ngày đầu tháng 12 đã cuộn ra ngoài và các ngày cuối tháng 12 còn hiện
+- **THEN** tên tháng 12 vẫn hiện ở đầu phần trục đang thấy
+
 ### Requirement: Mở item từ Timeline
 
-Click thanh, mốc hoặc tiêu đề dòng của một issue hay pull request SHALL mở item đó trong panel chi tiết, như click card trên Board. Draft issue SHALL không mở được. Item panel chi tiết đang hiện SHALL được đánh dấu trên Timeline.
+Click thanh, mốc hoặc tiêu đề dòng của một issue hay pull request SHALL mở item đó trong panel chi tiết, như click card trên Board. Draft issue SHALL không mở được. Item panel chi tiết đang hiện SHALL được đánh dấu trên Timeline, và Timeline SHALL cuộn cho tới khi phần đầu của thanh hoặc mốc của nó, nơi có số của item, hiện ra giữa cột tên item và panel.
 
 #### Scenario: Click thanh của một issue
 
@@ -133,6 +143,11 @@ Click thanh, mốc hoặc tiêu đề dòng của một issue hay pull request S
 
 - **WHEN** panel chi tiết đang hiện `acme/widgets#7`
 - **THEN** dòng của `acme/widgets#7` trên Timeline được đánh dấu là item hiện tại
+
+#### Scenario: Thanh của item đang bị che
+
+- **WHEN** người dùng click tiêu đề dòng của `acme/widgets#7` và panel mở ra sẽ che thanh của nó
+- **THEN** Timeline cuộn ngang để phần đầu của thanh nằm ngay cạnh cột tên item, không bị cột đó hay panel che
 
 ### Requirement: Project không có field ngày hay iteration
 

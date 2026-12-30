@@ -36,7 +36,7 @@ Phần tử đang nhận focus từ bàn phím SHALL có viền focus dày ít n
 
 ### Requirement: Tương phản của chữ
 
-Ở mọi theme có sẵn, chữ chính, chữ phụ (`muted-foreground`) và chữ nhạt (`subtle-foreground`) SHALL tương phản ít nhất 4.5:1 với các nền mà chúng được vẽ lên: nền chính, nền phụ và nền sidebar. Trên dòng đang chọn (danh sách item, sidebar, nhãn dòng của Timeline), chữ vẽ trực tiếp trên nền của dòng SHALL dùng màu chữ chính, và màu chữ chính SHALL tương phản ít nhất 4.5:1 với nền đó. Chip có nền riêng không thuộc quy định này.
+Ở mọi theme có sẵn, chữ chính, chữ phụ (`muted-foreground`) và chữ nhạt (`subtle-foreground`) SHALL tương phản ít nhất 4.5:1 với các nền mà chúng được vẽ lên: nền chính, nền phụ và nền sidebar. Chữ của một chip có màu nằm trên nền chính SHALL tương phản ít nhất 4.5:1 với nền của chip. Trên dòng đang chọn (danh sách item, sidebar, nhãn dòng của Timeline), chữ vẽ trực tiếp trên nền của dòng SHALL dùng màu chữ chính, và màu chữ chính SHALL tương phản ít nhất 4.5:1 với nền đó. Chip lý do, chip CI và chip review của dòng đang chọn SHALL cũng dùng màu chữ chính thay cho màu của chúng.
 
 #### Scenario: Chữ phụ ở theme Paper và One Dark Pro
 
@@ -48,18 +48,76 @@ Phần tử đang nhận focus từ bàn phím SHALL có viền focus dày ít n
 - **WHEN** một item trong danh sách đang được chọn
 - **THEN** giờ cập nhật và tên repository của dòng đó được vẽ bằng màu chữ chính
 
-### Requirement: Mặt kính và nền phía sau
+#### Scenario: Chip của dòng đang chọn
 
-Các vùng của cửa sổ SHALL là những tấm kính nổi trên một nền gồm ba dải màu lấy từ màu nhấn và màu trạng thái của theme đang dùng, với mọi theme có sẵn và theme tuỳ chỉnh. Mỗi dải màu SHALL chỉ đậm tới mức chữ chính, chữ phụ, chữ nhạt và màu `primary` vẽ trên kính còn tương phản ít nhất 4.5:1. Khi hệ thống báo người dùng muốn giảm trong suốt, các tấm kính SHALL là nền đặc.
+- **WHEN** một pull request có chip lý do, chip CI và chip review đang được chọn trong danh sách
+- **THEN** chữ và biểu tượng của cả ba chip được vẽ bằng màu chữ chính
 
-#### Scenario: Theme có chữ phụ nhạt
+### Requirement: Cửa sổ là một tấm kính
 
-- **WHEN** chữ phụ của một theme chỉ vừa đạt 4.5:1 trên nền chính
-- **THEN** các dải màu nhạt dần về màu nền cho tới khi chữ phụ trên kính đạt lại 4.5:1
+Trên macOS, cửa sổ SHALL là một tấm kính của hệ thống, nhìn xuyên xuống desktop và các cửa sổ phía sau: Liquid Glass từ macOS 26, lớp mờ của hệ thống ở bản cũ hơn. Danh sách, cột Board, Timeline và trang Settings SHALL là những tấm trong suốt một phần nằm trên kính đó. Sidebar, panel chi tiết, menu, dialog và thông báo SHALL là kính nổi. Kính SHALL sáng hoặc tối theo chế độ đang dùng trong app, kể cả khi hệ thống ở chế độ khác. Khi hệ thống bật Reduce transparency, cửa sổ SHALL đặc. Trên Linux và trong trình duyệt, cửa sổ SHALL đặc.
+
+#### Scenario: Nhìn xuyên ra desktop
+
+- **WHEN** GitDeck chạy trên macOS 26 với các cài đặt mặc định
+- **THEN** màu của desktop phía sau hiện mờ qua cả cửa sổ, ở khoảng giữa các vùng lẫn dưới danh sách
+
+#### Scenario: App tối trên hệ thống sáng
+
+- **WHEN** hệ thống đang ở chế độ sáng và người dùng chọn Dark trong **Settings › Appearance**
+- **THEN** kính của cửa sổ, sidebar và menu tối, cùng với theme tối
+
+#### Scenario: Giảm trong suốt
+
+- **WHEN** Reduce transparency của hệ thống đang bật
+- **THEN** cửa sổ là nền đặc màu của theme, dù Transparency đang ở mức nào
+
+#### Scenario: Linux
+
+- **WHEN** GitDeck chạy trên Linux
+- **THEN** cửa sổ là nền đặc màu của theme
+
+### Requirement: Chỉnh kính của cửa sổ
+
+Trên macOS, **Settings › Appearance** SHALL có hai thanh kéo: Transparency từ 0 đến 100%, mặc định 70%, và Blur từ 0 đến 60 px, mặc định 20 px. Transparency là phần của desktop hiện qua cửa sổ; ở 0% cửa sổ SHALL đặc. Blur SHALL cộng thêm vào độ mờ có sẵn của kính. Thay đổi SHALL có hiệu lực ngay trong lúc kéo và SHALL được giữ trên máy sau khi khởi động lại app. Thanh kéo đang khác mặc định SHALL có nút Reset. Nơi cửa sổ luôn đặc (Linux, trình duyệt) SHALL NOT có hai thanh kéo này. Khi Reduce transparency của hệ thống đang bật, hai thanh kéo SHALL bị khoá, kèm dòng nói vì sao.
+
+#### Scenario: Kéo Transparency về 0
+
+- **WHEN** người dùng kéo Transparency từ 70% về 0%
+- **THEN** cửa sổ đặc dần trong lúc kéo, và ở 0% không còn thấy gì ở phía sau
+
+#### Scenario: Nhớ sau khi khởi động lại
+
+- **WHEN** người dùng đặt Blur 40 px rồi khởi động lại app
+- **THEN** Blur vẫn là 40 px
+
+#### Scenario: Về mặc định
+
+- **WHEN** Transparency đang là 35% và người dùng bấm Reset của nó
+- **THEN** Transparency trở lại 70% và nút Reset biến mất
+
+### Requirement: Màu chữ trên kính
+
+Khi cửa sổ trong suốt, chữ chính, chữ phụ và chữ nhạt SHALL tương phản ít nhất 4.5:1 với kính, dù phía sau cửa sổ là nền trắng hay nền đen. App SHALL đạt mức đó bằng cách dịch màu chữ về phía trắng ở theme tối, về phía đen ở theme sáng, và chỉ dịch vừa đủ. Màu nhấn và màu trạng thái SHALL dịch cùng cách, nhưng dừng khi dịch thêm sẽ làm các trạng thái khó phân biệt. Khi cửa sổ đặc, app SHALL dùng đúng màu của theme. Màu viền và nền phụ do theme đặt SHALL vẫn có tác dụng trên kính, với theme có sẵn lẫn theme tuỳ chỉnh.
+
+#### Scenario: Desktop trắng sau theme tối
+
+- **WHEN** cửa sổ dùng theme One Dark Pro với Transparency 70% và nằm trên một desktop trắng
+- **THEN** chữ chính, chữ phụ và chữ nhạt trên kính đạt ít nhất 4.5:1
+
+#### Scenario: Cửa sổ đặc
+
+- **WHEN** Transparency là 0%
+- **THEN** chữ và màu trạng thái có đúng màu mà theme đặt
+
+#### Scenario: Theme tuỳ chỉnh đặt màu viền
+
+- **WHEN** một file theme đặt `border` và người dùng chọn theme đó
+- **THEN** viền trên kính mang sắc của màu đó, và khi cửa sổ đặc thì viền trên nền chính đúng bằng màu đó
 
 ### Requirement: Cảnh báo tương phản cho theme tuỳ chỉnh
 
-Khi đọc một file theme tuỳ chỉnh, app SHALL cảnh báo từng cặp màu không đạt mức ở hai requirement trên, nêu tỉ lệ đo được, tên hai màu và mức cần đạt. Theme vẫn dùng được khi có cảnh báo.
+Khi đọc một file theme tuỳ chỉnh, app SHALL cảnh báo từng cặp màu không đạt mức của requirement "Viền focus nhìn thấy được" và requirement "Tương phản của chữ", nêu tỉ lệ đo được, tên hai màu và mức cần đạt. Theme vẫn dùng được khi có cảnh báo.
 
 #### Scenario: Viền focus quá nhạt
 

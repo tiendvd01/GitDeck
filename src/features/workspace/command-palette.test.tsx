@@ -8,10 +8,10 @@ const commands: Command[] = [
   { id: 'sync', title: 'Sync now', run: () => {} },
 ]
 
-function open() {
+function open(list = commands) {
   const onRun = vi.fn()
   const onClose = vi.fn()
-  render(<CommandPalette commands={commands} onRun={onRun} onClose={onClose} />)
+  render(<CommandPalette commands={list} onRun={onRun} onClose={onClose} />)
   const input = screen.getByRole('combobox', { name: 'Search commands' })
   const type = (value: string) => fireEvent.change(input, { target: { value } })
   const press = (key: string) => fireEvent.keyDown(input, { key })
@@ -47,6 +47,45 @@ describe('CommandPalette', () => {
     press('ArrowUp')
     press('Enter')
     expect(onRun).toHaveBeenCalledWith('go-board')
+  })
+
+  describe('in sections', () => {
+    const command = (id: string, title: string): Command => ({ id, title, run: () => {} })
+    const every = [...commands, command('view-snoozed', 'Go to Snoozed'), command('saved-view-0', 'Go to Mine'), command('archive', 'Archive'),
+      command('brand-new', 'Something new'), command('settings', 'Settings: Appearance'), command('close-item', 'Close issue')]
+    const sections = () => screen.queryAllByRole('group').map(group => group.getAttribute('aria-label'))
+
+    it('puts the commands of the selected item first, and the keys follow the order on screen', () => {
+      const { onRun, press, titles } = open(every)
+      expect(sections()).toEqual(['Selected item', 'Go to', 'App', 'Settings'])
+      expect(titles()).toEqual(['Archive', 'Close issue', 'Go to Inbox', 'Go to Board', 'Go to Snoozed', 'Go to Mine', 'Sync now', 'Something new', 'Settings: Appearance'])
+      expect(screen.getAllByRole('option')[0]).toHaveAttribute('aria-selected', 'true')
+      press('ArrowDown')
+      press('ArrowDown')
+      press('Enter')
+      expect(onRun).toHaveBeenCalledWith('go-inbox')
+    })
+
+    it('says the section once on screen, while each option keeps its whole title as its name', () => {
+      open(every)
+      expect(screen.getByText('Snoozed')).toHaveTextContent(/^Go to Snoozed$/)
+      expect(screen.getByText('Go to', { selector: '.section-label' })).toHaveAttribute('aria-hidden', 'true')
+      for (const title of ['Go to Snoozed', 'Settings: Appearance', 'Sync now']) expect(screen.getByRole('option', { name: title })).toBeInTheDocument()
+    })
+
+    it('has an icon for every command, also one it does not know', () => {
+      open(every)
+      for (const option of screen.getAllByRole('option')) expect(option.querySelector('svg')).not.toBeNull()
+    })
+
+    it('narrows across the sections and drops the empty ones', () => {
+      const { type, titles } = open(every)
+      type('ar')
+      expect(titles()).toEqual(['Archive', 'Go to Board', 'Settings: Appearance'])
+      type('settings')
+      expect(titles()).toEqual(['Settings: Appearance'])
+      expect(sections()).toEqual(['Settings'])
+    })
   })
 
   it('runs the command that is clicked', () => {

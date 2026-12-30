@@ -174,7 +174,7 @@ Panel SHALL dùng cùng một độ rộng ở List, Board và overlay ở cửa
 
 ### Requirement: Vị trí panel theo độ rộng cửa sổ
 
-Panel đang mở SHALL phủ lên list hoặc board và giữ nguyên độ rộng của nội dung phía sau. Panel SHALL là một tấm kính nổi, cách mép vùng nội dung một khoảng nhỏ, và không làm tối phần list hoặc board còn lộ. Click vào workspace bên ngoài panel SHALL đóng panel.
+Panel đang mở SHALL phủ lên list hoặc board và giữ nguyên độ rộng của nội dung phía sau. Panel SHALL là một tấm kính nổi và không làm tối phần list hoặc board còn lộ. Ở List, panel SHALL cách mép của danh sách một khoảng nhỏ. Ở Board và Timeline, panel SHALL bắt đầu bên dưới ô lọc của project, ngang với đầu các cột, và SHALL NOT che ô lọc trừ khi được phóng to. Click vào workspace bên ngoài panel SHALL đóng panel.
 
 #### Scenario: Cửa sổ rộng
 
@@ -185,6 +185,11 @@ Panel đang mở SHALL phủ lên list hoặc board và giữ nguyên độ rộ
 
 - **WHEN** cửa sổ hẹp hơn 1000 point và panel mở ra
 - **THEN** panel hiện đè lên list hoặc board, không kèm lớp làm tối
+
+#### Scenario: Panel trên Board
+
+- **WHEN** người dùng mở một card trên Board
+- **THEN** ô lọc của project vẫn thấy hết và dùng được, và mép trên của panel ngang với đầu các cột
 
 #### Scenario: Click bên cạnh panel
 
@@ -205,9 +210,23 @@ Một item đã sync SHALL được đánh dấu đã đọc ngay khi hiện tro
 - **WHEN** panel đang đóng và người dùng chuyển dòng chọn tới một item chưa đọc
 - **THEN** item đó vẫn là chưa đọc
 
+### Requirement: Thứ tự phần đầu của panel
+
+Phần đầu của panel SHALL hiện, từ trên xuống: một dòng có liên kết `owner/repo #số` mở item trên GitHub, menu **Action with AI**, nút phóng to và nút đóng; tiêu đề; tác giả, lần cập nhật và trạng thái; và với pull request, dòng nhánh cùng số file thay đổi rồi tới hàng nút. Số của item SHALL chỉ hiện một lần. Hàng nút của pull request SHALL có các thao tác trên GitHub ở bên trái (**Ready for review**, **Merge**, **Review**, tuỳ trạng thái), và số comment, Snooze, **More actions** ở bên phải. Issue SHALL NOT có hàng nút: số comment, Snooze và **More actions** của nó nằm ở cuối dòng tác giả.
+
+#### Scenario: Pull request đang mở
+
+- **WHEN** panel hiện pull request `acme/widgets#42` đang mở
+- **THEN** phần đầu có đúng một chỗ ghi `#42`, là liên kết ở dòng đầu, và Merge cùng Review nằm ngay dưới dòng nhánh
+
+#### Scenario: Issue
+
+- **WHEN** panel hiện một issue
+- **THEN** số comment, Snooze và More actions nằm cùng dòng với tác giả, và thanh tab nằm ngay dưới dòng đó
+
 ### Requirement: Header thu gọn khi cuộn nội dung
 
-Khi người dùng cuộn nội dung của panel xuống, header SHALL thu lại thành một dòng gồm loại và số của item, tiêu đề trên một dòng và các nút phóng to, đóng. Header gọn và thanh tab SHALL nằm cố định ở đầu panel. Cuộn về gần đầu SHALL đưa header về đầy đủ. Header SHALL NOT thu lại khi nội dung sẽ hết chỗ cuộn sau khi header thu, và SHALL hiện đầy đủ trong lúc menu snooze mở.
+Khi người dùng cuộn nội dung của panel xuống, header SHALL thu lại thành một dòng gồm liên kết có biểu tượng loại và số của item, tiêu đề, menu **Action with AI** và các nút phóng to, đóng. Header gọn và thanh tab SHALL nằm cố định ở đầu panel. Cuộn về gần đầu SHALL đưa header về đầy đủ. Header SHALL NOT thu lại khi nội dung sẽ hết chỗ cuộn sau khi header thu, và SHALL hiện đầy đủ trong lúc menu snooze mở.
 
 #### Scenario: Cuộn xuống
 
@@ -232,7 +251,7 @@ Khi người dùng cuộn nội dung của panel xuống, header SHALL thu lại
 #### Scenario: Phần bị ẩn không nhận focus
 
 - **WHEN** header đang thu gọn
-- **THEN** các nút và liên kết ở phần bị ẩn không nhận được focus bằng Tab
+- **THEN** các nút ở phần bị ẩn không nhận được focus bằng Tab
 
 ### Requirement: Timeline mở ở hoạt động mới nhất
 

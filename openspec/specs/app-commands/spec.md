@@ -27,7 +27,7 @@ Bảng lệnh SHALL liệt kê: chuyển tới từng view của Inbox, tới Bo
 #### Scenario: Không có item đang chọn
 
 - **WHEN** bảng lệnh mở khi không có item nào được chọn
-- **THEN** bảng không có các lệnh Archive, Snooze, Pin, đánh dấu đã đọc và mở trên GitHub
+- **THEN** bảng không có các lệnh Archive, Snooze, Pin, đánh dấu đã đọc và mở trên GitHub, và không có nhóm Selected item
 
 #### Scenario: Item đã archive
 
@@ -38,6 +38,25 @@ Bảng lệnh SHALL liệt kê: chuyển tới từng view của Inbox, tới Bo
 
 - **WHEN** bảng lệnh hiện lệnh Sync
 - **THEN** cùng dòng đó có phím tắt `⌘R`
+
+### Requirement: Nhóm và biểu tượng của lệnh
+
+Bảng lệnh SHALL chia lệnh thành các nhóm có tiêu đề, theo thứ tự: Selected item (lệnh trên item đang chọn), Go to (các view của Inbox, view đã lưu, Board và Timeline), App (các lệnh còn lại) và Settings (từng trang). Nhóm không có lệnh nào để hiện SHALL bị ẩn cùng tiêu đề. Mỗi lệnh SHALL có một biểu tượng trước tên. Trong nhóm Go to và Settings, tên đang hiện SHALL NOT lặp lại tên nhóm, còn ô tìm và trình đọc màn hình SHALL vẫn dùng tên đầy đủ, ví dụ "Go to Board".
+
+#### Scenario: Có item đang chọn
+
+- **WHEN** bảng lệnh mở khi một item đang được chọn
+- **THEN** nhóm Selected item đứng đầu danh sách, trước nhóm Go to
+
+#### Scenario: Chỉ còn một nhóm có lệnh khớp
+
+- **WHEN** người dùng gõ "settings"
+- **THEN** bảng chỉ hiện nhóm Settings với các trang của nó
+
+#### Scenario: Tìm bằng tên đầy đủ
+
+- **WHEN** người dùng gõ "go to board"
+- **THEN** bảng còn lệnh Board trong nhóm Go to
 
 ### Requirement: Lọc và chạy lệnh
 

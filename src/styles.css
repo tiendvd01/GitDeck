@@ -26,58 +26,105 @@
  * warning (running, expiring), violet (merged, completed), draft (draft, pending).
  * The accent marks unread, selection and the reason chip.
  *
- * Every region is a pane of glass over the ribbons of Backdrop: `glass bg-glass-chrome` for the sidebar and
- * toolbars, `glass bg-glass-pane` for content, `glass-float bg-glass-float` for what lies over a pane.
- * What sits on glass (a field, a button, a chip) is a translucent fill without a blur of its own. What covers content
- * inside a pane (a sticky header, the filter suggestions) is opaque, bg-(--muted): glass inside glass does not blur.
+ * The window is one sheet of glass over the desktop. What lies on it:
+ *   plate        content (list, columns, timeline, settings): a see-through fill, no blur of its own. `rim` adds the light on its edge.
+ *   glass        the sidebar: the system's Liquid Glass, or a blur where there is none
+ *   glass-float  the same for what floats over content: detail panel, menus, dialogs, notices
+ *   blur-under   what sticks while content scrolls under it (the axis and item column of the timeline)
+ *   veil         the same, fading in from the left edge of a plate, where the blur would pick up what lies outside it
+ *   bead         a button or field on any of these
  */
 :root {
-  /* theme.ts limits the ribbons by how much these hide: keep the percentages the same in both. */
-  --glass-chrome: color-mix(in srgb, var(--sidebar) 70%, transparent);
-  --glass-pane: color-mix(in srgb, var(--background) 80%, transparent);
-  --glass-float: color-mix(in srgb, var(--popover) 80%, transparent);
-  --glass-edge: rgb(255 255 255 / 0.75);
-  --glass-glint: rgb(255 255 255 / 0.9);
-  --glass-shadow: 0 10px 28px color-mix(in srgb, var(--foreground) 12%, transparent);
-  --glass-lift: 0 20px 52px color-mix(in srgb, var(--foreground) 26%, transparent);
-  --ground: color-mix(in srgb, var(--ribbon-1) 45%, var(--background));
-  --control: color-mix(in srgb, var(--background) 65%, transparent);
-  --well: color-mix(in srgb, var(--foreground) 7%, transparent);
+  /* Set by theme.ts from Settings: how much of the desktop shows through the window (0 to 1), and how far it is blurred. */
+  --see: 0;
+  --blur: 0px;
+  /* theme.ts works out text colors from --ground and --plate: keep the percentages the same in both. */
+  --ground: color-mix(in srgb, var(--foreground) 4%, var(--sidebar));
+  --window: color-mix(in srgb, var(--ground) calc(100% * (1 - var(--see))), transparent);
+  --side: color-mix(in srgb, var(--sidebar) calc(100% * (1 - var(--see))), transparent);
+  --plate: color-mix(in srgb, var(--background) calc(100% - 78% * var(--see)), transparent);
+  --float: color-mix(in srgb, var(--popover) calc(100% - 88% * var(--see)), transparent);
+  --rim: rgb(255 255 255 / 0.85);
+  --rim-low: rgb(255 255 255 / 0.35);
+  --edge: rgb(0 0 0 / 0.07);
+  --lift-1: 0 1px 2px rgb(0 0 0 / 0.05), 0 8px 24px rgb(0 0 0 / 0.07);
+  --lift-2: 0 2px 6px rgb(0 0 0 / 0.08), 0 18px 48px rgb(0 0 0 / 0.2);
+  --control: rgb(255 255 255 / 0.62);
+  --well: color-mix(in srgb, var(--foreground) 8%, transparent);
+  --line: color-mix(in srgb, var(--border) 80%, transparent);
   --font-ui: -apple-system, BlinkMacSystemFont, "SF Pro Text", Inter, system-ui, "Segoe UI", sans-serif;
   --font-code: "SF Mono", ui-monospace, "JetBrains Mono", Menlo, Consolas, monospace;
-  --radius: 0.6875rem;
+  --radius: 0.625rem;
 }
 
 .dark {
-  --glass-edge: rgb(255 255 255 / 0.14);
-  --glass-glint: rgb(255 255 255 / 0.16);
-  --glass-shadow: 0 12px 32px rgb(0 0 0 / 0.3);
-  --glass-lift: 0 24px 60px rgb(0 0 0 / 0.5);
-  --ground: color-mix(in srgb, #000 35%, var(--background));
-  --control: color-mix(in srgb, var(--secondary) 65%, transparent);
-  --well: rgb(0 0 0 / 0.24);
+  --ground: color-mix(in srgb, #000 22%, var(--background));
+  --rim: rgb(255 255 255 / 0.34);
+  --rim-low: rgb(255 255 255 / 0.1);
+  --edge: rgb(0 0 0 / 0.35);
+  --lift-1: 0 1px 2px rgb(0 0 0 / 0.2), 0 10px 28px rgb(0 0 0 / 0.18);
+  --lift-2: 0 2px 8px rgb(0 0 0 / 0.3), 0 22px 60px rgb(0 0 0 / 0.42);
+  --control: rgb(255 255 255 / 0.09);
+  --well: rgb(0 0 0 / 0.22);
 }
 
-@media (prefers-reduced-transparency: reduce) {
-  :root {
-    --glass-chrome: var(--sidebar);
-    --glass-pane: var(--background);
-    --glass-float: var(--popover);
+@utility plate {
+  background: var(--plate);
+  box-shadow: 0 0 0 0.5px var(--edge), var(--lift-1);
+}
+
+/* The light that runs along a glass edge: strong where it falls in, at the top left, and again where it leaves. */
+@utility rim {
+  position: relative;
+  &::after {
+    content: "";
+    position: absolute;
+    inset: 0;
+    z-index: 1;
+    padding: 1px;
+    border-radius: inherit;
+    background: linear-gradient(145deg, var(--rim), var(--rim-low) 28%, var(--rim-low) 72%, var(--rim));
+    mask: linear-gradient(#000 0 0) content-box exclude, linear-gradient(#000 0 0);
+    pointer-events: none;
+    opacity: 0.7;
   }
 }
 
 @utility glass {
-  border: 1px solid var(--glass-edge);
-  box-shadow: inset 0 1px 0 var(--glass-glint), var(--glass-shadow);
-  -webkit-backdrop-filter: blur(32px);
-  backdrop-filter: blur(32px);
+  background: var(--side);
+  box-shadow: 0 0 0 0.5px var(--edge), inset 0 0.5px 0 var(--rim), var(--lift-1);
+  -webkit-backdrop-filter: blur(28px) saturate(1.7);
+  backdrop-filter: blur(28px) saturate(1.7);
+}
+@utility glass-float {
+  background: var(--float);
+  box-shadow: 0 0 0 0.5px var(--edge), inset 0 0.5px 0 var(--rim), var(--lift-2);
+  -webkit-backdrop-filter: blur(32px) saturate(1.7);
+  backdrop-filter: blur(32px) saturate(1.7);
+}
+/* The system's glass brings its own blur, edge and shadow. WebKit has it only in the app's window, see src-tauri/src/window.rs. */
+@supports (-apple-visual-effect: -apple-system-glass-material) {
+  .glass, .glass-float {
+    -webkit-backdrop-filter: none;
+    backdrop-filter: none;
+    -apple-visual-effect: -apple-system-glass-material;
+    box-shadow: none;
+  }
 }
 
-@utility glass-float {
-  border: 1px solid var(--glass-edge);
-  box-shadow: inset 0 1px 0 var(--glass-glint), var(--glass-lift);
-  -webkit-backdrop-filter: blur(40px);
-  backdrop-filter: blur(40px);
+@utility blur-under {
+  -webkit-backdrop-filter: blur(14px);
+  backdrop-filter: blur(14px);
+}
+@utility veil {
+  @apply blur-under;
+  mask-image: linear-gradient(to right, transparent, #000 9px);
+}
+
+/* A capsule that catches light on its upper edge. */
+@utility bead {
+  background-color: var(--control);
+  box-shadow: inset 0 0 0 0.5px var(--line), inset 0 1px 0 -0.25px var(--rim-low), 0 1px 2px rgb(0 0 0 / 0.08);
 }
 
 @theme inline {
@@ -87,33 +134,30 @@
   --radius-md: calc(var(--radius) - 2px);
   --radius-lg: var(--radius);
   --radius-xl: calc(var(--radius) + 2px);
-  --radius-float: 16px;
+  --radius-float: 14px;
   --radius-pane: 18px;
-  --color-glass-chrome: var(--glass-chrome);
-  --color-glass-pane: var(--glass-pane);
-  --color-glass-float: var(--glass-float);
   --color-control: var(--control);
   --color-well: var(--well);
   --color-background: var(--background);
   --color-foreground: var(--foreground);
-  --color-card: color-mix(in srgb, var(--card) 55%, transparent);
+  --color-card: var(--card);
   --color-card-foreground: var(--card-foreground);
   --color-popover: var(--popover);
   --color-popover-foreground: var(--popover-foreground);
   --color-primary: var(--primary);
   --color-primary-solid: var(--primary-solid);
   --color-primary-foreground: var(--primary-foreground);
-  --color-secondary: color-mix(in srgb, var(--secondary) 70%, transparent);
+  --color-secondary: var(--secondary);
   --color-secondary-foreground: var(--secondary-foreground);
-  --color-muted: color-mix(in srgb, var(--muted) 60%, transparent);
+  --color-muted: var(--muted);
   --color-muted-foreground: var(--muted-foreground);
   --color-subtle-foreground: var(--subtle-foreground);
   --color-accent: var(--accent);
   --color-accent-foreground: var(--accent-foreground);
   --color-selection: color-mix(in srgb, var(--selection) 80%, transparent);
-  --color-border: color-mix(in srgb, var(--border) 80%, transparent);
-  --color-border-subtle: var(--border-subtle);
-  --color-input: var(--input);
+  --color-border: var(--line);
+  --color-border-subtle: color-mix(in srgb, var(--border-subtle) 80%, transparent);
+  --color-input: color-mix(in srgb, var(--input) 80%, transparent);
   --color-ring: var(--ring);
   --color-sidebar: var(--sidebar);
   --color-sidebar-foreground: var(--sidebar-foreground);
@@ -140,7 +184,7 @@
 @layer base {
   * { @apply border-border; }
   html, body, #root { height: 100%; }
-  body { @apply min-w-0 overflow-hidden bg-(--ground) font-sans text-[13px] text-foreground antialiased; }
+  body { @apply min-w-0 overflow-hidden bg-(--window) font-sans text-[13px] text-foreground antialiased; }
   button:not(:disabled), select:not(:disabled) { @apply cursor-pointer; }
   input::placeholder, textarea::placeholder { @apply text-subtle-foreground; }
 
@@ -156,9 +200,16 @@
 }
 
 @layer components {
+  /* A card or a button is lighter than the plate that theme.ts checks a chip's color on. In a dark theme that costs the text its contrast, so a chip there gets a dark backing. */
+  .dark .bead [data-slot="badge"] { background-image: linear-gradient(color-mix(in srgb, var(--background) 60%, transparent) 0 0); }
+  /* The knob is a drop of glass on a thin track, as in the system's own settings. */
+  .slider { @apply h-6 cursor-pointer appearance-none bg-transparent outline-none disabled:cursor-default disabled:opacity-45; }
+  .slider::-webkit-slider-runnable-track { height: 4px; border-radius: 99px; background: linear-gradient(to right, var(--primary-solid) var(--at), color-mix(in srgb, var(--foreground) 16%, transparent) var(--at)); }
+  .slider::-webkit-slider-thumb { @apply appearance-none; width: 26px; height: 17px; margin-top: -6.5px; border-radius: 99px; background: #fff; box-shadow: 0 0 0 0.5px rgb(0 0 0 / 0.12), 0 1px 4px rgb(0 0 0 / 0.28); }
+  .slider:focus-visible::-webkit-slider-thumb { outline: 2px solid var(--ring); outline-offset: 2px; }
   /* Section label: "Inbox", "Details", group headers. */
   .section-label { @apply text-[11px] font-semibold tracking-[0.02em] text-muted-foreground; }
-  .kbd { @apply inline-flex h-4 min-w-4 items-center justify-center rounded-[5px] border border-border bg-control px-1 font-mono text-[10px] leading-none font-medium text-muted-foreground; }
+  .kbd { @apply inline-flex h-4 min-w-4 items-center justify-center rounded-[5px] bg-well px-1 font-mono text-[10px] leading-none font-medium text-muted-foreground; }
   .work-markdown { @apply space-y-2 text-[12.5px] leading-[18px] text-subtle-foreground wrap-anywhere; }
   .work-markdown :is(h1, h2, h3, h4, h5, h6) { @apply font-semibold text-foreground; }
   .work-markdown h1 { @apply text-base; }
@@ -169,7 +220,7 @@
   .work-markdown ul { @apply list-disc pl-5; }
   .work-markdown ol { @apply list-decimal pl-5; }
   .work-markdown li { @apply my-0.5; }
-  .work-markdown code { @apply rounded-sm bg-code px-1 font-mono text-[length:var(--code-font-size,11.5px)]; }
+  .work-markdown code { @apply rounded-[5px] bg-secondary px-1 font-mono text-[length:var(--code-font-size,11.5px)]; }
   .work-markdown pre { @apply overflow-auto rounded-md border border-border-subtle bg-code p-2.5 font-mono text-[length:var(--code-font-size,11.5px)] leading-[1.65]; }
   .work-markdown pre code { @apply bg-transparent p-0; }
   .work-markdown :is(td, th) { @apply border p-1; }

@@ -17,7 +17,8 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - runner: macos-15
+          # macOS 26 gives the glass window its new look only to an app linked against its SDK.
+          - runner: macos-26
             target: universal-apple-darwin
             bundles: dmg
             artifact: GitDeck-macOS-universal

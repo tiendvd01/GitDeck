@@ -47,7 +47,7 @@ function Upstream({ status }: { status: GitStatus }) {
 export function GitStatusPanel({ status, checking, onRefresh }: { status?: GitStatus; checking: boolean; onRefresh: () => void }) {
   const total = changeCount(status)
   const [opened, setOpened] = useState<GitChange | null>(null)
-  return <div className="grid gap-2.5 rounded-lg border border-border-subtle bg-muted p-3 text-xs">
+  return <div className="grid gap-2.5 rounded-[14px] bg-muted px-3.5 py-3 text-xs">
     <div className="flex flex-wrap items-center gap-x-3 gap-y-1.5">
       {!status ? <span className="text-muted-foreground">Reading Git status…</span> : <>
         <span className="flex min-w-0 items-center gap-1.5 font-medium">

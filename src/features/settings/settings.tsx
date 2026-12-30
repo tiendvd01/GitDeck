@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
+import { useEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode } from 'react'
 import { getVersion } from '@tauri-apps/api/app'
 import { ArrowLeft, Bell, Check, ChevronDown, CircleUser, FolderGit2, Keyboard, Minus, Monitor, Moon, Palette, Plus, Search, Sparkles, Sun, Terminal, TriangleAlert, type LucideIcon } from 'lucide-react'
 import { api, type GitHubCliStatus, type NotificationSettings } from '@/api'
@@ -14,11 +14,11 @@ import { GitHubAccountMenu, type GitHubAccountList } from '@/features/workspace/
 import { CODE_SIZE, ZOOM_STEPS, defaultFontLabel, fontChoices, fontFamilies, nextCodeSize, nextZoom, setDisplay, useDisplay, type FontKind } from '@/lib/display'
 import { errorText } from '@/lib/format'
 import { keys, overlayTitleBar } from '@/lib/platform'
-import { pickTheme, resolveColors, themeModes, type Appearance, type ThemeMode, type ThemeState } from '@/lib/theme'
+import { GLASS, pickTheme, resolveColors, themeModes, type Appearance, type ThemeMode, type ThemeState } from '@/lib/theme'
 import { cn } from '@/lib/utils'
 
 export const pages = {
-  appearance: { group: 'App', title: 'Appearance', icon: Palette, description: 'Themes, fonts and zoom, saved on this device.', terms: 'theme dark light system color custom palette json font typeface monospace code size zoom scale' },
+  appearance: { group: 'App', title: 'Appearance', icon: Palette, description: `Theme, ${overlayTitleBar ? 'window glass, ' : ''}fonts and zoom, saved on this device.`, terms: 'theme dark light system color custom palette json font typeface monospace code size zoom scale glass transparency transparent opacity blur background' },
   shortcuts: { group: 'App', title: 'Shortcuts', icon: Keyboard, description: 'Keys that work in the main window.', terms: 'keyboard keys shortcut j k archive snooze pin' },
   notifications: { group: 'App', title: 'Notifications', icon: Bell, description: 'Get GitHub notifications for your account, even while the window is closed.', terms: 'notification alert mention assign review request comment badge dock tray menu bar background close quit' },
   accounts: { group: 'Sources', title: 'Account settings', icon: CircleUser, description: 'Manage the accounts GitDeck uses to connect to your repositories.', terms: 'github account login gh cli token sign in switch' },
@@ -53,15 +53,19 @@ function Keys({ value }: { value: string[] }) {
     : <kbd key={index} className="kbd h-5 min-w-5 text-[11px]">{key}</kbd>)}</span>
 }
 
-const shortcutGroups: { title: string; rows: [string, string[]][] }[] = [
+/** `columns` sets short rows side by side. */
+const shortcutGroups: { title: string; columns?: boolean; rows: [string, string[]][] }[] = [
   { title: 'Navigation', rows: [
     ['Next item / previous item', ['j', 'or', 'k']],
     ['Open the selected item in the detail panel', ['↩']],
     ['Inbox / Board', [keys('⌘', '1'), 'or', keys('⌘', '2')]],
     ['Filter the current view', [keys('⌘', 'F')]],
     ['Command palette', [keys('⌘', 'K')]],
-    ['Go to All, Assigned, Created, Review requests, Pull requests, Issues, Notifications, Snoozed, Archived', ['g', 'then', 'a · m · c · r · p · i · n · s · e']],
     ['Settings', [keys('⌘', ',')]],
+  ] },
+  { title: 'Go to a view', columns: true, rows: [
+    ['All', ['g', 'a']], ['Assigned to me', ['g', 'm']], ['Created by me', ['g', 'c']], ['Review requests', ['g', 'r']], ['Pull requests', ['g', 'p']],
+    ['Issues', ['g', 'i']], ['Notifications', ['g', 'n']], ['Snoozed', ['g', 's']], ['Archived', ['g', 'e']],
   ] },
   { title: 'Actions', rows: [
     ['Archive until there is new activity', ['e']],
@@ -90,15 +94,15 @@ function ThemeChoices({ state, appearance }: { state: ThemeState; appearance: Ap
   const value = pickTheme(theme, themes.filter(set => set.custom), appearance === 'dark').id
   const label = appearance === 'dark' ? 'Dark' : 'Light'
   return <section className="mt-[26px]">
-    <h2 className="mb-2.5 text-[13px] font-semibold">{label}</h2>
-    <div role="radiogroup" aria-label={`${label} themes`} className="grid grid-cols-[repeat(auto-fill,minmax(150px,1fr))] gap-3">
+    <h2 className="mb-2.5 text-[13px] font-semibold">{label} theme</h2>
+    <div role="radiogroup" aria-label={`${label} themes`} className="grid grid-cols-[repeat(auto-fit,minmax(150px,1fr))] gap-3">
       {themes.filter(set => set.appearance === appearance).map(set => {
         const colors = resolveColors(set)
         const selected = set.id === value
         return <button key={set.id} type="button" role="radio" aria-checked={selected} title={set.custom ? `${set.name} · ${set.id.slice(7)}.json` : set.name}
           onClick={() => setTheme({ [appearance]: set.id })}
-          className="flex min-w-0 flex-col gap-2 rounded-[10px] border-2 border-transparent bg-muted p-2 text-left outline-none hover:bg-accent focus-visible:ring-2 focus-visible:ring-ring aria-checked:border-primary">
-          <span aria-hidden="true" className="flex h-14 w-full flex-col gap-2 overflow-hidden rounded-md border p-2" style={{ backgroundColor: colors.background, borderColor: colors.border }}>
+          className="flex min-w-0 flex-col gap-2 rounded-[14px] bg-muted p-2 text-left outline-none hover:bg-accent focus-visible:ring-2 focus-visible:ring-ring aria-checked:shadow-[0_0_0_2px_var(--primary)]">
+          <span aria-hidden="true" className="flex h-14 w-full flex-col gap-2 overflow-hidden rounded-[8px] border p-2" style={{ backgroundColor: colors.background, borderColor: colors.border }}>
             <span className="h-1 w-1/2 rounded-full" style={{ backgroundColor: colors.foreground }} />
             <span className="flex gap-1">{previewColors.map(key => <span key={key} className="size-2.5 rounded-full" style={{ backgroundColor: colors[key] }} />)}</span>
           </span>
@@ -126,7 +130,7 @@ function FontPicker({ kind, value, onChange }: { kind: FontKind; value: string; 
   const pick = (family: string) => { onChange(family); setOpen(false) }
 
   return <Popover open={open} onOpenChange={next => { setOpen(next); if (!next) setQuery('') }}>
-    <PopoverTrigger aria-label={label} className={cn(controlStyles, 'flex w-[220px] items-center justify-between gap-2 hover:bg-accent')}>
+    <PopoverTrigger aria-label={label} className={cn(controlStyles, 'flex w-[220px] items-center justify-between gap-2 rounded-full border-transparent bead hover:brightness-110')}>
       <span className="truncate" style={value ? { fontFamily: `'${value}', ${generic}` } : undefined}>{value || defaultFontLabel[kind]}</span>
       <ChevronDown size={13} aria-hidden="true" className="shrink-0 text-muted-foreground" />
     </PopoverTrigger>
@@ -156,12 +160,37 @@ function Stepper({ label, value, onStep, onReset, atMin, atMax }: {
 }) {
   return <>
     {onReset && <Button variant="ghost" size="sm" onClick={onReset} aria-label={`Reset ${label.toLowerCase()}`}>Reset</Button>}
-    <div role="group" aria-label={label} className="grid w-28 grid-cols-[auto_1fr_auto] items-center rounded-md border border-input p-0.5">
+    <div role="group" aria-label={label} className="bead grid w-28 grid-cols-[auto_1fr_auto] items-center rounded-full p-0.5">
       <IconButton size="icon-sm" label={`Decrease ${label.toLowerCase()}`} disabled={atMin} onClick={() => onStep(-1)}><Minus size={13} /></IconButton>
       <output aria-label={`Current ${label.toLowerCase()}`} className="text-center text-xs font-medium tabular-nums">{value}</output>
       <IconButton size="icon-sm" label={`Increase ${label.toLowerCase()}`} disabled={atMax} onClick={() => onStep(1)}><Plus size={13} /></IconButton>
     </div>
   </>
+}
+
+/** A slider with its value, and Reset when the value is not the default. */
+function Slider({ label, unit, value, range: { min, max, step, base }, disabled, onChange }: {
+  label: string; unit: string; value: number; range: typeof GLASS[keyof typeof GLASS]; disabled: boolean; onChange: (value: number) => void
+}) {
+  return <>
+    {value !== base && !disabled && <Button variant="ghost" size="sm" onClick={() => onChange(base)} aria-label={`Reset ${label.toLowerCase()}`}>Reset</Button>}
+    <input type="range" className="slider w-48" aria-label={label} aria-valuetext={`${value}${unit}`} min={min} max={max} step={step} value={value} disabled={disabled}
+      style={{ '--at': `${(value - min) / (max - min) * 100}%` } as CSSProperties} onChange={event => onChange(event.target.valueAsNumber)} />
+    {/* The slider itself says the value. */}
+    <span aria-hidden="true" className="w-11 text-right text-xs font-medium tabular-nums">{value}{unit}</span>
+  </>
+}
+
+function GlassSettings({ state: { theme, setTheme, solid } }: { state: ThemeState }) {
+  return <Group title="Window glass">
+    <Row label="Transparency" description={solid ? 'The window is solid while your Mac reduces transparency (System Settings › Accessibility › Display).'
+      : 'How much of the desktop and the windows behind shows through. At 0% the window is solid.'}>
+      <Slider label="Transparency" unit="%" value={theme.transparency} range={GLASS.transparency} disabled={solid} onChange={transparency => setTheme({ transparency })} />
+    </Row>
+    <Row label="Blur" description="Added to the glass's own blur. More makes a busy desktop calmer.">
+      <Slider label="Blur" unit=" px" value={theme.blur} range={GLASS.blur} disabled={solid} onChange={blur => setTheme({ blur })} />
+    </Row>
+  </Group>
 }
 
 function DisplaySettings() {
@@ -193,7 +222,7 @@ function AppearanceSettings({ state }: { state: ThemeState }) {
   const code = (text: string) => <code className="rounded-sm bg-code px-1 font-mono text-[11.5px]">{text}</code>
   return <>
     <Group title="Theme">
-      <Row label="Appearance" description="System follows the light or dark setting of your computer.">
+      <Row label="Mode" description="System follows the light or dark setting of your computer.">
         <ToggleGroup type="single" aria-label="Theme" value={theme.mode} onValueChange={value => value && setTheme({ mode: value as ThemeMode })}>
           {themeModes.map(({ value, label }) => {
             const Icon = modeIcons[value]
@@ -202,9 +231,10 @@ function AppearanceSettings({ state }: { state: ThemeState }) {
         </ToggleGroup>
       </Row>
     </Group>
-    <DisplaySettings />
+    {overlayTitleBar && <GlassSettings state={state} />}
     <ThemeChoices state={state} appearance="dark" />
     <ThemeChoices state={state} appearance="light" />
+    <DisplaySettings />
     <Group title="Custom themes">
       <Row label="Themes folder" description={<>Drop a {code('.json')} file with {code('background')} and {code('foreground')} in {folder ? code(folder.dir) : 'the themes folder of the desktop app'}. Reopen Settings to reload.</>}>
         {!folder?.problems.length && <span className="text-xs text-muted-foreground">{folder ? 'No problems found' : 'Desktop app only'}</span>}
@@ -221,8 +251,8 @@ function AppearanceSettings({ state }: { state: ThemeState }) {
 /** An on/off switch, 24px high so it is easy to hit. */
 function Switch({ label, checked, disabled, onChange }: { label: string; checked: boolean; disabled?: boolean; onChange: (checked: boolean) => void }) {
   return <button type="button" role="switch" aria-checked={checked} aria-label={label} disabled={disabled} onClick={() => onChange(!checked)}
-    className="flex h-6 w-10 shrink-0 items-center rounded-full bg-input p-0.5 outline-none transition-colors focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-1 focus-visible:ring-offset-(--background) disabled:opacity-50 aria-checked:bg-primary">
-    <span aria-hidden="true" className={cn('size-5 rounded-full bg-(--background) shadow-sm transition-transform', checked && 'translate-x-4')} />
+    className="flex h-6 w-10 shrink-0 items-center rounded-full bg-foreground/18 p-0.5 outline-none transition-colors focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-1 focus-visible:ring-offset-(--background) disabled:opacity-50 aria-checked:bg-primary-solid">
+    <span aria-hidden="true" className={cn('size-5 rounded-full bg-white shadow-sm transition-transform', checked && 'translate-x-4')} />
   </button>
 }
 
@@ -283,7 +313,7 @@ function NotificationsSettings({ desktop }: { desktop: boolean }) {
     {error && <div className="mt-4"><Notice notice={{ message: error, error: true }} /></div>}
     <Group title="GitHub notifications">
       <Row label="Notify me" description={desktop
-        ? 'Enabled activity appears in desktop alerts, unread badges, and Inbox → Notifications.'
+        ? 'Enabled activity appears in desktop alerts, unread badges, and Inbox › Notifications.'
         : 'Available in the desktop app.'}>
         {toggle('enabled', 'Notify me')}
       </Row>
@@ -334,15 +364,15 @@ export function Settings({ page, onPage, onBack, appearance, cli, accountList, c
   const repoErrors = repositories.repositories.some(repo => repo.syncError)
   const repositoryPage = page === 'repositories'
 
-  return <div data-tauri-drag-region className="flex h-full min-h-0 min-w-0 flex-1 gap-2.5">
-    <nav aria-label="Settings sections" className="glass flex w-64 shrink-0 flex-col rounded-pane bg-glass-chrome px-3 pb-3">
-      <div data-tauri-drag-region className="flex h-12 shrink-0 items-center pl-1.5">
+  return <div data-tauri-drag-region className="flex h-full min-h-0 min-w-0 flex-1 gap-2">
+    <nav aria-label="Settings sections" className="glass flex w-(--workspace-sidebar-width) min-w-56 shrink-0 flex-col rounded-pane px-2 pb-2">
+      <div data-tauri-drag-region className="mb-1.5 flex h-9 shrink-0 items-center pl-1.5">
         {!overlayTitleBar && <span data-tauri-drag-region className="text-[13px] font-semibold">Settings</span>}
       </div>
       <button type="button" onClick={onBack} className="flex h-7 w-full items-center gap-2 rounded-md px-2 text-[12.5px] text-subtle-foreground outline-none hover:bg-accent focus-visible:ring-2 focus-visible:ring-ring">
         <ArrowLeft size={14} aria-hidden="true" /><span className="flex-1 text-left">Back</span><kbd className="kbd">esc</kbd>
       </button>
-      <div className="relative mt-2 flex h-[30px] items-center rounded-full bg-well text-[12.5px] focus-within:ring-2 focus-within:ring-ring">
+      <div className="relative mt-2 flex h-[30px] items-center rounded-full bg-well text-[12.5px] shadow-[inset_0_0_0_0.5px_var(--line)] focus-within:ring-2 focus-within:ring-ring">
         <Search size={13} aria-hidden="true" className="pointer-events-none absolute left-[11px] text-muted-foreground" />
         <input ref={search} type="search" aria-label="Search settings" placeholder="Search settings" value={query} onChange={event => setQuery(event.target.value)}
           onKeyDown={event => {
@@ -360,7 +390,7 @@ export function Settings({ page, onPage, onBack, appearance, cli, accountList, c
               const { title, icon: Icon } = pages[key]
               const selected = key === page
               return <button key={key} type="button" aria-current={selected ? 'page' : undefined} onClick={() => onPage(key)}
-                className={cn('flex h-[30px] w-full items-center gap-[9px] rounded-md px-2 text-left text-[13px] outline-none hover:bg-accent focus-visible:ring-2 focus-visible:ring-ring',
+                className={cn('flex h-[30px] w-full items-center gap-[9px] rounded-[10px] px-2 text-left text-[13px] outline-none hover:bg-accent focus-visible:ring-2 focus-visible:ring-ring',
                   selected && 'bg-selection font-medium hover:bg-selection')}>
                 <Icon size={16} strokeWidth={1.8} aria-hidden="true" className={selected ? 'text-primary' : 'text-subtle-foreground'} />
                 <span className="min-w-0 flex-1 truncate">{title}</span>
@@ -375,10 +405,11 @@ export function Settings({ page, onPage, onBack, appearance, cli, accountList, c
       <div className="mt-2 flex items-center gap-2 border-t px-2 pt-2.5 text-[11.5px] text-muted-foreground">GitDeck {version}</div>
     </nav>
 
-    <main className={cn('glass min-w-0 flex-1 rounded-pane bg-glass-pane', repositoryPage ? '@container flex min-h-0 flex-col overflow-hidden' : 'overflow-y-auto')}>
-      <div data-tauri-drag-region className="h-12 shrink-0" />
-      <div className={repositoryPage ? 'flex min-h-0 flex-1 flex-col' : 'mx-auto max-w-[760px] px-12 pb-10'}>
-        <div className={cn('flex flex-wrap items-start gap-4', repositoryPage && 'shrink-0 px-6 pb-5')}>
+    <main className="plate rim flex min-w-0 flex-1 flex-col overflow-hidden rounded-pane">
+      <div className={cn('min-h-0 flex-1', repositoryPage ? '@container flex flex-col' : 'overflow-y-auto')}>
+      <div data-tauri-drag-region className="h-9 shrink-0" />
+      <div className={repositoryPage ? 'flex min-h-0 flex-1 flex-col' : 'max-w-[880px] px-8 pb-10'}>
+        <div className={cn('flex flex-wrap items-start gap-4', repositoryPage && 'shrink-0 px-8 pb-5')}>
           <div className="min-w-0 flex-1">
             <h1 className="text-[22px] font-semibold tracking-[-0.01em]">{current.title}</h1>
             <p className="mt-1.5 text-[13px] leading-[19px] text-subtle-foreground">{current.description}</p>
@@ -390,7 +421,9 @@ export function Settings({ page, onPage, onBack, appearance, cli, accountList, c
         {page === 'appearance' && <AppearanceSettings state={appearance} />}
 
         {page === 'shortcuts' && shortcutGroups.map(group => <Group key={group.title} title={group.title}>
-          {group.rows.map(([label, value]) => <Row key={label} label={label}><Keys value={value} /></Row>)}
+          {group.columns ? <ul className="grid grid-cols-[repeat(auto-fill,minmax(200px,1fr))] gap-x-8 border-t border-border-subtle pt-1.5">
+            {group.rows.map(([label, value]) => <li key={label} className="flex h-8 items-center justify-between text-[13px]">{label}<Keys value={value} /></li>)}
+          </ul> : group.rows.map(([label, value]) => <Row key={label} label={label}><Keys value={value} /></Row>)}
         </Group>)}
 
         {page === 'notifications' && <NotificationsSettings desktop={desktop} />}
@@ -418,6 +451,7 @@ export function Settings({ page, onPage, onBack, appearance, cli, accountList, c
         {page === 'ai-actions' && <div className="mt-6">
           {desktop ? <AiActionSettings /> : <p className="text-xs text-muted-foreground">Available in the desktop app.</p>}
         </div>}
+      </div>
       </div>
     </main>
   </div>

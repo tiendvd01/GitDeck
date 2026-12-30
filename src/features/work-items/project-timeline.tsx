@@ -1,4 +1,4 @@
-import { useEffect, useRef } from 'react'
+import { useEffect, useRef, type ReactNode } from 'react'
 import { ChartGantt, CircleDashed } from 'lucide-react'
 import type { ProjectBoard, ProjectCard, ProjectColor, ProjectOption } from '@/api'
 import { EmptyState } from '@/components/shared/empty-state'
@@ -82,7 +82,7 @@ export function timelineGroups(cards: ProjectCard[], fields: TimelineFields, sel
 
 const DAY = 24
 const ROW = 42
-/** Height of the axis: h-14 and its bottom border. */
+/** Height of the axis with its bottom border. */
 const AXIS = 57
 // Rows off screen skip style and layout, so resizing a pane costs the visible rows, not every item.
 const rowStyle = { height: ROW, contentVisibility: 'auto' } as const
@@ -106,8 +106,8 @@ function RowLabel({ card, status, selected, onPreview }: {
   const assignees = card.assignees.map(login => `@${login}`).join(', ') || 'Unassigned'
   return <button type="button" disabled={draft || !card.url} aria-current={selected || undefined} onClick={() => onPreview(card)}
     title={`${card.title}\n${draft ? 'Draft issue: only in the project\n' : ''}Status: ${statusName}\nAssignees: ${assignees}`}
-    style={{ width: LABEL }}
-    className="group sticky left-0 z-10 flex h-full shrink-0 flex-col justify-center gap-px border-r bg-(--background) px-3 text-left outline-none hover:bg-(--secondary) focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring disabled:hover:bg-(--background) aria-[current=true]:bg-(--selection)">
+    style={{ width: LABEL, scrollMarginTop: AXIS }}
+    className="blur-under group sticky left-0 z-10 flex h-full shrink-0 flex-col justify-center gap-px border-r border-b border-b-border-subtle px-3 text-left outline-none enabled:hover:bg-accent focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring aria-[current=true]:bg-selection">
     <span className="flex min-w-0 items-center gap-1.5 leading-4">
       {draft ? <CircleDashed size={14} className="shrink-0 text-muted-foreground" role="img" aria-label="Draft issue" />
         : <WorkKindIcon item={{ kind, state }} size={14} />}
@@ -136,17 +136,20 @@ function Mark({ row, color, origin, selected, onPreview }: { row: TimelineRow; c
     type: 'button' as const, disabled: draft || !card.url, 'aria-label': label, title: label, tabIndex: -1,
     'aria-current': selected || undefined, onClick: () => onPreview(card),
   }
-  if (marker && !number) return <button {...common} style={{ left: left + DAY / 2 - 7, backgroundColor: color }}
+  // Clear of the item column and the axis when it scrolls into view.
+  const margins = { scrollMarginLeft: `calc(${LABEL} + 8px)`, scrollMarginTop: AXIS }
+  if (marker && !number) return <button {...common} style={{ ...margins, left: left + DAY / 2 - 7, backgroundColor: color }}
     className="absolute top-1/2 size-3.5 -translate-y-1/2 rotate-45 rounded-[3px] outline-none hover:brightness-110 disabled:cursor-default aria-[current=true]:ring-2 aria-[current=true]:ring-primary aria-[current=true]:ring-offset-1 aria-[current=true]:ring-offset-(--background)" />
 
   return <button {...common} style={{
+    ...margins,
     left: marker ? left + DAY / 2 : left + 1,
     width: marker ? undefined : width,
     minWidth: number ? `calc(${number.length}ch + ${horizontalInset}px)` : undefined,
     borderColor: color,
     backgroundColor: `color-mix(in srgb, ${color} ${place.kind === 'iteration' ? 8 : 20}%, transparent)`,
   }}
-    className={cn('absolute top-1/2 flex h-[22px] -translate-y-1/2 items-center gap-1 overflow-hidden rounded-[5px] border px-1.5 text-left font-mono text-[11px] outline-none hover:brightness-110 disabled:cursor-default aria-[current=true]:ring-2 aria-[current=true]:ring-primary',
+    className={cn('absolute top-1/2 flex h-[22px] -translate-y-1/2 items-baseline gap-1 overflow-hidden rounded-[7px] border px-1.5 text-left font-mono text-[11px] leading-5 outline-none hover:brightness-110 disabled:cursor-default aria-[current=true]:ring-2 aria-[current=true]:ring-primary',
       marker && '-translate-x-1/2 rounded-full', !showTitle && 'justify-center',
       place.kind === 'iteration' && 'border-dashed text-muted-foreground')}>
     {number && <span className="shrink-0 whitespace-nowrap font-medium text-foreground">{number}</span>}
@@ -155,28 +158,38 @@ function Mark({ row, color, origin, selected, onPreview }: { row: TimelineRow; c
 }
 
 function GroupHeader({ name, color, count }: { name: string; color: string; count: number }) {
-  return <div role="heading" aria-level={2} className="sticky left-0 z-10 flex h-7 w-max items-center gap-1.5 px-3" style={{ minWidth: LABEL }}>
+  return <div role="heading" aria-level={2} className="blur-under sticky left-0 z-10 flex h-8 w-max items-center gap-1.5 border-r px-3" style={{ minWidth: LABEL }}>
     <span className="size-2 shrink-0 rounded-full" style={{ backgroundColor: color }} aria-hidden="true" />
     <span className="text-xs font-semibold">{name}</span>
     <span className="text-[11px] text-muted-foreground tabular-nums">{count}</span>
   </div>
 }
 
-/** Months, Monday dates and iterations along the top. */
-function Axis({ origin, days, iterations }: { origin: number; days: number; iterations: { title: string; from: number; to: number }[] }) {
-  const months: number[] = []
+const dayOfMonth = (day: number) => new Date(day * DAY_MS).getUTCDate()
+
+/** Months, Monday dates, today and iterations along the top. */
+function Axis({ origin, days, today, iterations }: { origin: number; days: number; today: number; iterations: { title: string; from: number; to: number }[] }) {
+  const months: { from: number; length: number }[] = []
   const mondays: number[] = []
   for (let day = origin; day < origin + days; day++) {
-    if (new Date(day * DAY_MS).getUTCDate() === 1) months.push(day)
-    if ((day + 3) % 7 === 0) mondays.push(day)
+    if (day === origin || dayOfMonth(day) === 1) months.push({ from: day, length: 0 })
+    months.at(-1)!.length++
+    // The label of today takes the room of a date up to a day away.
+    if ((day + 3) % 7 === 0 && Math.abs(day - today) > 1) mondays.push(day)
   }
-  return <div className="sticky top-0 z-20 flex border-b bg-(--background)">
-    <div style={{ width: LABEL }} className="sticky left-0 z-10 shrink-0 border-r bg-(--background)" />
-    <div className="relative h-14 shrink-0" style={{ width: days * DAY }}>
-      {months.map(day => <span key={`m${day}`} className="absolute top-1 text-[11px] font-semibold" style={{ left: (day - origin) * DAY + 3 }}>
-        {new Date(day * DAY_MS).toLocaleDateString(undefined, { month: 'short', year: 'numeric', timeZone: 'UTC' })}</span>)}
-      {mondays.map(day => <span key={`d${day}`} aria-hidden="true" className="absolute top-[19px] text-[10px] text-muted-foreground tabular-nums"
-        style={{ left: (day - origin) * DAY + 3 }}>{new Date(day * DAY_MS).getUTCDate()}</span>)}
+  return <div className="sticky top-0 z-20 flex" style={{ height: AXIS }}>
+    <div style={{ width: LABEL }} className="blur-under sticky left-0 z-10 shrink-0 border-r border-b" />
+    <div className="blur-under relative shrink-0 border-b" style={{ width: days * DAY }}>
+      {/* A name stays in view while days of its month do. The few days of a month cut off by the axis have no room for one. */}
+      {months.filter(month => month.length > 3).map(({ from, length }) => <div key={from} className="absolute top-1 text-[11px] font-semibold"
+        style={{ left: (from - origin) * DAY, width: length * DAY }}>
+        <span className="sticky px-[3px] whitespace-nowrap" style={{ left: LABEL }}>
+          {new Date(from * DAY_MS).toLocaleDateString(undefined, { month: 'short', year: 'numeric', timeZone: 'UTC' })}</span>
+      </div>)}
+      {mondays.map(day => <span key={day} aria-hidden="true" className="absolute top-[19px] text-[10px] text-muted-foreground tabular-nums"
+        style={{ left: (day - origin) * DAY + 3 }}>{dayOfMonth(day)}</span>)}
+      <span className="absolute top-[19px] -translate-x-1/2 rounded-full bg-primary-solid px-1.5 text-[10px] leading-[14px] font-semibold whitespace-nowrap text-primary-foreground tabular-nums"
+        style={{ left: (today - origin) * DAY + DAY / 2 }}>Today {dayOfMonth(today)}</span>
       {iterations.map(iteration => <span key={iteration.title + iteration.from} title={`${iteration.title}: ${dateText(iteration.from)} – ${dateText(iteration.to, true)}`}
         className="absolute bottom-1 truncate border-l px-1 text-[10.5px] font-medium text-subtle-foreground"
         style={{ left: (iteration.from - origin) * DAY, width: (iteration.to - iteration.from + 1) * DAY }}>{iteration.title}</span>)}
@@ -210,14 +223,18 @@ export function ProjectTimeline({ board, cards, fields, selectedUrl, onPreview, 
   const iterations = (board.fields.iterations.find(field => field.name === fields.iteration)?.iterations ?? [])
     .map(iteration => ({ title: iteration.title, from: dayOf(iteration.startDate), to: dayOf(iteration.startDate) + iteration.duration - 1 }))
     .filter(iteration => iteration.to >= origin && iteration.from < origin + days)
-  const width = days * DAY
   const selected = (card: ProjectCard) => !!card.url && card.url === selectedUrl
+  const row = (card: ProjectCard, mark?: ReactNode) => <div key={card.id} className="flex" style={rowStyle}>
+    <RowLabel card={card} status={statuses.get(card.column ?? '')} selected={selected(card)} onPreview={onPreview} />
+    {/* Each cell has its part of the divider: one across the row would show what scrolls under the item column. */}
+    <div className="relative grow border-b border-border-subtle">{mark}</div>
+  </div>
 
   return <div className="relative w-max min-w-full pb-6" aria-label={`${board.title} timeline`} role="group">
-    <Axis origin={origin} days={days} iterations={iterations} />
+    <Axis origin={origin} days={days} today={today} iterations={iterations} />
     <div className="relative">
       {/* Iteration bands and today's line sit behind the rows. */}
-      <div aria-hidden="true" className="pointer-events-none absolute inset-y-0" style={{ left: LABEL, width }}>
+      <div aria-hidden="true" className="pointer-events-none absolute inset-y-0" style={{ left: LABEL, width: days * DAY }}>
         {iterations.map((iteration, index) => <div key={iteration.title + iteration.from} className={cn('absolute inset-y-0 border-l border-border-subtle', index % 2 === 0 && 'bg-muted/60')}
           style={{ left: (iteration.from - origin) * DAY, width: (iteration.to - iteration.from + 1) * DAY }} />)}
         {/* The margins keep it clear of the sticky item column and axis when it scrolls into view. */}
@@ -228,19 +245,12 @@ export function ProjectTimeline({ board, cards, fields, selectedUrl, onPreview, 
         const color = optionColors[group.color] ?? optionColors.GRAY
         return <section key={group.id || group.name} aria-label={group.name}>
           <GroupHeader name={group.name} color={color} count={group.rows.length} />
-          {group.rows.map(row => <div key={row.card.id} className="flex border-b border-border-subtle" style={rowStyle}>
-            <RowLabel card={row.card} status={statuses.get(row.card.column ?? '')} selected={selected(row.card)} onPreview={onPreview} />
-            <div className="relative shrink-0" style={{ width }}>
-              <Mark row={row} color={color} origin={origin} selected={selected(row.card)} onPreview={onPreview} />
-            </div>
-          </div>)}
+          {group.rows.map(entry => row(entry.card, <Mark row={entry} color={color} origin={origin} selected={selected(entry.card)} onPreview={onPreview} />))}
         </section>
       })}
       {unscheduled.length > 0 && <section aria-label="Not scheduled">
         <GroupHeader name="Not scheduled" color={optionColors.GRAY} count={unscheduled.length} />
-        {unscheduled.map(card => <div key={card.id} className="flex border-b border-border-subtle" style={rowStyle}>
-          <RowLabel card={card} status={statuses.get(card.column ?? '')} selected={selected(card)} onPreview={onPreview} />
-        </div>)}
+        {unscheduled.map(card => row(card))}
       </section>}
     </div>
   </div>

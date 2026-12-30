@@ -4,7 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { ItemDetails, NotifiedEvent, NotifiedThread, PlanningStatus, PullDetails, ReviewThread, WorkItem } from '@/api'
 import type { Command } from '@/features/workspace/command-palette'
 import { fakeIssue, fakeLabels, fakePeople, fakePull, subjectOf } from '@/test/fixtures'
-import { checksSummary, Inspector } from './inspector'
+import { checksSummary, Inspector, SnoozeMenu } from './inspector'
 import { describe as describeItem } from './triage'
 
 // Every GitHub call is a fake: no test reaches the network or a real issue or pull request.
@@ -998,6 +998,46 @@ describe('More actions', () => {
     const { user } = showSynced(pullIn('merged'))
     await loaded()
     expect(await groups(user)).toEqual([['Pin', 'Mark as read', 'Archive'], ['Copy link', 'Open on GitHub']])
+  })
+})
+
+describe('the buttons that go with every item', () => {
+  const together = ['2 comments', 'Snooze', 'More actions']
+  /** The names of the buttons on the header line that More actions is on. */
+  const line = () => {
+    const row = screen.getByRole('button', { name: 'More actions' }).parentElement!.parentElement!
+    return { row, names: within(row).getAllByRole('button').map(button => button.getAttribute('aria-label') ?? button.textContent) }
+  }
+
+  it('end the actions of a pull request', async () => {
+    api.itemDetails.mockResolvedValue(pullIn('open'))
+    showSynced(pullIn('open'))
+    await loaded()
+    expect(line().names).toEqual(['Merge', 'Review', ...together])
+  })
+
+  it('end the author line of an issue, which has no actions of its own', async () => {
+    showSynced(fakeIssue)
+    await loaded()
+    expect(line().names).toEqual(together)
+    expect(line().row).toHaveTextContent('ann')
+  })
+})
+
+describe('the snooze menu', () => {
+  afterEach(() => { vi.setSystemTime(vi.getRealSystemTime()) })
+  const time = (day: number, hour: number, minute = 0) => new Date(2026, 2, day, hour, minute).toLocaleTimeString(undefined, { hour: '2-digit', minute: '2-digit' })
+  const monday = new Date(2026, 2, 16).toLocaleDateString(undefined, { weekday: 'short' })
+  /** The choices, without the Set button of the custom time. */
+  const choices = () => within(screen.getByRole('dialog', { name: 'Snooze until' })).getAllByRole('button').slice(0, -1).map(button => button.textContent)
+
+  it.each([
+    ['on a Tuesday morning', [10, 10], [`In 1 hour${time(10, 11)}`, `This evening${time(10, 18)}`, `Tomorrow${time(11, 9)}`, `Next week${monday} ${time(16, 9)}`]],
+    ['close to midnight', [10, 23, 30], [`In 1 hourTomorrow ${time(11, 0, 30)}`, `Tomorrow${time(11, 9)}`, `Next week${monday} ${time(16, 9)}`]],
+  ] as const)('names the day only where the choice does not, %s', (_when, [day, hour, minute = 0], expected) => {
+    vi.setSystemTime(new Date(2026, 2, day, hour, minute))
+    render(<SnoozeMenu canEnd={false} open onOpenChange={() => {}} onSnooze={() => {}} />)
+    expect(choices()).toEqual(expected)
   })
 })
 

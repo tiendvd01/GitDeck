@@ -26,11 +26,16 @@ function shortDate(time: Date) {
   return time.toLocaleDateString(undefined, { month: 'short', day: 'numeric', year: thisYear ? undefined : 'numeric' })
 }
 
+/** The time of day: "17:00". */
+export function clockTime(date: string) {
+  return new Date(date).toLocaleTimeString(undefined, { hour: '2-digit', minute: '2-digit' })
+}
+
 /** A future moment in words: "17:00", "Tomorrow 09:00", "Mon 09:00", then the date as in `shortTime`. */
 export function untilTime(date: string) {
   const time = new Date(date)
   const now = new Date()
-  const clock = time.toLocaleTimeString(undefined, { hour: '2-digit', minute: '2-digit' })
+  const clock = clockTime(date)
   const days = Math.round((startOfDay(time) - startOfDay(now)) / 86_400_000)
   if (days <= 0) return clock
   if (days === 1) return `Tomorrow ${clock}`

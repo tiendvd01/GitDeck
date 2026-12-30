@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { errorText, plural, relativeTime, repoName, shortTime, untilTime } from './format'
+import { clockTime, errorText, plural, relativeTime, repoName, shortTime, untilTime } from './format'
 
 // A local Tuesday morning; day boundaries in untilTime are local too.
 const NOW = new Date(2026, 2, 10, 9, 0)
@@ -46,6 +46,12 @@ describe('shortTime', () => {
     expect(shortTime(day.toISOString())).toBe(day.toLocaleDateString(undefined, { month: 'short', day: 'numeric', year: 'numeric' }))
     expect(shortTime(day.toISOString())).toContain('2025')
     expect(shortTime(new Date(2026, 0, 2).toISOString())).not.toContain('2026')
+  })
+})
+
+describe('clockTime', () => {
+  it('shows only the time, whatever the day', () => {
+    expect(clockTime(at(11, 9).toISOString())).toBe(clock(at(11, 9)))
   })
 })
 

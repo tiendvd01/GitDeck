@@ -16,7 +16,7 @@ export const SearchInput = forwardRef<HTMLInputElement, SearchInputProps>(functi
   { className, containerClassName, shortcut, onClear, busy, ...props }, ref,
 ) {
   const Icon = busy ? LoaderCircle : Search
-  return <div className={cn('group relative flex h-[26px] min-w-0 items-center rounded-full bg-well text-xs focus-within:ring-2 focus-within:ring-ring', containerClassName)}>
+  return <div className={cn('group relative flex h-[26px] min-w-0 items-center rounded-full bg-well text-xs shadow-[inset_0_0_0_0.5px_var(--line)] focus-within:ring-2 focus-within:ring-ring', containerClassName)}>
     <Icon size={14} aria-hidden="true" className={cn('pointer-events-none absolute left-2.5', busy ? 'text-primary motion-safe:animate-spin' : 'text-muted-foreground')} />
     <input ref={ref} type="search" className={cn('h-full w-full min-w-0 rounded-full bg-transparent pl-[30px] pr-2.5 text-foreground outline-none [&::-webkit-search-cancel-button]:hidden', (shortcut || onClear) && 'pr-9', className)} {...props} />
     {onClear && props.value ? <IconButton size="icon-sm" className="absolute right-0.5" label="Clear text" onClick={event => {

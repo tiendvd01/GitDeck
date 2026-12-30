@@ -14,12 +14,11 @@ import { activeFilterCount, FilterBar, SavedViewDialog } from '@/features/work-i
 import { filterQuery, githubSearchUrl, parseFilterQuery } from '@/features/work-items/github-search'
 import { Inspector, type PreviewSubject, type TriageAction } from '@/features/work-items/inspector'
 import { WorkList, type ListTriage } from '@/features/work-items/list'
-import { ProjectBoardControls, ProjectBoardView, useProjectBoard } from '@/features/work-items/project-board'
+import { OpenProject, ProjectBoardControls, ProjectBoardView, useProjectBoard } from '@/features/work-items/project-board'
 import { isSavedViewShown, resolveRepositoryIds, savedViewNameProblem, savedViewState, toSavedView, useSavedViews, type SavedView } from '@/features/work-items/saved-views'
 import { defaultFilters, describe, filtersForView, groupItems, inboxViews, inView, isOpen, isOpenOnly, matchesFilters, shownItems, usesAssignee, usesStatus, type HeldRow, type InboxView, type ItemInfo, type WorkFilters } from '@/features/work-items/triage'
 import { CommandPalette, type Command } from '@/features/workspace/command-palette'
 import type { GitHubAccountList } from '@/features/workspace/github-account-menu'
-import { Backdrop } from '@/features/workspace/backdrop'
 import { WorkspaceSidebar, WorkspaceToolbar, type Mode, type ViewCount } from '@/features/workspace/layout'
 import { DETAIL, PaneResizer, SIDEBAR, usePaneWidth } from '@/features/workspace/pane-resizer'
 import { SyncBanner, Welcome } from '@/features/workspace/states'
@@ -614,15 +613,16 @@ export function App() {
     ...savedViews.map((saved, index) => ({ id: `saved-view-${index}`, title: `Go to ${saved.name}`, run: () => showSavedView(saved) })),
     ...(canSaveView && !settingsPage ? [{ id: 'save-view', title: 'Save current filters as view…', run: () => openModal({ type: 'save-view' }) }] : []),
     ...(shownSaved && !settingsPage ? [{ id: 'delete-saved-view', title: `Delete saved view ${shownSaved.name}`, run: () => deleteSavedView(shownSaved) }] : []),
+    // The palette shows these first, and Enter runs the first one: it only shows or hides the panel.
+    ...(preview && !settingsPage ? [
+      { id: 'toggle-panel', title: panelOpen ? 'Hide detail panel' : 'Show detail panel', keys: keys('⌥', '⌘', 'I'), run: () => setPanelOpen(!panelOpen) },
+      { id: 'open-github', title: 'Open on GitHub', keys: 'o', run: () => openLink(preview.subject.url) },
+    ] : []),
     ...(current && !settingsPage ? [
       { id: 'archive', title: current.archived ? 'Unarchive' : 'Archive', keys: 'e', run: () => void triage(current, { type: 'archive', value: !current.archived }) },
       { id: 'snooze', title: 'Snooze…', keys: 's', run: snoozeCurrent },
       { id: 'pin', title: current.pinned ? 'Unpin' : 'Pin', keys: 'p', run: () => void triage(current, { type: 'pin', value: !current.pinned }) },
       { id: 'seen', title: current.unread ? 'Mark as read' : 'Mark as unread', keys: 'u', run: () => void triage(current, { type: 'seen', value: current.unread }) },
-    ] : []),
-    ...(preview && !settingsPage ? [
-      { id: 'open-github', title: 'Open on GitHub', keys: 'o', run: () => openLink(preview.subject.url) },
-      { id: 'toggle-panel', title: panelOpen ? 'Hide detail panel' : 'Show detail panel', keys: keys('⌥', '⌘', 'I'), run: () => setPanelOpen(!panelOpen) },
     ] : []),
     ...itemCommands,
     ...(undoLast.current ? [{ id: 'undo', title: 'Undo the last archive or snooze', keys: keys('⌘', 'Z'), run: undoLast.current }] : []),
@@ -835,10 +835,11 @@ export function App() {
     setPanelOpen(true)
   }
   return <>
-    <Backdrop />
+    {/* Blurs what shows through the window, on top of the glass's own blur. */}
+    <div aria-hidden="true" className="pointer-events-none fixed inset-0 -z-10 backdrop-blur-(--blur)" />
     {/* The gutters between the panes move the window, as the title bar does. `clip`, because scrolling something into view also
         scrolls a box that only hides its overflow. Collapsed, the sidebar stays wide enough for the traffic lights. */}
-    <div data-tauri-drag-region className={cn('peer flex h-full min-h-0 gap-2.5 overflow-clip p-2.5', overlayTitleBar && '[--sidebar-rail:80px]')} data-sidebar-collapsed={!layout.sidebar} onClickCapture={event => {
+    <div data-tauri-drag-region className={cn('peer flex h-full min-h-0 gap-2 overflow-clip p-2', overlayTitleBar && '[--sidebar-rail:80px]')} data-sidebar-collapsed={!layout.sidebar} onClickCapture={event => {
       const panel = detailPanel.current
       const target = event.target
       // Portaled controls such as the panel's review menu live outside the workspace DOM. A drag that starts or ends in the
@@ -873,11 +874,12 @@ export function App() {
             onAccountsChanged={checkCli}
             collapsed={!layout.sidebar} width={sidebarWidth} onResize={setSidebarWidth} />
 
-          <div data-tauri-drag-region className="flex min-w-0 flex-1 flex-col gap-2.5">
+          <div data-tauri-drag-region className="flex min-w-0 flex-1 flex-col gap-2">
             {/* Above the content, which the suggestions of the filter field lie over. */}
-            <div className="glass relative z-10 shrink-0 rounded-pane bg-glass-chrome">
+            <div className="relative z-10 flex shrink-0 flex-col gap-2">
             <WorkspaceToolbar title={repoScope && mode === 'list' ? `${title} · ${repoScope}` : title} subtitle={subtitle}
               actions={mode === 'board' ? <ProjectBoardControls key={login} state={project} /> : undefined}
+              tools={mode === 'board' && project.board ? <OpenProject url={project.board.url} /> : undefined}
               syncing={isSyncing} canSync={data.repositories.length > 0 || mode === 'board'} updated={updated} onSync={syncAll}
               sidebarExpanded={layout.sidebar} onToggleSidebar={() => setLayout({ sidebar: !layout.sidebar })} />
             {failed.length > 0 && <SyncBanner failed={failed} syncing={isSyncing} onRetry={() => void sync()} onOpenRepositories={() => openSettings('repositories')} />}
@@ -890,11 +892,11 @@ export function App() {
             </div>
 
             {/* --panel-width is what the detail panel gets of its width here: a wide window leaves 320px of the list or board, and the panel's margin. */}
-            <div className="@container relative isolate flex min-h-0 flex-1 [--panel-width:min(var(--detail-width),100cqw_-_16px)] min-[1000px]:[--panel-width:min(var(--detail-width),100cqw_-_328px)]">
+            <div className="@container relative isolate flex min-h-0 flex-1 [--project-bar:40px] [--panel-width:min(var(--detail-width),100cqw_-_16px)] min-[1000px]:[--panel-width:min(var(--detail-width),100cqw_-_328px)]">
               {/* Hidden, not removed, behind an expanded preview: it keeps its scroll position. */}
               <div className={cn('flex min-w-0 flex-1', expanded && panelShown && 'invisible')}>
                 {mode === 'board' ? <ProjectBoardView state={project} filterRef={search} selectedUrl={preview?.subject.url ?? null} panelOpen={panelShown} onPreview={previewCard} />
-                  : welcome ? <div className="glass flex min-w-0 flex-1 rounded-pane bg-glass-pane"><Welcome cli={cli} adding={addingFolder} onAddFolder={() => void addFolder()} onConnect={() => connect()} onOpenAccountSettings={() => openSettings('accounts')} /></div>
+                  : welcome ? <div className="plate rim flex min-w-0 flex-1 rounded-pane"><Welcome cli={cli} adding={addingFolder} onAddFolder={() => void addFolder()} onConnect={() => connect()} onOpenAccountSettings={() => openSettings('accounts')} /></div>
                     : <WorkList groups={groups} selected={selected} onSelect={selectListItem} collapsed={collapsed} onToggleGroup={toggleGroup}
                       checked={checked} onCheckedChange={setChecked} onTriage={listTriage}
                       showNotifications={view === 'notifications'}
@@ -902,18 +904,21 @@ export function App() {
               </div>
               <AnimatePresence initial={false}>
                 {panelShown && <motion.aside key="panel" ref={detailPanel} aria-label="Detail panel"
-                  className={cn('glass-float absolute z-30 flex flex-col bg-glass-float', expanded ? 'inset-0 rounded-pane' : 'inset-y-2 right-2 w-(--panel-width) rounded-[14px]')}
+                  className={cn('absolute z-30 flex flex-col', expanded ? 'inset-0 rounded-pane' : mode === 'board' ? 'top-(--project-bar) right-0 bottom-0 w-(--panel-width) rounded-pane' : 'inset-y-1.5 right-1.5 w-(--panel-width) rounded-[13px]')}
                   initial={reduceMotion ? false : { x: '106%' }} animate={{ x: 0 }}
                   exit={{ x: '106%', transition: reduceMotion ? { duration: 0 } : { duration: 0.18, ease: 'easeIn' } }}
                   transition={{ type: 'spring', stiffness: 420, damping: 38 }}>
-                  <Inspector key={`${login ?? ''}:${preview.subject.url}`} subject={preview.subject} info={preview.info} activity={activity} login={login} compact={!expanded && detailWidth < 420}
-                    repositoryId={preview.info?.item.repositoryId ?? data.repositories.find(repo => repo.slug === preview.subject.repo.toLowerCase())?.id}
-                    expanded={expanded} onToggleExpand={() => setExpanded(!expanded)}
-                    snoozeOpen={snoozeOpen} onSnoozeOpenChange={setSnoozeOpen}
-                    onTriage={action => { if (preview.info) void triage(preview.info, action) }}
-                    onOpenLink={openLink}
-                    onClose={expanded ? () => setExpanded(false) : () => setPanelOpen(false)} onNotice={(message, error) => setNotice({ message, error })}
-                    onCommands={setItemCommands} onChanged={() => { if (preview.info) void sync(preview.info.item.repositoryId, true) }} />
+                  <div className="glass-float min-h-0 flex-1 rounded-[inherit]">
+                    <Inspector key={`${login ?? ''}:${preview.subject.url}`} subject={preview.subject} info={preview.info} activity={activity} login={login} compact={!expanded && detailWidth < 420}
+                      repositoryId={preview.info?.item.repositoryId ?? data.repositories.find(repo => repo.slug === preview.subject.repo.toLowerCase())?.id}
+                      expanded={expanded} onToggleExpand={() => setExpanded(!expanded)}
+                      snoozeOpen={snoozeOpen} onSnoozeOpenChange={setSnoozeOpen}
+                      onTriage={action => { if (preview.info) void triage(preview.info, action) }}
+                      onOpenLink={openLink}
+                      onClose={expanded ? () => setExpanded(false) : () => setPanelOpen(false)} onNotice={(message, error) => setNotice({ message, error })}
+                      onCommands={setItemCommands} onChanged={() => { if (preview.info) void sync(preview.info.item.repositoryId, true) }} />
+                  </div>
+                  {/* Beside the glass: a child that sticks out of it would widen the system's material. */}
                   {!expanded && <PaneResizer size={DETAIL} label="Resize detail panel" edge="left" width={detailWidth} onResize={setDetailWidth} />}
                 </motion.aside>}
               </AnimatePresence>

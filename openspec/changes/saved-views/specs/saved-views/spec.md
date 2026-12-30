@@ -8,7 +8,7 @@ View đã lưu của Inbox: người dùng lưu bộ lọc đang dùng dưới m
 
 ### Requirement: Lưu bộ lọc đang dùng thành view
 
-Menu của nút lọc SHALL có mục "Save as view…". Mục này SHALL bấm được khi đang có chữ ở ô lọc, một bộ lọc trong menu khác mặc định, hoặc một repository đang chọn ở sidebar; nếu không, mục SHALL bị vô hiệu. Bấm mục này SHALL mở dialog hỏi tên. Khi người dùng xác nhận một tên hợp lệ, app SHALL lưu view Inbox đang mở, chữ ở ô lọc, các bộ lọc trong menu và repository đang chọn dưới tên đó.
+Thanh lọc SHALL có nút "Save as view…" khi đang có chữ ở ô lọc, một bộ lọc khác mặc định, hoặc một repository đang chọn ở sidebar; nếu không, nút SHALL không hiện. Bấm nút này SHALL mở dialog hỏi tên. Khi người dùng xác nhận một tên hợp lệ, app SHALL lưu view Inbox đang mở, chữ ở ô lọc, các bộ lọc trong menu và repository đang chọn dưới tên đó.
 
 #### Scenario: Lưu chữ lọc
 
@@ -18,7 +18,7 @@ Menu của nút lọc SHALL có mục "Save as view…". Mục này SHALL bấm 
 #### Scenario: Chưa có gì để lưu
 
 - **WHEN** ô lọc trống, các bộ lọc trong menu ở mặc định và không repository nào đang chọn
-- **THEN** mục "Save as view…" bị vô hiệu
+- **THEN** nút "Save as view…" không hiện
 
 ### Requirement: Tên của view đã lưu
 

@@ -8,8 +8,8 @@ const buttonVariants = cva(
   {
     variants: {
       variant: {
-        default: 'border border-primary-solid bg-primary-solid text-primary-foreground hover:brightness-110 [&_.kbd]:border-primary-foreground/55 [&_.kbd]:bg-transparent [&_.kbd]:text-primary-foreground',
-        outline: 'border border-border bg-control text-foreground hover:bg-accent',
+        default: 'bg-primary-solid text-primary-foreground shadow-[inset_0_0_0_0.5px_rgb(255_255_255/0.18),inset_0_1px_0_-0.25px_rgb(255_255_255/0.45),0_1px_3px_rgb(0_0_0/0.18)] hover:brightness-110 [&_.kbd]:border-primary-foreground/55 [&_.kbd]:bg-transparent [&_.kbd]:text-primary-foreground',
+        outline: 'bead text-foreground hover:brightness-110',
         ghost: 'text-subtle-foreground hover:bg-accent hover:text-foreground',
         link: 'text-primary underline-offset-4 hover:underline',
       },

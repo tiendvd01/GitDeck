@@ -11,7 +11,7 @@ export function SyncBanner({ failed, syncing, onRetry, onOpenRepositories }: {
   onOpenRepositories: () => void
 }) {
   const [first] = failed
-  return <div role="alert" className="flex shrink-0 items-center gap-2.5 border-y border-warning/30 bg-warning/10 py-1.5 pr-3 pl-[18px] text-xs not-last:mb-2 last:rounded-b-[17px] last:border-b-0">
+  return <div role="alert" className="flex shrink-0 items-center gap-2.5 rounded-full bg-warning/14 py-1 pr-1 pl-3.5 text-xs shadow-[inset_0_0_0_0.5px_color-mix(in_srgb,var(--warning)_45%,transparent)]">
     <TriangleAlert size={14} className="shrink-0 text-warning" aria-hidden="true" />
     <span className="min-w-0 flex-1 truncate" title={failed.map(repo => `${repo.slug}: ${repo.syncError}`).join('\n')}>
       <b className="font-semibold">{failed.length > 1 ? `${failed.length} repositories did not sync.` : `${first.slug} did not sync.`}</b>

@@ -230,11 +230,11 @@ describe('project board', () => {
       rerender(view(fakePull.url, false))
       expect(moves()).toEqual(card)
     }
-    // On the timeline an item opened from the command palette comes into view as well.
+    // On the timeline an item opened from the command palette comes into view as well: the label of its row, then its bar.
     rerender(view(null, false, 'timeline'))
     expect(moves()).toEqual(today)
     rerender(view(fakePull.url, true, 'timeline'))
-    expect(moves()).toEqual(card)
+    expect(moves()).toEqual([...card, ...card])
     cleanup()
     // From the inbox, with the project loaded earlier or only now, and the panel closed or open.
     for (const panelOpen of [false, true]) {
@@ -252,6 +252,30 @@ describe('project board', () => {
       cleanup()
     }
     spy.mockRestore()
+  })
+
+  it.each([
+    ['moves on to the start of a bar that begins under the item column', fakePull.url, 250, ['label nearest', 'bar nearest', 'bar start']],
+    ['leaves a bar that begins beside the item column', fakePull.url, 268, ['label nearest', 'bar nearest']],
+    ['shows only the row of an item without a bar', fakeBoard.cards[3].url, 0, ['label nearest']],
+  ])('%s as an item opens on the timeline', (_name, url, left, moves) => {
+    const scrolled: string[] = []
+    // Only a bar has a label of its own; the row's label is its text.
+    const isBar = (element: Element) => element.hasAttribute('aria-label')
+    const scroll = vi.spyOn(Element.prototype, 'scrollIntoView').mockImplementation(function (this: Element, options) {
+      scrolled.push(`${isBar(this) ? 'bar' : 'label'} ${(options as ScrollIntoViewOptions).inline}`)
+    })
+    const rect = vi.spyOn(Element.prototype, 'getBoundingClientRect').mockImplementation(function (this: Element) {
+      return { left, right: isBar(this) ? left + 100 : 260 } as DOMRect
+    })
+    const view = (selectedUrl: string | null) => <ProjectBoardView state={{ ...state, selection: { ...state.selection!, layout: 'timeline' } }}
+      filterRef={createRef()} selectedUrl={selectedUrl} panelOpen={!!selectedUrl} onPreview={() => {}} />
+    const { rerender } = render(view(null))
+    scrolled.length = 0
+    rerender(view(url))
+    expect(scrolled).toEqual(moves)
+    scroll.mockRestore()
+    rect.mockRestore()
   })
 
   it('resizes the Assignees panel on the board, where the item column has no edge', async () => {

@@ -11,5 +11,5 @@ export function AvatarImage({ className, ...props }: ComponentProps<typeof Avata
 }
 
 export function AvatarFallback({ className, ...props }: ComponentProps<typeof AvatarPrimitive.Fallback>) {
-  return <AvatarPrimitive.Fallback data-slot="avatar-fallback" className={cn('grid size-full place-items-center rounded-full bg-(--secondary) font-semibold text-subtle-foreground shadow-[inset_0_0_0_1px_var(--border)]', className)} {...props} />
+  return <AvatarPrimitive.Fallback data-slot="avatar-fallback" className={cn('grid size-full place-items-center rounded-full bg-secondary font-semibold text-subtle-foreground shadow-[inset_0_0_0_0.5px_var(--line)]', className)} {...props} />
 }
