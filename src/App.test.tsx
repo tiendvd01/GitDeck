@@ -2,7 +2,7 @@ import { act, fireEvent, render, screen, waitFor, within } from '@testing-librar
 import userEvent from '@testing-library/user-event'
 import { flushSync } from 'react-dom'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import type { AiAction, Dashboard, ItemDetails, ItemTriage, NotifiedEvent, NotifiedThread, Repository, WorkItem } from '@/api'
+import type { AiAction, Dashboard, ItemDetails, ItemTriage, NotifiedEvent, NotifiedThread, ProjectCard, Repository, WorkItem } from '@/api'
 import { fakeBoard, fakeIssue, fakePull } from '@/test/fixtures'
 import { App } from './App'
 import { inboxViews } from './features/work-items/triage'
@@ -19,6 +19,7 @@ const api = vi.hoisted(() => ({
   gitStatusStamps: vi.fn(),
   projects: vi.fn(),
   projectBoard: vi.fn(),
+  setProjectField: vi.fn(),
   pin: vi.fn(),
   archive: vi.fn(),
   snooze: vi.fn(),
@@ -1126,7 +1127,8 @@ describe('Detail panel layout', () => {
     render(<App />)
     expect(await screen.findByRole('group', { name: 'Widgets roadmap timeline' })).toBeInTheDocument()
     expect(filter()).toHaveValue('')
-    expect(api.projectBoard).toHaveBeenLastCalledWith('acme', 1, '')
+    expect(api.projectBoard).toHaveBeenCalledWith('acme', 1, '')
+    expect(api.projectBoard).not.toHaveBeenCalledWith('acme', 1, null)
   })
 
   it.each([{ wide: true }, { wide: false }])('dismisses the detail panel on a click beside it with wide=$wide', async options => {
@@ -1653,6 +1655,131 @@ it('collapses the sidebar to usable icons and keeps focus on the toggle', async 
   fireEvent.click(toggle)
   expect(within(nav).getByText('Repositories')).toBeVisible()
   expect(screen.getByRole('button', { name: 'Collapse sidebar', expanded: true })).toHaveFocus()
+})
+
+describe('Assigned to me with a project chosen', () => {
+  const day = (offset: number) => new Date(Date.UTC(new Date().getFullYear(), new Date().getMonth(), new Date().getDate() + offset)).toISOString().slice(0, 10)
+  const sprint = (id: string, title: string, start: number) => ({ id, title, startDate: day(start), duration: 14 })
+  const [now, next] = [sprint('it8', 'Sprint 8', -3), sprint('it9', 'Sprint 9', 11)]
+  const card = (item: WorkItem, patch: Partial<ProjectCard>): ProjectCard => ({ ...fakeBoard.cards[1], id: `PI_${item.id}`, kind: item.kind, number: item.number, title: item.title,
+    url: item.url, dates: {}, iterations: {}, options: { Status: 'todo' }, column: 'todo', ...patch })
+  const mine = fakeItems.map(item => ({ ...item, assignees: ['ann'] }))
+  const board = { ...fakeBoard, fields: { ...fakeBoard.fields, iterations: [{ name: 'Sprint', iterations: [now, next] }] }, cards: [
+    card(mine[0], { iterations: { Sprint: next } }),
+    card(mine[1], { iterations: { Sprint: now }, dates: { Deadline: day(1) }, options: { Status: 'doing', Priority: 'high' } }),
+    card(mine[2], { iterations: { Sprint: now }, dates: { Deadline: day(-1) } }),
+  ] }
+  const groups = () => within(list()).getAllByRole('group').filter(group => within(group).queryAllByRole('checkbox').length)
+    .map(group => [group.getAttribute('aria-label'), ...within(group).getAllByRole('checkbox').map(box => box.getAttribute('aria-label')!.replace('Select ', ''))])
+  const planned = [['Overdue', 'Picker loses focus'], ['This sprint', 'Add the widget picker'], ['Next sprint', 'Widgets flicker']]
+  const openReads = () => api.projectBoard.mock.calls.filter(([, , filter]) => filter === 'is:open').length
+
+  beforeEach(() => {
+    localStorage.setItem('gitdeck.project', JSON.stringify({ owner: 'acme', number: 1, title: 'Widgets roadmap' }))
+    localStorage.setItem('gitdeck.layout', JSON.stringify({ view: 'assigned' }))
+    answerWith({ items: mine, triage: [seen(1), seen(2), seen(3)] })
+    api.projectBoard.mockResolvedValue(board)
+    api.setProjectField.mockResolvedValue(undefined)
+    api.itemDetails.mockImplementation(async (url: string) => ({ ...fakeIssue, url }))
+  })
+
+  it('groups by when items are due, and says on each row where it stands', async () => {
+    await renderApp()
+    await waitFor(() => expect(groups()).toEqual(planned))
+    expect(within(list()).getByRole('button', { name: /This sprint/ })).toHaveTextContent(/Sprint 8 · until/)
+    expect(row('Add the widget picker')).toHaveTextContent(/In ProgressPriority: HighDue: Tomorrow$/)
+    // The project says it in every view, which keeps its own groups.
+    press('g'); press('a')
+    expect(groups().map(([title]) => title)).toEqual(['Yours'])
+    expect(row('Add the widget picker')).toHaveTextContent('Due: Tomorrow')
+  })
+
+  it('moves the row at once when its sprint changes in the panel, also when GitHub still answers with the old one', async () => {
+    await renderApp()
+    await waitFor(() => expect(groups()).toEqual(planned))
+    const open = await openItem('Widgets flicker')
+    const field = await within(open).findByRole('button', { name: 'Sprint: Sprint 9' })
+    await waitFor(() => expect(field).toBeEnabled())
+    fireEvent.click(field)
+    fireEvent.click(await screen.findByRole('button', { name: /^Sprint 8/ }))
+    const moved = [['Overdue', 'Picker loses focus'], ['This sprint', 'Add the widget picker', 'Widgets flicker']]
+    await waitFor(() => expect(groups()).toEqual(moved))
+    expect(api.setProjectField).toHaveBeenCalledExactlyOnceWith('PVT_1', 'PI_1', 'F_sprint', { iterationId: 'it8' })
+    await waitFor(() => expect(api.sync).toHaveBeenLastCalledWith(1, false))
+
+    const before = openReads()
+    mod('r')
+    await waitFor(() => expect(openReads()).toBe(before + 1))
+    await screen.findByText('Repositories synced.')
+    expect(groups()).toEqual(moved)
+  })
+
+  it('reads the open items of the project with each sync of every repository, not after a change of one item', async () => {
+    await renderApp()
+    await waitFor(() => expect(groups()).toEqual(planned))
+    const before = openReads()
+    const open = await openItem('Widgets flicker')
+    const status = await within(open).findByRole('button', { name: 'Status: Todo' })
+    await waitFor(() => expect(status).toBeEnabled())
+    fireEvent.click(status)
+    fireEvent.click(await screen.findByRole('button', { name: 'In Progress' }))
+    await waitFor(() => expect(row('Widgets flicker')).toHaveTextContent('In Progress'))
+    await waitFor(() => expect(api.sync).toHaveBeenLastCalledWith(1, false))
+    expect(openReads()).toBe(before)
+  })
+
+  it('starts with the groups of the last run while the project is read again, and not with those of another project', async () => {
+    const app = await renderApp()
+    await waitFor(() => expect(groups()).toEqual(planned))
+    app.unmount()
+    let answer: (value: typeof board) => void = () => {}
+    api.projectBoard.mockImplementation(() => new Promise(resolve => { answer = resolve }))
+    await renderApp()
+    expect(groups()).toEqual(planned)
+    act(() => answer({ ...board, cards: [] }))
+    await waitFor(() => expect(groups().map(([title]) => title)).toEqual(['Yours']))
+
+    api.projects.mockResolvedValue([{ owner: 'acme', number: 2, title: 'Other roadmap', url: 'https://github.com/orgs/acme/projects/2' }])
+    mod('2')
+    fireEvent.click(await screen.findByRole('button', { name: 'Widgets roadmap' }))
+    fireEvent.click(await screen.findByRole('option', { name: /Other roadmap/ }))
+    expect(localStorage.getItem('gitdeck.project-open-items')).toBeNull()
+  })
+
+  it('stays grouped by what needs you when the project cannot be read, without a notice', async () => {
+    api.projectBoard.mockRejectedValue(new Error('The GitHub CLI login cannot read projects.'))
+    await renderApp()
+    await waitFor(() => expect(openReads()).toBeGreaterThan(0))
+    expect(groups()).toEqual([['Yours', 'Picker loses focus', 'Add the widget picker', 'Widgets flicker']])
+    expect(screen.queryByText(/cannot read projects/)).toBeNull()
+  })
+
+  it('goes by the deadline that was chosen on the timeline', async () => {
+    const cards = board.cards.map(entry => ({ ...entry, dates: { ...entry.dates, 'Start date': day(-9) } }))
+    api.projectBoard.mockResolvedValue({ ...board, cards })
+    await renderApp()
+    await waitFor(() => expect(groups()).toEqual(planned))
+    fireEvent.click(within(sidebar()!).getByRole('button', { name: 'Timeline' }))
+    fireEvent.click(await screen.findByRole('button', { name: 'Fields' }))
+    fireEvent.change(screen.getByRole('combobox', { name: 'Start' }), { target: { value: '' } })
+    fireEvent.change(screen.getByRole('combobox', { name: 'End' }), { target: { value: 'Start date' } })
+    mod('1')
+    await waitFor(() => expect(groups().map(([title]) => title)).toEqual(['Overdue']))
+  })
+
+  it('shows the fields of a card opened on the board, and moves the card with its status', async () => {
+    api.projectBoard.mockImplementation(async (_owner: string, _number: number, filter: string | null) =>
+      filter === 'is:open' ? { ...board, cards: [] } : board)
+    await renderApp()
+    mod('2')
+    fireEvent.click(await screen.findByRole('button', { name: /Widgets flicker/ }))
+    const status = await screen.findByRole('button', { name: 'Status: Todo' })
+    await waitFor(() => expect(status).toBeEnabled())
+    fireEvent.click(status)
+    fireEvent.click(within(screen.getByRole('dialog', { name: 'Status' })).getByRole('button', { name: 'In Progress' }))
+    await waitFor(() => expect(within(screen.getByRole('region', { name: 'In Progress' })).getByText('Widgets flicker')).toBeInTheDocument())
+    expect(within(screen.getByRole('region', { name: 'Todo' })).queryByText('Widgets flicker')).toBeNull()
+  })
 })
 
 describe('Sidebar', () => {

@@ -1,4 +1,4 @@
-import { Fragment, useCallback, useEffect, useRef, useState, type ReactNode, type RefObject } from 'react'
+import { Fragment, useCallback, useEffect, useMemo, useRef, useState, type ReactNode, type RefObject } from 'react'
 import { Check, ChevronDown, CircleDashed, ExternalLink, KanbanSquare, SlidersHorizontal, TriangleAlert, UserX, Users } from 'lucide-react'
 import { api, desktop, type ProjectBoard, type ProjectCard, type ProjectRef } from '@/api'
 import { EmptyState } from '@/components/shared/empty-state'
@@ -10,6 +10,7 @@ import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover
 import { errorText } from '@/lib/format'
 import { cn } from '@/lib/utils'
 import { ProjectFilter } from './project-filter'
+import { planFields } from './project-plan'
 import { optionColors, pickFields, ProjectTimeline, type SavedFields, type TimelineFields } from './project-timeline'
 import { UserAvatar, WorkKindIcon, WorkStatus } from './work-item-meta'
 
@@ -21,6 +22,7 @@ export type ProjectSelection = { owner: string; number: number; title: string; f
 const selectionKey = 'gitdeck.project'
 const fieldsKey = 'gitdeck.timeline-fields'
 const hideAssigneesKey = 'gitdeck.hide-assignees'
+const openItemsKey = 'gitdeck.project-open-items'
 
 /** Timeline fields the user chose, by `owner/number`. */
 function loadSavedFields(): Record<string, SavedFields> {
@@ -45,23 +47,54 @@ function loadSelection(): ProjectSelection | null {
   }
 }
 
-/** The chosen project and its board, fetched while the board is on screen. */
+type Result = { board: ProjectBoard; login: string | null } | null
+
+/** The open items read last, which keep the Inbox from regrouping a few seconds after every start. */
+function loadOpenItems(): Result {
+  try {
+    const saved = JSON.parse(localStorage.getItem(openItemsKey) || 'null')
+    return Array.isArray(saved?.board?.cards) && saved.board.fields?.ids ? saved : null
+  } catch {
+    return null
+  }
+}
+
+/**
+ * The chosen project: its board, fetched while the board is on screen, and its open items whatever the board's filter is, for the
+ * Inbox and the detail panel.
+ */
 export function useProjectBoard(active: boolean, login: string | null) {
   const [selection, setSelection] = useState(loadSelection)
-  const [result, setResult] = useState<{ board: ProjectBoard; login: string | null } | null>(null)
+  const [result, setResult] = useState<Result>(null)
+  const [openResult, setOpenResult] = useState(loadOpenItems)
+  const [openReads, setOpenReads] = useState(0)
+  /** Items changed here. For a minute they win over what GitHub answers: a read may be older than the change. */
+  const changes = useRef(new Map<string, { card: ProjectCard; at: number }>())
   const [loading, setLoading] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const [reloads, setReloads] = useState(0)
 
   const choose = useCallback((next: ProjectSelection) => {
     setSelection(current => {
-      if (current?.owner !== next.owner || current.number !== next.number) setResult(null)
+      if (current?.owner !== next.owner || current.number !== next.number) { setResult(null); setOpenResult(null) }
       const { filter, ...project } = next
       localStorage.setItem(selectionKey, JSON.stringify({ ...project, filterOverride: filter }))
       return next
     })
   }, [])
   const reload = useCallback(() => setReloads(count => count + 1), [])
+  const reloadOpen = useCallback(() => setOpenReads(count => count + 1), [])
+  const withChanges = useCallback((board: ProjectBoard) => ({ ...board, cards: board.cards.map(card => {
+    const change = changes.current.get(card.id)
+    return change && Date.now() - change.at < 60_000 ? change.card : card
+  }) }), [])
+  /** Shows an item as it is after GitHub took a new value of one of its fields. */
+  const update = useCallback((card: ProjectCard) => {
+    changes.current.set(card.id, { card, at: Date.now() })
+    const apply = (current: Result) => current && { ...current, board: withChanges(current.board) }
+    setResult(apply)
+    setOpenResult(apply)
+  }, [withChanges])
 
   const { owner, number, filter } = selection ?? {}
   useEffect(() => {
@@ -70,13 +103,30 @@ export function useProjectBoard(active: boolean, login: string | null) {
     setLoading(true)
     setError(null)
     api.projectBoard(owner, number, filter ?? null)
-      .then(board => { if (!stale) setResult({ board, login }) }, failure => { if (!stale) setError(errorText(failure)) })
+      .then(board => { if (!stale) setResult({ board: withChanges(board), login }) }, failure => { if (!stale) setError(errorText(failure)) })
       .finally(() => { if (!stale) setLoading(false) })
     return () => { stale = true }
-  }, [active, owner, number, filter, reloads, login])
+  }, [active, owner, number, filter, reloads, login, withChanges])
+  useEffect(() => {
+    if (!desktop || !login || owner === undefined || number === undefined) return
+    let stale = false
+    // A failure leaves the last answer: the board says what is wrong with the project.
+    api.projectBoard(owner, number, 'is:open').then(board => { if (!stale) setOpenResult({ board: withChanges(board), login }) }, () => {})
+    return () => { stale = true }
+  }, [owner, number, login, openReads, withChanges])
+  useEffect(() => {
+    try {
+      if (openResult) localStorage.setItem(openItemsKey, JSON.stringify(openResult))
+      else localStorage.removeItem(openItemsKey)
+    } catch { /* Too many for the storage: the next start waits for GitHub. */ }
+  }, [openResult])
 
   const board = result?.login === login ? result.board : null
-  return { selection, board, loading, error, choose, reload }
+  const open = openResult?.login === login ? openResult.board : null
+  // Read again on leaving the board, whose timeline may have chosen other fields.
+  const known = open ?? board
+  const fields = useMemo(() => known && planFields(known, loadSavedFields()[`${owner}/${number}`]), [known, owner, number, active])
+  return { selection, board, open, fields, loading, error, choose, reload, reloadOpen, update }
 }
 
 export type ProjectBoardState = ReturnType<typeof useProjectBoard>

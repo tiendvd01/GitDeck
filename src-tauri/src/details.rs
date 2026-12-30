@@ -783,7 +783,7 @@ pub async fn people(gql: &dyn GraphQl, repo: &str, search: &str) -> Result<Vec<P
 // ---- writing ----
 
 /// Node ids come back from the webview, so they are checked before they reach GitHub.
-fn node_id(id: &str) -> Result<&str> {
+pub(crate) fn node_id(id: &str) -> Result<&str> {
     let id = id.trim();
     if id.is_empty() || id.len() > 100 || !id.bytes().all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'-' | b'=')) {
         bail!("Invalid GitHub id");

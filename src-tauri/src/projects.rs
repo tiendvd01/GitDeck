@@ -1,12 +1,14 @@
-//! GitHub Projects (v2) shown as a board, read live through GraphQL with the GitHub CLI token.
+//! GitHub Projects (v2) shown as a board, read live through GraphQL with the GitHub CLI token, and the change of an
+//! item's field on one.
 
 use std::collections::BTreeMap;
 
 use anyhow::{bail, Result};
+use chrono::NaiveDate;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 
-use crate::details::{ask, GraphQl};
+use crate::details::{ask, node_id, GraphQl};
 use crate::github::GitHub;
 
 #[derive(Serialize, Debug, PartialEq)]
@@ -51,8 +53,11 @@ pub struct Card {
 #[derive(Serialize, Debug)]
 #[serde(rename_all = "camelCase")]
 pub struct ProjectBoard {
+    id: String,
     title: String,
     url: String,
+    /// The account may change the project's items.
+    can_update: bool,
     filter: String,
     /// The column field: the project's Status.
     field: String,
@@ -128,8 +133,7 @@ pub async fn list(github: &GitHub, token: &str, owners: &[String], search: &str)
 }
 
 /// A single-select field: the board's columns, or a way to group the timeline.
-#[derive(Serialize, Deserialize, Debug, Default)]
-#[serde(default)]
+#[derive(Serialize, Debug)]
 pub struct SelectField {
     name: String,
     options: Vec<Column>,
@@ -153,9 +157,11 @@ pub struct IterationField {
     iterations: Vec<Iteration>,
 }
 
-/// The fields the timeline can use: dates, iterations and single selects, in the project's order.
+/// The fields GitDeck uses: dates, iterations and single selects, in the project's order.
 #[derive(Serialize, Debug, Default)]
 pub struct Fields {
+    /// Node ids by field name, to change a value.
+    ids: BTreeMap<String, String>,
     dates: Vec<String>,
     iterations: Vec<IterationField>,
     selects: Vec<SelectField>,
@@ -172,15 +178,22 @@ struct IterationConfig {
 #[serde(tag = "__typename")]
 enum FieldNode {
     ProjectV2Field {
+        id: String,
         name: String,
         #[serde(rename = "dataType")]
         data_type: String,
     },
     ProjectV2IterationField {
+        id: String,
         name: String,
         configuration: IterationConfig,
     },
-    ProjectV2SingleSelectField(SelectField),
+    ProjectV2SingleSelectField {
+        id: String,
+        name: String,
+        #[serde(default)]
+        options: Vec<Column>,
+    },
     #[serde(other)]
     Other,
 }
@@ -189,13 +202,20 @@ fn fields(nodes: Vec<FieldNode>) -> Fields {
     let mut fields = Fields::default();
     for node in nodes {
         match node {
-            FieldNode::ProjectV2Field { name, data_type } if data_type == "DATE" => fields.dates.push(name),
-            FieldNode::ProjectV2IterationField { name, configuration } => {
+            FieldNode::ProjectV2Field { id, name, data_type } if data_type == "DATE" => {
+                fields.ids.insert(name.clone(), id);
+                fields.dates.push(name);
+            }
+            FieldNode::ProjectV2IterationField { id, name, configuration } => {
                 let mut iterations = [configuration.completed_iterations, configuration.iterations].concat();
                 iterations.sort_by(|a, b| a.start_date.cmp(&b.start_date));
+                fields.ids.insert(name.clone(), id);
                 fields.iterations.push(IterationField { name, iterations });
             }
-            FieldNode::ProjectV2SingleSelectField(select) => fields.selects.push(select),
+            FieldNode::ProjectV2SingleSelectField { id, name, options } => {
+                fields.ids.insert(name.clone(), id);
+                fields.selects.push(SelectField { name, options });
+            }
             _ => {}
         }
     }
@@ -351,19 +371,22 @@ pub async fn board(gql: &dyn GraphQl, owner: &str, number: i64, filter: Option<&
         project_v2: Option<T>,
     }
     #[derive(Deserialize)]
+    #[serde(rename_all = "camelCase")]
     struct Meta {
+        id: String,
         title: String,
         url: String,
+        viewer_can_update: bool,
         fields: Nodes<FieldNode>,
     }
     const META: &str = "query($owner: String!, $number: Int!) {
       repositoryOwner(login: $owner) { ... on ProjectV2Owner { projectV2(number: $number) {
-        title url
+        id title url viewerCanUpdate
         fields(first: 50) { nodes { __typename
-          ... on ProjectV2Field { name dataType }
-          ... on ProjectV2IterationField { name configuration {
+          ... on ProjectV2Field { id name dataType }
+          ... on ProjectV2IterationField { id name configuration {
             iterations { id title startDate duration } completedIterations { id title startDate duration } } }
-          ... on ProjectV2SingleSelectField { name options { id name color } }
+          ... on ProjectV2SingleSelectField { id name options { id name color } }
         } }
       } } } }";
     let reply: Owner<Project<Meta>> = ask(gql, META, json!({ "owner": owner, "number": number })).await?;
@@ -435,7 +458,30 @@ pub async fn board(gql: &dyn GraphQl, owner: &str, number: i64, filter: Option<&
         after = items.page_info.end_cursor;
     }
 
-    Ok(ProjectBoard { title: meta.title, url: meta.url, filter, field, columns, fields, cards, truncated })
+    Ok(ProjectBoard { id: meta.id, title: meta.title, url: meta.url, can_update: meta.viewer_can_update, filter, field, columns, fields, cards, truncated })
+}
+
+/// The new value of a project field, in the shape of GitHub's `ProjectV2FieldValue`.
+#[derive(Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum FieldValue {
+    SingleSelectOptionId(String),
+    IterationId(String),
+    Date(NaiveDate),
+}
+
+/// Changes a field of a project item, or clears it when there is no value.
+pub async fn set_field(gql: &dyn GraphQl, project_id: &str, item_id: &str, field_id: &str, value: Option<FieldValue>) -> Result<()> {
+    let mut input = json!({ "projectId": node_id(project_id)?, "itemId": node_id(item_id)?, "fieldId": node_id(field_id)? });
+    let query = match value {
+        Some(value) => {
+            input["value"] = json!(value);
+            "mutation($input: UpdateProjectV2ItemFieldValueInput!) { updateProjectV2ItemFieldValue(input: $input) { clientMutationId } }"
+        }
+        None => "mutation($input: ClearProjectV2ItemFieldValueInput!) { clearProjectV2ItemFieldValue(input: $input) { clientMutationId } }",
+    };
+    gql.run(query, json!({ "input": input })).await?;
+    Ok(())
 }
 
 #[cfg(test)]
@@ -471,15 +517,15 @@ mod tests {
     #[tokio::test]
     async fn the_board_reads_date_iteration_and_select_fields_without_writing() {
         let sprint = |id: &str, title: &str, start: &str| json!({ "id": id, "title": title, "startDate": start, "duration": 12 });
-        let meta = json!({ "repositoryOwner": { "projectV2": { "title": "Team", "url": "https://github.com/orgs/acme/projects/1",
-            "fields": { "nodes": [
-                { "__typename": "ProjectV2Field", "name": "Title", "dataType": "TITLE" },
-                { "__typename": "ProjectV2SingleSelectField", "name": "Status", "options": [{ "id": "todo", "name": "Todo", "color": "GRAY" }] },
-                { "__typename": "ProjectV2Field", "name": "Start date", "dataType": "DATE" },
-                { "__typename": "ProjectV2Field", "name": "Deadline", "dataType": "DATE" },
-                { "__typename": "ProjectV2IterationField", "name": "Sprint", "configuration": {
+        let meta = json!({ "repositoryOwner": { "projectV2": { "id": "PVT_1", "title": "Team", "url": "https://github.com/orgs/acme/projects/1",
+            "viewerCanUpdate": true, "fields": { "nodes": [
+                { "__typename": "ProjectV2Field", "id": "F_title", "name": "Title", "dataType": "TITLE" },
+                { "__typename": "ProjectV2SingleSelectField", "id": "F_status", "name": "Status", "options": [{ "id": "todo", "name": "Todo", "color": "GRAY" }] },
+                { "__typename": "ProjectV2Field", "id": "F_start", "name": "Start date", "dataType": "DATE" },
+                { "__typename": "ProjectV2Field", "id": "F_deadline", "name": "Deadline", "dataType": "DATE" },
+                { "__typename": "ProjectV2IterationField", "id": "F_sprint", "name": "Sprint", "configuration": {
                     "iterations": [sprint("s2", "Sprint 2", "2026-12-14")], "completedIterations": [sprint("s1", "Sprint 1", "2026-11-30")] } },
-                { "__typename": "ProjectV2SingleSelectField", "name": "Project", "options": [{ "id": "p1", "name": "Widgets", "color": "BLUE" }] }
+                { "__typename": "ProjectV2SingleSelectField", "id": "F_project", "name": "Project", "options": [{ "id": "p1", "name": "Widgets", "color": "BLUE" }] }
             ] } } } });
         let items = json!({ "repositoryOwner": { "projectV2": { "items": { "pageInfo": { "hasNextPage": false, "endCursor": null }, "nodes": [
             { "id": "PI_1", "fieldValues": { "nodes": [
@@ -501,6 +547,9 @@ mod tests {
         let selects: Vec<_> = project.fields.selects.iter().map(|field| field.name.as_str()).collect();
         assert_eq!(selects, ["Status", "Project"]);
         assert_eq!((project.field.as_str(), project.columns.len()), ("Status", 1));
+        assert_eq!((project.id.as_str(), project.can_update), ("PVT_1", true));
+        let ids: Vec<_> = project.fields.ids.iter().map(|(name, id)| (name.as_str(), id.as_str())).collect();
+        assert_eq!(ids, [("Deadline", "F_deadline"), ("Project", "F_project"), ("Sprint", "F_sprint"), ("Start date", "F_start"), ("Status", "F_status")]);
 
         let card = &project.cards[0];
         assert_eq!(card.column.as_deref(), Some("todo"));
@@ -519,6 +568,28 @@ mod tests {
             let project = board(&fake, "acme", 1, Some(filter)).await.unwrap();
             assert_eq!(project.filter, expected);
             assert_eq!(fake.calls.lock().unwrap()[1].1["filter"], expected);
+        }
+    }
+
+    #[tokio::test]
+    async fn a_field_is_changed_or_cleared_and_bad_input_never_reaches_github() {
+        let fake = Fake::new(vec![]);
+        let value = |value: serde_json::Value| Some(serde_json::from_value::<FieldValue>(value).unwrap());
+        for new in [json!({ "singleSelectOptionId": "47fc9ee4" }), json!({ "iterationId": "s2" }), json!({ "date": "2026-12-31" })] {
+            set_field(&fake, "PVT_1", "PVTI_1", "F_1", value(new.clone())).await.unwrap();
+            let (query, variables) = fake.calls.lock().unwrap().last().unwrap().clone();
+            assert!(query.starts_with("mutation") && query.contains(" updateProjectV2ItemFieldValue(input: $input)"), "{query}");
+            assert_eq!(variables, json!({ "input": { "projectId": "PVT_1", "itemId": "PVTI_1", "fieldId": "F_1", "value": new } }));
+        }
+        set_field(&fake, "PVT_1", "PVTI_1", "F_1", None).await.unwrap();
+        let (query, variables) = fake.calls.lock().unwrap().last().unwrap().clone();
+        assert!(query.starts_with("mutation") && query.contains(" clearProjectV2ItemFieldValue(input: $input)"), "{query}");
+        assert_eq!(variables, json!({ "input": { "projectId": "PVT_1", "itemId": "PVTI_1", "fieldId": "F_1" } }));
+
+        assert!(set_field(&fake, "PVT_1", "PVTI_1 }", "F_1", None).await.is_err());
+        assert_eq!(fake.calls.lock().unwrap().len(), 4);
+        for bad in [json!({ "date": "31/12/2026" }), json!({ "date": "2026-02-30" }), json!({ "text": "x" })] {
+            assert!(serde_json::from_value::<FieldValue>(bad).is_err());
         }
     }
 

@@ -4,6 +4,7 @@ import { Button, IconButton } from '@/components/ui/button'
 import { shortTime, untilTime } from '@/lib/format'
 import { cn } from '@/lib/utils'
 import { SnoozeMenu, type TriageAction } from './inspector'
+import { PlanSignals } from './project-fields'
 import { notificationReason, reasonFor, shownItems, type ItemGroup, type ItemInfo } from './triage'
 import { PullSignals, ReasonChip, UserAvatar, WorkKindIcon, WorkStatus } from './work-item-meta'
 
@@ -91,8 +92,9 @@ function WorkRow({ info, selected, checked, onSelect, onCheck, onTriage, showNot
           <span className={cn('min-w-0 truncate font-mono text-[11px]', meta)}>{repo?.slug}</span>
           <span className={cn('shrink-0 font-mono text-[11px]', meta)}>#{item.number}</span>
           {pinned && <Pin size={12} className={cn('shrink-0', meta)} role="img" aria-label="Pinned" />}
-          {!showNotifications && <PullSignals item={item} />}
+          {!showNotifications && <PullSignals item={item} room={info.plan ? 'shared-row' : 'row'} />}
           {item.state !== 'open' && <WorkStatus item={item} />}
+          {!showNotifications && info.plan && <PlanSignals plan={info.plan} />}
         </span>
         {showNotifications && info.notifications.slice(0, 1).map(event => <span key={event.eventId} className="flex min-w-0 items-center gap-1.5 text-[11px]">
           <ReasonChip reason={notificationReason(event.event, item)} />
@@ -130,7 +132,7 @@ function GroupHeader({ group, collapsed, onToggle }: { group: ItemGroup; collaps
     className={cn('sticky -top-px z-10 flex h-7 w-full items-center gap-1.5 pr-4 pl-[22px] text-muted-foreground outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset',
       stuck && !collapsed && 'veil')}>
     <ChevronDown size={13} aria-hidden="true" className={cn('transition-transform', collapsed && '-rotate-90')} />
-    <span className="section-label text-subtle-foreground">{group.title}</span>
+    <span className={cn('section-label', group.late ? 'text-destructive' : 'text-subtle-foreground')}>{group.title}</span>
     <span className="text-[11px] tabular-nums">{group.items.length}</span>
     {group.hint && <span className="ml-auto text-[11px]">{group.hint}</span>}
   </button>

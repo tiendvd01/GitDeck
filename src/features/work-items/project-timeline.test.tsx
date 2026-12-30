@@ -15,7 +15,7 @@ describe('timeline fields', () => {
   })
 
   it('leaves a field empty when no name matches', () => {
-    expect(pickFields({ dates: ['Reviewed on'], iterations: [], selects: [] })).toEqual({ start: null, end: null, iteration: null, group: null })
+    expect(pickFields({ ids: {}, dates: ['Reviewed on'], iterations: [], selects: [] })).toEqual({ start: null, end: null, iteration: null, group: null })
   })
 
   it('applies a saved choice while the project still has that field', () => {
@@ -163,7 +163,7 @@ describe('timeline view', () => {
   })
 
   it('explains when the project has nothing to schedule by', () => {
-    show(null, { ...fakeBoard, fields: { dates: [], iterations: [], selects: fakeBoard.fields.selects } })
+    show(null, { ...fakeBoard, fields: { ids: {}, dates: [], iterations: [], selects: fakeBoard.fields.selects } })
     expect(screen.getByText(/no date or iteration field/)).toBeInTheDocument()
   })
 })

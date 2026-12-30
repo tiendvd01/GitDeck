@@ -682,6 +682,13 @@ async fn project_board(
 }
 
 #[tauri::command]
+async fn set_project_field(
+    state: State<'_, AppState>, project_id: String, item_id: String, field_id: String, value: Option<projects::FieldValue>,
+) -> CommandResult<()> {
+    async { projects::set_field(&authed(&state).await?, &project_id, &item_id, &field_id, value).await }.await.map_err(command_error)
+}
+
+#[tauri::command]
 async fn pin_item(state: State<'_, AppState>, item_id: i64, pinned: bool) -> CommandResult<ItemTriage> {
     db::update_triage(&state.db, item_id, db::TriageChange::Pin(pinned))
         .await
@@ -975,6 +982,7 @@ fn main() {
             sync_repositories,
             github_projects,
             project_board,
+            set_project_field,
             item_details,
             attachment_image,
             pull_files,

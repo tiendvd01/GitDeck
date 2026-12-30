@@ -170,14 +170,20 @@ export type ProjectCard = {
 }
 export type ProjectOption = { id: string; name: string; color: ProjectColor }
 export type ProjectIteration = { id: string; title: string; startDate: string; duration: number }
+export type ProjectFieldValue = { singleSelectOptionId: string } | { iterationId: string } | { date: string }
 /** A GitHub project read live: its Status options as columns, its fields for the timeline, and the cards the filter keeps. */
 export type ProjectBoard = {
+  id: string
   title: string
   url: string
+  /** The GitHub CLI account may change the project's items. */
+  canUpdate: boolean
   filter: string
   field: string
   columns: ProjectOption[]
   fields: {
+    /** Node ids by field name, to change a value. */
+    ids: Record<string, string>
     dates: string[]
     /** Completed, current and future iterations, by start date. */
     iterations: { name: string; iterations: ProjectIteration[] }[]
@@ -330,6 +336,9 @@ export const api = {
   projects: (search: string) => invoke<ProjectRef[]>('github_projects', { search }),
   /** GitHub applies this project filter. Pass null to use the project's default filter. */
   projectBoard: (owner: string, number: number, filter: string | null) => invoke<ProjectBoard>('project_board', { owner, number, filter }),
+  /** Changes a field of an item on a GitHub project; null clears it. */
+  setProjectField: (projectId: string, itemId: string, fieldId: string, value: ProjectFieldValue | null) =>
+    invoke<void>('set_project_field', { projectId, itemId, fieldId, value }),
   pin: (itemId: number, pinned: boolean) => invoke<ItemTriage>('pin_item', { itemId, pinned }),
   archive: (itemId: number, archived: boolean) => invoke<ItemTriage>('archive_item', { itemId, archived }),
   snooze: (itemId: number, until: string | null) => invoke<ItemTriage>('snooze_item', { itemId, until }),

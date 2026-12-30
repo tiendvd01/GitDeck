@@ -606,9 +606,8 @@ impl GitHub {
             .bearer_auth(token.trim())
             .json(&serde_json::json!({ "query": query, "variables": variables }));
         // shortcut: a mutation is told apart by its text starting with `mutation`; switch to an explicit flag if a caller ever sends one written differently.
-        let response = self
-            .send(request, !query.trim_start().starts_with("mutation"))
-            .await?;
+        let mutation = query.trim_start().starts_with("mutation");
+        let response = self.send(request, !mutation).await?;
         let status = response.status();
         if status == StatusCode::UNAUTHORIZED {
             bail!("GitHub rejected the GitHub CLI token. Sign in again with `gh auth login`.");
@@ -625,7 +624,8 @@ impl GitHub {
                 return Err(anyhow::Error::new(ResourceNotFound).context(format!("GitHub: {}", error.message)));
             }
             if error.kind.as_deref() == Some("INSUFFICIENT_SCOPES") {
-                bail!("The GitHub CLI login cannot read projects. Run `gh auth refresh -s read:project`, then try again.");
+                let (act, scope) = if mutation { ("change", "project") } else { ("read", "read:project") };
+                bail!("The GitHub CLI login cannot {act} projects. Run `gh auth refresh -s {scope}`, then try again.");
             }
             bail!("GitHub: {}", error.message);
         }
@@ -1042,6 +1042,17 @@ mod tests {
             .await;
         assert!(sent.is_err());
         assert_eq!(received.lock().unwrap().len(), 1);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn a_missing_scope_names_the_one_that_reading_or_changing_a_project_needs() -> Result<()> {
+        let refused = reply("200 OK", &[], r#"{"errors": [{"type": "INSUFFICIENT_SCOPES", "message": "Your token has not been granted the required scopes."}]}"#);
+        for (query, scope) in [("query { viewer { login } }", "-s read:project`"), ("mutation { x }", "-s project`")] {
+            let (base, _) = serve(vec![refused.clone()]).await;
+            let error = GitHub::at(&base)?.graphql::<serde_json::Value>(query, serde_json::json!({}), "token").await.unwrap_err();
+            assert!(error.to_string().contains(scope), "{error}");
+        }
         Ok(())
     }
 

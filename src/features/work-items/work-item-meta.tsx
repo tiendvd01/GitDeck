@@ -33,7 +33,7 @@ export function WorkKindIcon({ item, size = 16, className }: { item: Pick<WorkIt
  * A chip on the selected row gives up its color, which would fight the color of the row. Its fill goes toward the background, away
  * from the text, so the text reads at least as well as on the row itself, in every theme.
  */
-const onSelectedRow = 'group-aria-[current=true]:bg-background/45 group-aria-[current=true]:text-foreground'
+export const onSelectedRow = 'group-aria-[current=true]:bg-background/45 group-aria-[current=true]:text-foreground'
 
 export function WorkStatus({ item }: { item: Pick<WorkItem, 'kind' | 'state'> }) {
   const Icon = kindIcon(item)
@@ -52,24 +52,30 @@ const reviewSignals: Record<NonNullable<WorkItem['reviewDecision']>, Signal> = {
   REVIEW_REQUIRED: { icon: Eye, variant: 'warning', label: 'Review required' },
 }
 
-function SignalChip({ icon: Icon, variant, label, compact }: Signal & { compact?: boolean }) {
-  return <Badge variant={variant} title={label}
-    className={compact ? cn('px-1 @min-[36rem]/work-list:px-1.5', onSelectedRow) : undefined}>
+/** On a list row a chip is only its icon until the row has room for the label, which takes more beside the project's status and deadline. */
+type Room = 'row' | 'shared-row'
+const labelFrom: Record<Room, { chip: string; label: string }> = {
+  row: { chip: 'px-1 @min-[36rem]/work-list:px-1.5', label: 'sr-only @min-[36rem]/work-list:not-sr-only' },
+  'shared-row': { chip: 'px-1 @min-[52rem]/work-list:px-1.5', label: 'sr-only @min-[52rem]/work-list:not-sr-only' },
+}
+
+function SignalChip({ icon: Icon, variant, label, room }: Signal & { room?: Room }) {
+  return <Badge variant={variant} title={label} className={room && cn(labelFrom[room].chip, onSelectedRow)}>
     <Icon strokeWidth={2} aria-hidden="true" />
-    <span className={compact ? 'sr-only @min-[36rem]/work-list:not-sr-only' : undefined}>{label}</span>
+    <span className={room && labelFrom[room].label}>{label}</span>
   </Badge>
 }
 
-export function PullCheckSignal({ state, compact }: { state: NonNullable<WorkItem['checks']>; compact?: boolean }) {
-  return <SignalChip {...checkSignals[state]} compact={compact} />
+export function PullCheckSignal({ state, room }: { state: NonNullable<WorkItem['checks']>; room?: Room }) {
+  return <SignalChip {...checkSignals[state]} room={room} />
 }
 
 /** CI result and review decision of an open pull request on its list row. A value that is not known draws nothing. */
-export function PullSignals({ item }: { item: Pick<WorkItem, 'kind' | 'state' | 'checks' | 'reviewDecision'> }) {
+export function PullSignals({ item, room }: { item: Pick<WorkItem, 'kind' | 'state' | 'checks' | 'reviewDecision'>; room: Room }) {
   if (item.kind !== 'pull_request' || (item.state !== 'open' && item.state !== 'draft')) return null
   return <>
-    {item.checks && <PullCheckSignal state={item.checks} compact />}
-    {item.reviewDecision && <SignalChip {...reviewSignals[item.reviewDecision]} compact />}
+    {item.checks && <PullCheckSignal state={item.checks} room={room} />}
+    {item.reviewDecision && <SignalChip {...reviewSignals[item.reviewDecision]} room={room} />}
   </>
 }
 

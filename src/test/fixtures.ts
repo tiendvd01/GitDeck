@@ -85,17 +85,21 @@ const sprint1 = { id: 'it1', title: 'Sprint 1', startDate: '2026-11-30', duratio
 const sprint2 = { id: 'it2', title: 'Sprint 2', startDate: '2026-12-14', duration: 12 }
 
 export const fakeBoard: ProjectBoard = {
+  id: 'PVT_1',
   title: 'Widgets roadmap',
   url: 'https://github.com/orgs/acme/projects/1',
+  canUpdate: true,
   filter: 'assignee:@me sprint:@current',
   field: 'Status',
   columns: [{ id: 'todo', name: 'Todo', color: 'GRAY' }, { id: 'doing', name: 'In Progress', color: 'YELLOW' }],
   fields: {
+    ids: { 'Start date': 'F_start', Deadline: 'F_deadline', Sprint: 'F_sprint', Status: 'F_status', Project: 'F_project', Priority: 'F_priority' },
     dates: ['Start date', 'Deadline'],
     iterations: [{ name: 'Sprint', iterations: [sprint1, sprint2] }],
     selects: [
       { name: 'Status', options: [{ id: 'todo', name: 'Todo', color: 'GRAY' }, { id: 'doing', name: 'In Progress', color: 'YELLOW' }] },
       { name: 'Project', options: [{ id: 'widgets', name: 'Widgets', color: 'BLUE' }, { id: 'gadgets', name: 'Gadgets', color: 'GREEN' }] },
+      { name: 'Priority', options: [{ id: 'high', name: 'High', color: 'RED' }, { id: 'low', name: 'Low', color: 'GRAY' }] },
     ],
   },
   cards: [

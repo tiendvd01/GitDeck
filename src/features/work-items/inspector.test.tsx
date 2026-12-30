@@ -3,8 +3,10 @@ import userEvent from '@testing-library/user-event'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { ItemDetails, NotifiedEvent, NotifiedThread, PlanningStatus, PullDetails, ReviewThread, WorkItem } from '@/api'
 import type { Command } from '@/features/workspace/command-palette'
-import { fakeIssue, fakeLabels, fakePeople, fakePull, subjectOf } from '@/test/fixtures'
+import { fakeBoard, fakeIssue, fakeLabels, fakePeople, fakePull, subjectOf } from '@/test/fixtures'
 import { checksSummary, Inspector, SnoozeMenu } from './inspector'
+import type { ItemInProject } from './project-fields'
+import { planFields } from './project-plan'
 import { describe as describeItem } from './triage'
 
 // Every GitHub call is a fake: no test reaches the network or a real issue or pull request.
@@ -23,6 +25,7 @@ const api = vi.hoisted(() => ({
   reviewPull: vi.fn(),
   setOpen: vi.fn(),
   setIssueStatus: vi.fn(),
+  setProjectField: vi.fn(),
 }))
 vi.mock('@/api', () => ({ desktop: true, api }))
 // Shiki leaves the rest of a line uncolored after 500 ms, which a busy machine can take. This clock stands still.
@@ -33,7 +36,7 @@ beforeEach(() => {
   api.itemDetails.mockImplementation(async (url: string) => url === fakeIssue.url ? fakeIssue : fakePull)
   api.repoLabels.mockResolvedValue(fakeLabels)
   api.repoPeople.mockResolvedValue(fakePeople)
-  for (const write of [api.markReady, api.requestReviewer, api.setLabel, api.setAssignee, api.addComment, api.mergePull, api.reviewPull, api.setOpen]) write.mockResolvedValue(undefined)
+  for (const write of [api.markReady, api.requestReviewer, api.setLabel, api.setAssignee, api.addComment, api.mergePull, api.reviewPull, api.setOpen, api.setProjectField]) write.mockResolvedValue(undefined)
 })
 
 function show(details: ItemDetails = fakePull) {
@@ -614,6 +617,127 @@ describe('Herdsman issue status', () => {
     await user.click(form.getByRole('button', { name: 'Mark as duplicate' }))
     expect(api.setIssueStatus).toHaveBeenLastCalledWith(issue.id, duplicate.id, issue.repo, '#7')
     expect(await screen.findByRole('button', { name: 'Issue status: Duplicate' })).toBeInTheDocument()
+  })
+})
+
+describe('Fields of the chosen project', () => {
+  const [, card] = fakeBoard.cards
+  /** The fake issue as the app shows it: a change of a field comes back as the item's new card. */
+  function showInProject(details: ItemDetails = fakeIssue, item: Partial<ItemInProject> = {}) {
+    api.itemDetails.mockResolvedValue(details)
+    const props = { onNotice: vi.fn(), onChanged: vi.fn() }
+    const inProject: ItemInProject = { board: fakeBoard, card, fields: planFields(fakeBoard), ...item }
+    const view = (next: ItemInProject) => <Inspector subject={subjectOf(details)} project={next} snoozeOpen={false} onSnoozeOpenChange={() => {}} onTriage={() => {}}
+      onOpenLink={() => {}} onProjectChange={changed => app.rerender(view({ ...next, card: changed }))} {...props} />
+    const app = render(view(inProject))
+    return { user: userEvent.setup(), ...props }
+  }
+  // Sprint 1 runs until Dec 11, Sprint 2 from Dec 14.
+  beforeEach(() => vi.setSystemTime(new Date(2026, 11, 8)))
+  const planningOf = (...keys: ['not_planned' | 'duplicate' | 'completed' | 'started', string][]) => {
+    const options = keys.map(([key, name]): PlanningStatus => ({ id: `IS_${key}`, name, category: { key, state: key === 'started' ? 'OPEN' : 'CLOSED' } }))
+    return { status: options[0], options, canSetStatus: true }
+  }
+
+  it('shows the status of the project in place of the one of the issue, and changes it', async () => {
+    const { user, onNotice, onChanged } = showInProject({ ...fakeIssue, issuePlanning: planningOf(['started', 'Todo on the issue'], ['completed', 'Done']) })
+    await loaded()
+    expect(screen.queryByText('Todo on the issue')).toBeNull()
+    await user.click(screen.getByRole('button', { name: 'Status: In Progress' }))
+    const menu = within(screen.getByRole('dialog', { name: 'Status' }))
+    expect(menu.getByText('Status · Widgets roadmap')).toBeVisible()
+    expect(menu.getByRole('button', { name: 'In Progress' })).toHaveAttribute('aria-current', 'true')
+    await user.click(menu.getByRole('button', { name: 'Todo' }))
+
+    expect(api.setProjectField).toHaveBeenCalledExactlyOnceWith('PVT_1', 'PI_2', 'F_status', { singleSelectOptionId: 'todo' })
+    expect(await screen.findByRole('button', { name: 'Status: Todo' })).toBeEnabled()
+    expect(onNotice).toHaveBeenCalledWith('Status changed to Todo.')
+    expect(onChanged).toHaveBeenCalledOnce()
+  })
+
+  it('changes the sprint, the deadline and the priority, and clears them', async () => {
+    const { user, onNotice } = showInProject()
+    await loaded()
+    await user.click(screen.getByRole('button', { name: 'Sprint: none' }))
+    expect(screen.queryByRole('button', { name: 'Clear' })).toBeNull()
+    expect(screen.getByRole('button', { name: /^Sprint 1/ })).toHaveTextContent('Current · until Dec 11')
+    await user.click(screen.getByRole('button', { name: /^Sprint 2/ }))
+    expect(api.setProjectField).toHaveBeenLastCalledWith('PVT_1', 'PI_2', 'F_sprint', { iterationId: 'it2' })
+
+    await user.click(await screen.findByRole('button', { name: 'Priority: none' }))
+    await user.click(screen.getByRole('button', { name: 'High' }))
+    expect(api.setProjectField).toHaveBeenLastCalledWith('PVT_1', 'PI_2', 'F_priority', { singleSelectOptionId: 'high' })
+
+    await user.click(await screen.findByRole('button', { name: 'Deadline: Dec 12' }))
+    const date = screen.getByLabelText('Deadline', { selector: 'input' })
+    expect(date).toHaveValue('2026-12-12')
+    fireEvent.change(date, { target: { value: '2026-12-09' } })
+    expect(api.setProjectField).toHaveBeenCalledTimes(2)
+    await user.click(screen.getByRole('button', { name: 'Set' }))
+    expect(api.setProjectField).toHaveBeenLastCalledWith('PVT_1', 'PI_2', 'F_deadline', { date: '2026-12-09' })
+    expect(onNotice).toHaveBeenLastCalledWith('Deadline changed to Tomorrow.')
+
+    for (const [field, id] of [['Deadline: Tomorrow', 'F_deadline'], ['Sprint: Sprint 2', 'F_sprint'], ['Priority: High', 'F_priority']]) {
+      await user.click(await screen.findByRole('button', { name: field }))
+      await user.click(screen.getByRole('button', { name: 'Clear' }))
+      expect(api.setProjectField).toHaveBeenLastCalledWith('PVT_1', 'PI_2', id, null)
+    }
+    expect(await screen.findByRole('button', { name: 'Priority: none' })).toBeEnabled()
+  })
+
+  it('sends nothing for the value it has, and offers only sprints that have not ended', async () => {
+    vi.setSystemTime(new Date(2026, 11, 13))
+    const { user } = showInProject(fakeIssue, { card: { ...card, iterations: { Sprint: fakeBoard.fields.iterations[0].iterations[0] } } })
+    await loaded()
+    await user.click(screen.getByRole('button', { name: 'Sprint: Sprint 1' }))
+    const menu = within(screen.getByRole('dialog', { name: 'Sprint' }))
+    expect(menu.getAllByRole('button').map(button => button.textContent)).toEqual(['Sprint 2Dec 14 – Dec 25', 'Clear'])
+    await user.keyboard('{Escape}')
+    await user.click(screen.getByRole('button', { name: 'Status: In Progress' }))
+    await user.click(screen.getByRole('button', { name: 'In Progress' }))
+    await user.click(screen.getByRole('button', { name: 'Deadline: Dec 12' }))
+    await user.click(screen.getByRole('button', { name: 'Set' }))
+    expect(api.setProjectField).not.toHaveBeenCalled()
+  })
+
+  it('keeps the value and says why when GitHub refuses', async () => {
+    const { user, onNotice, onChanged } = showInProject()
+    api.setProjectField.mockRejectedValue(new Error('The GitHub CLI login cannot change projects.'))
+    await loaded()
+    await user.click(screen.getByRole('button', { name: 'Status: In Progress' }))
+    await user.click(screen.getByRole('button', { name: 'Todo' }))
+    await waitFor(() => expect(onNotice).toHaveBeenCalledWith('The GitHub CLI login cannot change projects.', true))
+    expect(screen.getByRole('button', { name: 'Status: In Progress' })).toBeEnabled()
+    expect(onChanged).not.toHaveBeenCalled()
+  })
+
+  it('only shows the values where the account cannot change the project, and no field the project does not have', async () => {
+    showInProject(fakeIssue, { board: { ...fakeBoard, canUpdate: false }, fields: { ...planFields(fakeBoard), iteration: null } })
+    await loaded()
+    expect(screen.getByTitle('Status')).toHaveTextContent('In Progress')
+    expect(screen.getByTitle('Deadline')).toHaveTextContent('Dec 12')
+    expect(screen.queryByText('Sprint')).toBeNull()
+    expect(screen.queryByRole('button', { name: /^(Status|Deadline|Priority):/ })).toBeNull()
+  })
+
+  it('still closes an issue as not planned or as a duplicate, from More actions', async () => {
+    const { user } = showInProject({ ...fakeIssue, issuePlanning: planningOf(['started', 'In progress'], ['completed', 'Done'], ['not_planned', 'Not planned'], ['duplicate', 'Duplicate']) })
+    api.setIssueStatus.mockResolvedValue({ state: 'closed', status: planningOf(['not_planned', 'Not planned']).status, updatedAt: '2026-01-03T00:00:00Z' })
+    await loaded()
+    const menu = await moreActions(user)
+    expect(menu.getAllByRole('button').map(button => button.textContent).slice(-3)).toEqual(['Close issue', 'Close as not planned', 'Close as duplicate…'])
+    await user.click(menu.getByRole('button', { name: 'Close as not planned' }))
+    expect(api.setIssueStatus).toHaveBeenCalledWith('I_fake7', 'IS_not_planned', 'acme/widgets')
+    // Closed, the badge says so next to the status of the project, which stays.
+    expect(await screen.findByText('Closed')).toBeVisible()
+    expect(screen.getByRole('button', { name: 'Status: In Progress' })).toBeEnabled()
+  })
+
+  it('shows the fields on a pull request as well', async () => {
+    showInProject(fakePull, { card: fakeBoard.cards[0] })
+    await loaded()
+    for (const name of ['Status: Todo', 'Sprint: Sprint 1', 'Deadline: Dec 5']) expect(screen.getByRole('button', { name })).toBeEnabled()
+    expect(screen.getByText('Draft')).toBeVisible()
   })
 })
 

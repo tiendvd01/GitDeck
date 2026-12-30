@@ -1,5 +1,6 @@
 import { Bell, CircleDot, Eye, GitPullRequest, Inbox, Moon, PenLine, UserCheck, Archive, type LucideIcon } from 'lucide-react'
 import type { ItemTriage, NotifiedEvent, NotifiedThread, Repository, WorkItem } from '@/api'
+import type { Plan, PlanSection } from './project-plan'
 
 /** Inbox views in the sidebar, each with its title while it lists nothing. Snoozed and Archived list what the others hide. */
 export const inboxViews = {
@@ -75,9 +76,11 @@ export type ItemInfo = {
   notifications: readonly NotifiedThread[]
   /** An open pull request that asks for your review. */
   reviewRequested: boolean
+  /** What the chosen project says about it, when it is one of the project's open items. */
+  plan?: Plan
 }
 
-export function describe(item: WorkItem, repo: Repository | undefined, triage: ItemTriage | undefined, login: string | null, now: string, notifications: readonly NotifiedThread[] = []): ItemInfo {
+export function describe(item: WorkItem, repo: Repository | undefined, triage: ItemTriage | undefined, login: string | null, now: string, notifications: readonly NotifiedThread[] = [], plan?: Plan): ItemInfo {
   const me = login?.toLowerCase()
   const latest = notifications[0]
   const seenAt = triage?.seenAt
@@ -97,6 +100,7 @@ export function describe(item: WorkItem, repo: Repository | undefined, triage: I
     event,
     notifications,
     reviewRequested: !!me && isOpen(item) && item.requestedReviewers.some(name => name.toLowerCase() === me),
+    plan,
   }
 }
 
@@ -175,7 +179,7 @@ export function matchesFilters(info: ItemInfo, query: string, filters: WorkFilte
   return `${item.title} ${item.number} ${info.repo?.slug ?? ''} ${item.author ?? ''} ${item.labels.join(' ')}`.toLowerCase().includes(terms)
 }
 
-export type ItemGroup = { id: string; title: string; hint?: string; items: ItemInfo[] }
+export type ItemGroup = PlanSection & { items: ItemInfo[] }
 /** The opened item and the group its row was in. */
 export type HeldRow = { id: number; group: string }
 
@@ -194,6 +198,10 @@ function workOrder(sort: WorkSort) {
     return Number(b.pinned) - Number(a.pinned) || order || byPinThenRecent(a, b)
   }
 }
+
+/** The soonest deadline first, then the most urgent, then the most recently updated. */
+const byPlan = (a: ItemInfo, b: ItemInfo) => Number(b.pinned) - Number(a.pinned)
+  || (a.plan?.deadline ?? '9').localeCompare(b.plan?.deadline ?? '9') || (a.plan?.rank ?? 99) - (b.plan?.rank ?? 99) || byPinThenRecent(a, b)
 
 const pullSections = [
   ['needs-review', 'Needs your review'], ['returned', 'Returned to you'], ['approved', 'Approved'],
@@ -215,10 +223,11 @@ function pullSection({ item, mine, reviewRequested }: ItemInfo) {
  * assigned to you or opened by you.
  * New activity: other unread items. Yours: the rest of your work. Everything else last.
  * Within a group, pinned items come first, then the most recently updated.
- * The Pull requests view groups by what each pull request waits for instead.
+ * The Pull requests view groups by what each pull request waits for instead, and Assigned to me by when each item is due, in
+ * `sections`, once the chosen project has one of its items.
  * `held` stays in its group once it is read, so opening a row does not move it; what belongs in Needs you is always there.
  */
-export function groupItems(items: ItemInfo[], view: InboxView, sort: WorkSort = defaultFilters.sort, held?: HeldRow | null): ItemGroup[] {
+export function groupItems(items: ItemInfo[], view: InboxView, sort: WorkSort = defaultFilters.sort, held?: HeldRow | null, sections?: PlanSection[]): ItemGroup[] {
   const order = workOrder(sort)
   if (view === 'snoozed') {
     return [{ id: 'snoozed', title: 'Snoozed', hint: sort === defaultFilters.sort ? 'ending soonest first' : undefined, items: [...items].sort((a, b) =>
@@ -237,6 +246,11 @@ export function groupItems(items: ItemInfo[], view: InboxView, sort: WorkSort = 
     for (const info of items) sections[pullSection(info)].items.push(info)
     for (const section of sections) section.items.sort(order)
     return sections.filter(section => section.items.length)
+  }
+  if (view === 'assigned' && sections && items.some(info => info.plan)) {
+    return sections.map(section => ({
+      ...section, items: items.filter(info => (info.plan?.section ?? 'unscheduled') === section.id).sort(sort === defaultFilters.sort ? byPlan : order),
+    })).filter(section => section.items.length)
   }
   const groups: ItemGroup[] = [
     { id: 'needs-you', title: 'Needs you', hint: 'pinned first', items: [] },

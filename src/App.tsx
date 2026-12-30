@@ -15,6 +15,9 @@ import { filterQuery, githubSearchUrl, parseFilterQuery } from '@/features/work-
 import { Inspector, type PreviewSubject, type TriageAction } from '@/features/work-items/inspector'
 import { WorkList, type ListTriage } from '@/features/work-items/list'
 import { OpenProject, ProjectBoardControls, ProjectBoardView, useProjectBoard } from '@/features/work-items/project-board'
+import type { ItemInProject } from '@/features/work-items/project-fields'
+import { planItems } from '@/features/work-items/project-plan'
+import { todayOf } from '@/features/work-items/project-timeline'
 import { isSavedViewShown, resolveRepositoryIds, savedViewNameProblem, savedViewState, toSavedView, useSavedViews, type SavedView } from '@/features/work-items/saved-views'
 import { defaultFilters, describe, filtersForView, groupItems, inboxViews, inView, isOpen, isOpenOnly, matchesFilters, shownItems, usesAssignee, usesStatus, type HeldRow, type InboxView, type ItemInfo, type WorkFilters } from '@/features/work-items/triage'
 import { CommandPalette, type Command } from '@/features/workspace/command-palette'
@@ -136,6 +139,10 @@ export function App() {
   }, [])
 
   const login = cli?.login ?? null
+  const project = useProjectBoard(mode === 'board', login)
+  const { reloadOpen } = project
+  const today = todayOf(new Date(now))
+  const plan = useMemo(() => project.open && project.fields && planItems(project.open, project.fields, today), [project.open, project.fields, today])
   const repositories = useMemo(() => new Map(data.repositories.map(repo => [repo.id, repo])), [data.repositories])
   const repositoryIds = useMemo(() => resolveRepositoryIds(layout.repositorySlugs, data.repositories), [layout.repositorySlugs, data.repositories])
   const appliedRepositorySlugs = useDeferredValue(layout.repositorySlugs)
@@ -150,8 +157,8 @@ export function App() {
       if (events) events.push(event)
       else notified.set(event.url, [event])
     }
-    return data.items.map(item => describe(item, repositories.get(item.repositoryId), triage.get(item.id), login, now, notified.get(item.url)))
-  }, [data.items, data.triage, data.notifications, repositories, login, now])
+    return data.items.map(item => describe(item, repositories.get(item.repositoryId), triage.get(item.id), login, now, notified.get(item.url), plan?.plans.get(item.url)))
+  }, [data.items, data.triage, data.notifications, repositories, login, now, plan])
   const unreadNotifications = useMemo(() => new Set(infos.filter(info =>
     info.event && inView(info, 'notifications')).map(info => info.item.id)), [infos])
   const infoById = useMemo(() => new Map(infos.map(info => [info.item.id, info])), [infos])
@@ -185,7 +192,7 @@ export function App() {
   const filteringItems = query !== appliedQuery || requestedFilters !== deferredFilters || layout.repositorySlugs !== appliedRepositorySlugs
   const listed = useMemo(() => infos.filter(info => inView(info, view) && matchesFilters(info, appliedQuery, appliedFilters, appliedRepositoryIds, usesStatus(view))),
     [infos, view, appliedQuery, appliedFilters, appliedRepositoryIds])
-  const groups = useMemo(() => groupItems(listed, view, appliedFilters.sort, held), [listed, view, appliedFilters.sort, held])
+  const groups = useMemo(() => groupItems(listed, view, appliedFilters.sort, held, plan?.sections), [listed, view, appliedFilters.sort, held, plan])
   // Behind the board no row is on screen, so an item read there holds none in place.
   const groupsRef = useRef(groups)
   groupsRef.current = mode === 'board' ? [] : groups
@@ -216,7 +223,6 @@ export function App() {
   const toggleGroup = useCallback((id: string) => {
     setLayout({ collapsed: collapsed.has(id) ? layout.collapsed.filter(entry => entry !== id) : [...layout.collapsed, id] })
   }, [setLayout, collapsed, layout.collapsed])
-  const project = useProjectBoard(mode === 'board', login)
   const itemIdsByUrl = useMemo(() => new Map(data.items.map(item => [item.url, item.id])), [data.items])
   /** Items in the order j and k walk through them; the board has none. */
   const order = mode === 'board' ? [] : rows
@@ -228,6 +234,13 @@ export function App() {
   const preview: { subject: PreviewSubject; info?: ItemInfo } | null = current ? { subject: { ...current.item, repo: current.repo?.slug ?? '' }, info: current }
     : external && mode === 'board' && (panelOpen || onBoard(external.url)) ? { subject: external } : null
   const panelShown = !!preview && panelOpen
+  /** The item of the panel in the chosen project: on the board on screen, else among the project's open items. */
+  const inProject = (url: string): ItemInProject | undefined => {
+    for (const board of [mode === 'board' ? project.board : null, project.open]) {
+      const card = board?.cards.find(entry => entry.url === url)
+      if (board && card && project.fields) return { board, card, fields: project.fields }
+    }
+  }
   const welcome = isLoaded && !data.repositories.length
 
   const refresh = useCallback(async () => {
@@ -284,6 +297,7 @@ export function App() {
 
   const sync = useCallback(async (repoId: number | null = null, quiet = false, background = false) => {
     if (!desktop || (background && syncQueue.current)) return
+    if (repoId === null) reloadOpen()
     if (background) {
       setBackgroundSyncing(true)
     } else {
@@ -322,7 +336,7 @@ export function App() {
       }
       lastSyncAt.current = Date.now()
     }
-  }, [refresh])
+  }, [refresh, reloadOpen])
 
   useEffect(() => {
     if (showsSyncErrors(settingsPage)) setNotice(current => current?.sync === 'repository' ? null : current)
@@ -909,14 +923,14 @@ export function App() {
                   exit={{ x: '106%', transition: reduceMotion ? { duration: 0 } : { duration: 0.18, ease: 'easeIn' } }}
                   transition={{ type: 'spring', stiffness: 420, damping: 38 }}>
                   <div className="glass-float min-h-0 flex-1 rounded-[inherit]">
-                    <Inspector key={`${login ?? ''}:${preview.subject.url}`} subject={preview.subject} info={preview.info} activity={activity} login={login} compact={!expanded && detailWidth < 420}
+                    <Inspector key={`${login ?? ''}:${preview.subject.url}`} subject={preview.subject} info={preview.info} project={inProject(preview.subject.url)} activity={activity} login={login} compact={!expanded && detailWidth < 420}
                       repositoryId={preview.info?.item.repositoryId ?? data.repositories.find(repo => repo.slug === preview.subject.repo.toLowerCase())?.id}
                       expanded={expanded} onToggleExpand={() => setExpanded(!expanded)}
                       snoozeOpen={snoozeOpen} onSnoozeOpenChange={setSnoozeOpen}
                       onTriage={action => { if (preview.info) void triage(preview.info, action) }}
                       onOpenLink={openLink}
                       onClose={expanded ? () => setExpanded(false) : () => setPanelOpen(false)} onNotice={(message, error) => setNotice({ message, error })}
-                      onCommands={setItemCommands} onChanged={() => { if (preview.info) void sync(preview.info.item.repositoryId, true) }} />
+                      onCommands={setItemCommands} onProjectChange={project.update} onChanged={() => { if (preview.info) void sync(preview.info.item.repositoryId, true) }} />
                   </div>
                   {/* Beside the glass: a child that sticks out of it would widen the system's material. */}
                   {!expanded && <PaneResizer size={DETAIL} label="Resize detail panel" edge="left" width={detailWidth} onResize={setDetailWidth} />}

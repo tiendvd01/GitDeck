@@ -39,7 +39,7 @@ export function pickFields(fields: ProjectBoard['fields'], saved: SavedFields = 
 const DAY_MS = 86_400_000
 /** A GitHub date (YYYY-MM-DD, no time zone) as a day number, so day arithmetic never shifts across time zones. */
 export const dayOf = (date: string) => Date.UTC(+date.slice(0, 4), +date.slice(5, 7) - 1, +date.slice(8, 10)) / DAY_MS
-const todayOf = (now: Date) => Date.UTC(now.getFullYear(), now.getMonth(), now.getDate()) / DAY_MS
+export const todayOf = (now: Date) => Date.UTC(now.getFullYear(), now.getMonth(), now.getDate()) / DAY_MS
 
 /** Where an item sits: a bar between two dates, a marker on one date, or its iteration's span; both ends included. */
 export type Placement = { kind: 'bar' | 'marker' | 'iteration'; from: number; to: number }
@@ -89,7 +89,7 @@ const rowStyle = { height: ROW, contentVisibility: 'auto' } as const
 /** Width of the item column: the variable is set by its resizer in ProjectBoardView. */
 const LABEL = 'var(--timeline-label-width, 260px)'
 
-const dateText = (day: number, year = false) =>
+export const dateText = (day: number, year = false) =>
   new Date(day * DAY_MS).toLocaleDateString(undefined, { month: 'short', day: 'numeric', year: year ? 'numeric' : undefined, timeZone: 'UTC' })
 const spanText = (place: Placement) => place.from === place.to ? dateText(place.from, true) : `${dateText(place.from)} – ${dateText(place.to, true)}`
 

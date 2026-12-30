@@ -160,7 +160,7 @@ Khi project không có field kiểu date và không có field kiểu iteration n
 
 ### Requirement: Timeline chỉ đọc
 
-Timeline SHALL không ghi gì lên GitHub. Không thao tác nào trên Timeline được đổi ngày, iteration hay field nào của item.
+Timeline SHALL không ghi gì lên GitHub. Không thao tác nào trên Timeline được đổi ngày, iteration hay field nào của item; các field đó đổi được trong panel chi tiết.
 
 #### Scenario: Xem và click trên Timeline
 

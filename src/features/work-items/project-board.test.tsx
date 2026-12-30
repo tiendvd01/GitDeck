@@ -9,7 +9,7 @@ vi.mock('@/api', () => ({ desktop: true, api: {} }))
 
 const state: ProjectBoardState = {
   selection: { owner: 'acme', number: 1, title: 'Widgets roadmap', filter: '', layout: 'board' },
-  board: fakeBoard, loading: false, error: null, choose: vi.fn(), reload: vi.fn(),
+  board: fakeBoard, open: null, fields: null, loading: false, error: null, choose: vi.fn(), reload: vi.fn(), reloadOpen: vi.fn(), update: vi.fn(),
 }
 
 function show(selectedUrl: string | null = null, selection: Partial<ProjectSelection> = {}, board = fakeBoard) {

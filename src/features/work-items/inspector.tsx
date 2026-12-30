@@ -1,11 +1,11 @@
 import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useReducer, useRef, useState, type Dispatch, type ReactNode, type SetStateAction } from 'react'
 import {
-  Archive, ArchiveRestore, Check, ChevronDown, ChevronRight, CircleCheck, CircleDot, CircleSlash2, CircleX, Clock, Copy, Ellipsis, ExternalLink, FileDiff,
-  GitCommitHorizontal, GitMerge, GitPullRequest, Layers, Link, Mail, MailOpen, Maximize2, MessageSquare, Minimize2, Moon,
-  PanelRightClose, Pin, PinOff, Tag, TriangleAlert, UserPlus, X, type LucideIcon,
+  Archive, ArchiveRestore, CalendarDays, Check, ChevronDown, ChevronRight, CircleCheck, CircleDot, CircleSlash2, CircleX, Clock, Copy, Ellipsis, ExternalLink, FileDiff,
+  Flag, GitCommitHorizontal, GitMerge, GitPullRequest, Layers, Link, Mail, MailOpen, Maximize2, MessageSquare, Minimize2, Moon,
+  PanelRightClose, Pin, PinOff, Repeat, Tag, TriangleAlert, UserPlus, X, type LucideIcon,
 } from 'lucide-react'
 import { AnimatePresence, useIsPresent } from 'motion/react'
-import { api, desktop, type Check as CheckRun, type IssueStatusUpdate, type ItemDetails, type ItemEvent, type Label, type MergeMethod, type NotifiedEvent, type NotifiedThread, type Person, type PlanningStatus, type ReviewComment, type ReviewThread, type WorkItem } from '@/api'
+import { api, desktop, type Check as CheckRun, type IssueStatusUpdate, type ItemDetails, type ItemEvent, type Label, type MergeMethod, type NotifiedEvent, type NotifiedThread, type Person, type PlanningStatus, type ProjectCard, type ProjectFieldValue, type ReviewComment, type ReviewThread, type WorkItem } from '@/api'
 import { FormDialog } from '@/components/shared/form-dialog'
 import { FormField } from '@/components/shared/form-field'
 import { Notice } from '@/components/shared/notice'
@@ -19,6 +19,7 @@ import type { Command } from '@/features/workspace/command-palette'
 import { clockTime, errorText, plural, relativeTime, untilTime } from '@/lib/format'
 import { cn } from '@/lib/utils'
 import { AiActionsMenu } from './ai-actions-menu'
+import { ProjectField, type ItemInProject } from './project-fields'
 import { isOpen, snoozePresets, type ItemInfo } from './triage'
 import { LARGE_PATCH_ROWS, PatchView, usePullPatches } from './pull-diff'
 import { Markdown } from './markdown'
@@ -481,6 +482,9 @@ function Field({ icon: Icon, label, picker, children }: { icon: LucideIcon; labe
   </div>
 }
 
+/** The project's fields in the summary; its status is in the header. */
+const projectRows = [['iteration', Repeat], ['deadline', CalendarDays], ['priority', Flag]] as const
+
 type Tab = 'summary' | 'timeline' | 'code'
 
 /** The activities that are a comment or a review. A mention is in the description, which the Summary shows. */
@@ -539,13 +543,15 @@ function IssueStatusControl({ planning, state, busy, onSelect }: {
 /**
  * The preview of an issue or pull request, laid out as GitHub's: header, branch and files, tabs (Summary, Timeline, Code) and a
  * comment box. Details load live from GitHub; write actions (ready for review, reviewers, labels, assignees, comments, merge,
- * review, close and reopen) change the item on GitHub with the GitHub CLI account, then reload. Inbox actions (pin, read,
- * archive, snooze) need a synced item.
+ * review, close, reopen and the fields of the chosen project) change the item on GitHub with the GitHub CLI account, then reload.
+ * Inbox actions (pin, read, archive, snooze) need a synced item.
  */
-export function Inspector({ subject, info, activity, login, repositoryId, compact = false, expanded, onToggleExpand, snoozeOpen, onSnoozeOpenChange, onTriage, onOpenLink, onClose, onNotice, onChanged, onCommands }: {
+export function Inspector({ subject, info, project, activity, login, repositoryId, compact = false, expanded, onToggleExpand, snoozeOpen, onSnoozeOpenChange, onTriage, onOpenLink, onClose, onNotice, onChanged, onProjectChange, onCommands }: {
   subject: PreviewSubject
   /** The synced work item, when the preview shows one: enables pin, read, archive and snooze. */
   info?: ItemInfo
+  /** The item in the chosen project: its status there takes the place of GitHub's own issue status. */
+  project?: ItemInProject
   /** The activity the item was opened for. Each new object opens the timeline at its comment. */
   activity?: NotifiedThread | null
   /** The GitHub CLI account that comments and merges, once it is known. */
@@ -562,6 +568,8 @@ export function Inspector({ subject, info, activity, login, repositoryId, compac
   onNotice: (message: string, error?: boolean) => void
   /** After a merge, review, close or reopen: the list row of the item is out of date. */
   onChanged?: () => void
+  /** After a change of a project field: the item as it is now. */
+  onProjectChange?: (card: ProjectCard) => void
   /** Receives the merge, review, close and reopen commands that work right now, for the command palette. */
   onCommands?: Dispatch<SetStateAction<Command[]>>
 }) {
@@ -713,6 +721,14 @@ export function Inspector({ subject, info, activity, login, repositoryId, compac
     if (status.category.key === 'duplicate') openDialog({ status })
     else void change(id => api.setIssueStatus(id, status.id, repo), `Issue status changed to ${status.name}.`)
   }
+  const setProjectField = ({ board }: ItemInProject) => (field: string, value: ProjectFieldValue | null, label: string | null, next: ProjectCard) =>
+    void change(async () => {
+      await api.setProjectField(board.id, next.id, board.fields.ids[field], value)
+      onProjectChange?.(next)
+    }, label ? `${field} changed to ${label}.` : `${field} cleared.`)
+  /** What GitHub's own status can say that Close and the project's status cannot. */
+  const closeReasons = project && details?.issuePlanning?.canSetStatus
+    ? details.issuePlanning.options.filter(({ category }) => category.state === 'CLOSED' && category.key !== 'completed') : []
 
   const kindName = isPull ? 'pull request' : 'issue'
   const openNow = details?.state === 'open' || details?.state === 'draft'
@@ -796,6 +812,9 @@ export function Inspector({ subject, info, activity, login, repositoryId, compac
         {(openNow || details?.state === 'closed') && <div className={menuGroup}>
           {openNow ? <MenuItem disabled={busy} onClick={() => setOpen(false)}><CircleX />Close {kindName}</MenuItem>
             : <MenuItem disabled={busy} onClick={() => setOpen(true)}><CircleDot />Reopen {kindName}</MenuItem>}
+          {openNow && closeReasons.map(reason => <MenuItem key={reason.id} disabled={busy} onClick={() => selectIssueStatus(reason)}>
+            <CircleSlash2 />Close as {reason.name.toLowerCase()}{reason.category.key === 'duplicate' && '…'}
+          </MenuItem>)}
         </div>}
       </PopoverContent>
     </Popover>
@@ -834,8 +853,9 @@ export function Inspector({ subject, info, activity, login, repositoryId, compac
       <div className="flex min-h-6 flex-wrap items-center gap-x-2 gap-y-1 text-xs text-subtle-foreground">
         {author && <span className="flex items-center gap-1.5"><UserAvatar name={author} size={18} /><b className="font-semibold text-foreground">{author}</b></span>}
         {updatedAt && <span title={new Date(updatedAt).toLocaleString()}>· updated {relativeTime(updatedAt).toLowerCase()}</span>}
-        {!isPull && <IssueStatusControl planning={details?.issuePlanning ?? null} state={state} busy={busy} onSelect={selectIssueStatus} />}
-        {isPull && state !== 'open' && <WorkStatus item={{ kind: subject.kind, state }} />}
+        {!isPull && !project && <IssueStatusControl planning={details?.issuePlanning ?? null} state={state} busy={busy} onSelect={selectIssueStatus} />}
+        {(isPull || project) && state !== 'open' && <WorkStatus item={{ kind: subject.kind, state }} />}
+        {project && <ProjectField kind="status" item={project} disabled={!details || busy} onChange={setProjectField(project)} />}
         {approved && <Badge variant="success"><Check aria-hidden="true" />Approved</Badge>}
         {!isPull && itemButtons}
       </div>
@@ -922,6 +942,9 @@ export function Inspector({ subject, info, activity, login, repositoryId, compac
               : synced?.labels.map(name => <LabelChip key={name} name={name} />)}
             {!(summary?.labels.length ?? synced?.labels.length) && <span className="text-xs text-muted-foreground">None</span>}
           </Field>
+          {project && projectRows.map(([kind, icon]) => project.fields[kind] && <Field key={kind} icon={icon} label={project.fields[kind]} picker={null}>
+            <ProjectField kind={kind} item={project} disabled={!details || busy} onChange={setProjectField(project)} />
+          </Field>)}
         </div>}
         {(details || subject.body !== undefined) && <SummarySection title="Description" open={descriptionOpen} onToggle={() => setDescriptionOpen(open => !open)}>
           {body ? <Markdown text={body} repo={repo} onOpenLink={onOpenLink} /> : <p className="text-xs text-muted-foreground">No description.</p>}
