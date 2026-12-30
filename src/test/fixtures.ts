@@ -28,6 +28,7 @@ export const fakePull: FullItemDetails = {
     { id: 'E1', kind: 'commit', actor: 'ann', at: '2026-01-01T01:00:00Z', body: null, detail: 'Add picker', url: 'https://github.com/acme/widgets/commit/abc' },
     { id: 'E2', kind: 'comment', actor: 'bob', at: '2026-01-01T02:00:00Z', body: 'Nice work', detail: null, url: null },
   ],
+  timelineHasOlder: false,
   pull: {
     base: 'main',
     head: 'feature/picker',

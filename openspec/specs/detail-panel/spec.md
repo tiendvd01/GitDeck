@@ -282,6 +282,15 @@ Khi người dùng mở tab Timeline của panel, hoặc gửi một comment, pa
 - **WHEN** người dùng mở Timeline rồi quay lại tab Summary
 - **THEN** Summary ở đúng vị trí cuộn trước đó
 
+### Requirement: Timeline báo khi còn hoạt động cũ hơn
+
+Timeline SHALL hiện 100 hoạt động mới nhất của item. Khi item còn hoạt động cũ hơn, phía trên hoạt động đầu tiên SHALL có liên kết "View older activity on GitHub" mở item trên GitHub.
+
+#### Scenario: Issue có hơn 100 hoạt động
+
+- **WHEN** người dùng mở tab Timeline của một issue có 130 hoạt động
+- **THEN** Timeline hiện 100 hoạt động mới nhất, và liên kết "View older activity on GitHub" nằm phía trên chúng
+
 ### Requirement: Mở một hoạt động thì tới đúng comment
 
 Khi người dùng click một dòng trong view Notifications, bấm thông báo của hệ điều hành hoặc chọn một mục trong menu khay, và hoạt động đó là một comment hoặc một review, panel SHALL mở tab Timeline và cuộn tới đúng comment hoặc review đó. Review không có nội dung riêng SHALL cuộn tới comment trên code đầu tiên gửi cùng review. Khi GitHub không còn trả về comment đó, Timeline SHALL mở ở hoạt động mới nhất. Hoạt động loại khác SHALL mở panel như bình thường.

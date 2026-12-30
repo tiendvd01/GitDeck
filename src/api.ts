@@ -145,6 +145,8 @@ export type ItemDetails = {
   summary: { title: string; author: string | null; body: string; labels: Label[]; assignees: Person[] } | null
   comments: number
   timeline: ItemEvent[]
+  /** The timeline starts later than the item. */
+  timelineHasOlder: boolean
   pull: PullDetails | null
 }
 export type ProjectRef = { owner: string; number: number; title: string; url: string }

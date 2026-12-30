@@ -940,6 +940,9 @@ export function Inspector({ subject, info, activity, login, repositoryId, compac
         </>}
       </>}
       {tab === 'timeline' && details && <>
+        {details.timelineHasOlder && <Button variant="link" size="inline" className="self-start text-xs" onClick={() => onOpenLink(details.url)}>
+          View older activity on GitHub
+        </Button>}
         <Timeline events={details.timeline} threads={threads} repo={repo} onOpenLink={onOpenLink} onCopyLink={copyLink} />
         {hasOlderThreads && <Button variant="link" size="inline" className="self-start text-xs" onClick={() => onOpenLink(details.url)}>
           View older comments on GitHub

@@ -176,7 +176,10 @@
             "__typename": "SomethingNew",
             "id": "X"
           }
-        ]
+        ],
+        "pageInfo": {
+          "hasPreviousPage": false
+        }
       }
     }
   }

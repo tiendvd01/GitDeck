@@ -617,6 +617,16 @@ describe('Herdsman issue status', () => {
   })
 })
 
+it('says in the timeline when older activity is only on GitHub', async () => {
+  const { user, onOpenLink } = showLoaded({ ...fakeIssue, timelineHasOlder: true })
+  await loaded()
+  await user.click(screen.getByRole('tab', { name: 'Timeline' }))
+  const older = screen.getByRole('button', { name: 'View older activity on GitHub' })
+  expect(older.compareDocumentPosition(screen.getByRole('list', { name: 'Timeline' })) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+  await user.click(older)
+  expect(onOpenLink).toHaveBeenCalledWith(fakeIssue.url)
+})
+
 /** The fake pull request in another state: someone else's and ready to merge, unless told otherwise. */
 const pullIn = (state: ItemDetails['state'], pull: Partial<PullDetails> = {}): ItemDetails =>
   ({ ...fakePull, state, pull: { ...fakePull.pull!, isDraft: state === 'draft', ...pull } })

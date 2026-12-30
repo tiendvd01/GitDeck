@@ -213,6 +213,8 @@ pub struct ItemDetails {
     summary: Option<ItemSummary>,
     comments: i64,
     timeline: Vec<Event>,
+    /// The timeline starts later than the item.
+    timeline_has_older: bool,
     pull: Option<PullDetails>,
 }
 
@@ -248,7 +250,7 @@ fn details_query() -> String {
         ... on PullRequest @include(if: $includeSummary) {{ {SUMMARY} }}
         ... on Issue {{ id number url state createdAt updatedAt comments {{ totalCount }}
           status {{ {PLANNING_STATUS} }} viewerCanSetStatus
-          timelineItems(last: 60, itemTypes: [ISSUE_COMMENT, CLOSED_EVENT, REOPENED_EVENT, LABELED_EVENT, ASSIGNED_EVENT, CROSS_REFERENCED_EVENT]) {{ nodes {{ __typename {COMMENT} {EVENTS} }} }} }}
+          timelineItems(last: 100, itemTypes: [ISSUE_COMMENT, CLOSED_EVENT, REOPENED_EVENT, LABELED_EVENT, ASSIGNED_EVENT, CROSS_REFERENCED_EVENT]) {{ nodes {{ __typename {COMMENT} {EVENTS} }} pageInfo {{ hasPreviousPage }} }} }}
         ... on PullRequest {{ id number url state isDraft createdAt updatedAt comments {{ totalCount }}
           baseRefName headRefName changedFiles additions deletions mergeable viewerDidAuthor reviewDecision mergedAt
           reviewRequests(first: 20) {{ nodes {{ requestedReviewer {{ ... on User {{ login }} ... on Team {{ name }} }} }} }}
@@ -266,8 +268,8 @@ fn details_query() -> String {
             }}
             pageInfo {{ hasPreviousPage }}
           }}
-          timelineItems(last: 60, itemTypes: [ISSUE_COMMENT, CLOSED_EVENT, REOPENED_EVENT, LABELED_EVENT, ASSIGNED_EVENT, CROSS_REFERENCED_EVENT,
-            PULL_REQUEST_REVIEW, PULL_REQUEST_COMMIT, MERGED_EVENT, READY_FOR_REVIEW_EVENT, CONVERT_TO_DRAFT_EVENT, REVIEW_REQUESTED_EVENT]) {{ nodes {{ __typename {COMMENT} {REVIEW} {EVENTS} {PULL_EVENTS} }} }} }}
+          timelineItems(last: 100, itemTypes: [ISSUE_COMMENT, CLOSED_EVENT, REOPENED_EVENT, LABELED_EVENT, ASSIGNED_EVENT, CROSS_REFERENCED_EVENT,
+            PULL_REQUEST_REVIEW, PULL_REQUEST_COMMIT, MERGED_EVENT, READY_FOR_REVIEW_EVENT, CONVERT_TO_DRAFT_EVENT, REVIEW_REQUESTED_EVENT]) {{ nodes {{ __typename {COMMENT} {REVIEW} {EVENTS} {PULL_EVENTS} }} pageInfo {{ hasPreviousPage }} }} }}
       }} }} }}"
     )
 }
@@ -590,7 +592,7 @@ struct RawItem {
     labels: Option<Nodes<Label>>,
     assignees: Option<Nodes<Person>>,
     comments: Count,
-    timeline_items: Nodes<RawEvent>,
+    timeline_items: RawDiscussion,
     discussion: Option<RawDiscussion>,
     review_threads: Option<RawReviewThreads>,
     base_ref_name: Option<String>,
@@ -658,7 +660,8 @@ impl RawItem {
                 assignees: self.assignees.map(Nodes::list).unwrap_or_default(),
             }),
             comments: self.comments.total_count,
-            timeline: self.timeline_items.list().into_iter().filter_map(RawEvent::event).filter(|event| {
+            timeline_has_older: self.timeline_items.page_info.has_previous_page,
+            timeline: self.timeline_items.events.list().into_iter().filter_map(RawEvent::event).filter(|event| {
                 event.kind != "closed" || self.merged_at.as_ref().is_none_or(|merged_at| event.at < *merged_at)
             }).collect(),
             pull: pull.then(|| PullDetails {
@@ -1047,6 +1050,7 @@ pub mod tests {
         assert_eq!(states, vec!["success", "failure", "pending", "skipped", "success"]);
         let kinds: Vec<_> = details.timeline.iter().map(|event| event.kind).collect();
         assert_eq!(kinds, vec!["commit", "comment", "review", "review_requested"], "unknown events are skipped");
+        assert!(!details.timeline_has_older);
         assert_eq!(details.timeline[0].actor.as_deref(), Some("Ann A"), "a commit without a GitHub user shows the author name");
         assert_eq!(details.timeline[2].body, None, "an empty review body is dropped");
         assert_eq!((pull.mergeable.as_str(), pull.can_merge, pull.viewer_did_author), ("CONFLICTING", true, true));
@@ -1086,12 +1090,13 @@ pub mod tests {
                 "__typename": "Issue", "id": "I_2", "number": 2, "url": url, "state": "OPEN",
                 "createdAt": "2026-01-01T00:00:00Z", "updatedAt": "2026-01-02T00:00:00Z",
                 "status": status, "viewerCanSetStatus": true,
-                "comments": { "totalCount": 0 }, "timelineItems": { "nodes": [] }
+                "comments": { "totalCount": 0 }, "timelineItems": { "nodes": [], "pageInfo": { "hasPreviousPage": true } }
             }
         } })]);
         let details = item(&fake, url, Some("2026-01-02T00:00:00Z")).await.unwrap();
         assert!(details.summary.is_none());
         assert_eq!(json!(details)["issuePlanning"], json!({ "status": status, "options": [status], "canSetStatus": true }));
+        assert!(details.timeline_has_older, "a timeline cut by GitHub's page says so");
         assert_eq!(fake.sent().len(), 1);
     }
 
