@@ -174,21 +174,21 @@ Panel SHALL dùng cùng một độ rộng ở List, Board và overlay ở cửa
 
 ### Requirement: Vị trí panel theo độ rộng cửa sổ
 
-Panel đang mở SHALL phủ lên list hoặc board và giữ nguyên độ rộng của nội dung phía sau. Panel SHALL hiện lớp nền mờ trên phần list hoặc board phía sau ở mọi độ rộng cửa sổ. Click vào workspace bên ngoài panel SHALL đóng panel.
+Panel đang mở SHALL phủ lên list hoặc board và giữ nguyên độ rộng của nội dung phía sau. Panel SHALL là một tấm kính nổi, cách mép vùng nội dung một khoảng nhỏ, và không làm tối phần list hoặc board còn lộ. Click vào workspace bên ngoài panel SHALL đóng panel.
 
 #### Scenario: Cửa sổ rộng
 
 - **WHEN** cửa sổ rộng từ 1000 point trở lên và panel mở ra
-- **THEN** panel phủ lên list hoặc board, kèm lớp nền mờ trên phần nội dung còn lộ
+- **THEN** panel phủ lên list hoặc board, phần nội dung còn lộ giữ nguyên độ sáng
 
 #### Scenario: Cửa sổ hẹp
 
 - **WHEN** cửa sổ hẹp hơn 1000 point và panel mở ra
-- **THEN** panel hiện đè lên list hoặc board, kèm lớp nền mờ
+- **THEN** panel hiện đè lên list hoặc board, không kèm lớp làm tối
 
-#### Scenario: Click lớp nền
+#### Scenario: Click bên cạnh panel
 
-- **WHEN** panel đang mở và người dùng click lớp nền
+- **WHEN** panel đang mở và người dùng click vào phần list hoặc board còn lộ
 - **THEN** panel đóng lại và item hiện tại vẫn được chọn
 
 ### Requirement: Item hiện trong panel được tính là đã đọc

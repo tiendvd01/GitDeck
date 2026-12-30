@@ -4,19 +4,19 @@ import { cva, type VariantProps } from 'class-variance-authority'
 import { cn } from '@/lib/utils'
 
 const buttonVariants = cva(
-  'inline-flex shrink-0 items-center justify-center gap-1.5 whitespace-nowrap rounded-md text-xs font-medium transition-colors outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:pointer-events-none disabled:opacity-45 [&_svg]:pointer-events-none [&_svg]:shrink-0',
+  'inline-flex shrink-0 items-center justify-center gap-1.5 whitespace-nowrap rounded-full text-xs font-medium transition-colors outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:pointer-events-none disabled:opacity-45 [&_svg]:pointer-events-none [&_svg]:shrink-0',
   {
     variants: {
       variant: {
         default: 'border border-primary-solid bg-primary-solid text-primary-foreground hover:brightness-110 [&_.kbd]:border-primary-foreground/55 [&_.kbd]:bg-transparent [&_.kbd]:text-primary-foreground',
-        outline: 'border border-border bg-background text-foreground hover:bg-accent',
+        outline: 'border border-border bg-control text-foreground hover:bg-accent',
         ghost: 'text-subtle-foreground hover:bg-accent hover:text-foreground',
         link: 'text-primary underline-offset-4 hover:underline',
       },
       size: {
-        default: 'h-[26px] px-[9px]',
-        sm: 'h-6 px-2 text-[11.5px]',
-        lg: 'h-8 px-3 text-[13px]',
+        default: 'h-7 px-[11px]',
+        sm: 'h-6 px-2.5 text-[11.5px]',
+        lg: 'h-8 px-3.5 text-[13px]',
         icon: 'size-7',
         'icon-sm': 'size-6',
         inline: 'h-auto px-0',

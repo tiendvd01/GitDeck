@@ -11,7 +11,7 @@ export function SyncBanner({ failed, syncing, onRetry, onOpenRepositories }: {
   onOpenRepositories: () => void
 }) {
   const [first] = failed
-  return <div role="alert" className="flex shrink-0 items-center gap-2.5 border-b border-warning/30 bg-warning/10 py-1.5 pr-3 pl-[18px] text-xs">
+  return <div role="alert" className="flex shrink-0 items-center gap-2.5 border-y border-warning/30 bg-warning/10 py-1.5 pr-3 pl-[18px] text-xs not-last:mb-2 last:rounded-b-[17px] last:border-b-0">
     <TriangleAlert size={14} className="shrink-0 text-warning" aria-hidden="true" />
     <span className="min-w-0 flex-1 truncate" title={failed.map(repo => `${repo.slug}: ${repo.syncError}`).join('\n')}>
       <b className="font-semibold">{failed.length > 1 ? `${failed.length} repositories did not sync.` : `${first.slug} did not sync.`}</b>
@@ -31,7 +31,7 @@ export function Welcome({ cli, adding, onAddFolder, onConnect, onOpenAccountSett
   onOpenAccountSettings: () => void
 }) {
   const steps = ['Add a repository', 'Sync its issues and pull requests', 'Archive, snooze and pin as you go']
-  return <div className="flex min-h-0 flex-1 items-center justify-center overflow-y-auto bg-background p-8">
+  return <div className="flex min-h-0 flex-1 items-center justify-center overflow-y-auto p-8">
     <div className="flex w-full max-w-[440px] flex-col items-center text-center">
       <img src="/icon.png" alt="" className="mb-5 size-14 select-none" draggable={false} />
       <h2 className="text-[22px] font-semibold tracking-[-0.01em]">Welcome to GitDeck</h2>

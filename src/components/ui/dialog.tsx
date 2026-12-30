@@ -26,10 +26,10 @@ export function DialogContent({ className, children, side, closeDisabled, ...pro
     </DialogPrimitive.Overlay>
     <DialogPrimitive.Content asChild {...props}>
       <motion.div data-slot={sheet ? 'sheet-content' : 'dialog-content'} className={cn(
-        'fixed z-50 flex flex-col overflow-hidden border bg-popover text-popover-foreground shadow-2xl outline-none',
+        'glass-float fixed z-50 flex flex-col overflow-hidden bg-glass-float text-popover-foreground outline-none',
         sheet
           ? 'inset-y-0 right-0 w-full max-w-[440px]'
-          : 'left-1/2 top-1/2 max-h-[calc(100dvh-2rem)] w-[calc(100%-2rem)] max-w-[440px] -translate-x-1/2 -translate-y-1/2 rounded-xl',
+          : 'left-1/2 top-1/2 max-h-[calc(100dvh-2rem)] w-[calc(100%-2rem)] max-w-[440px] -translate-x-1/2 -translate-y-1/2 rounded-[20px]',
         className,
       )}
         initial={sheet ? { x: '100%' } : { opacity: 0, scale: 0.96, y: 8 }}

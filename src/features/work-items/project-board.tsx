@@ -142,7 +142,7 @@ function Card({ card, selected, onPreview }: {
   const draft = card.kind === 'draft_issue'
   return <button type="button" disabled={draft || !card.url} aria-current={selected || undefined} onClick={() => onPreview(card)}
     title={draft ? 'Draft issue: only in the project' : undefined}
-    className="flex w-full flex-col gap-1.5 rounded-[7px] border bg-background px-2.5 py-2 text-left outline-none transition-[border-color,box-shadow] hover:border-ring/45 focus-visible:ring-2 focus-visible:ring-ring disabled:hover:border-border aria-[current=true]:border-primary aria-[current=true]:shadow-[0_0_0_1px_var(--primary)]">
+    className="flex w-full flex-col gap-1.5 rounded-lg border bg-control px-2.5 py-2 text-left outline-none transition-[border-color,box-shadow] hover:border-ring/45 focus-visible:ring-2 focus-visible:ring-ring disabled:hover:border-border aria-[current=true]:border-primary aria-[current=true]:shadow-[0_0_0_1px_var(--primary)]">
     <span className="flex items-center gap-1.5">
       {draft ? <CircleDashed size={14} className="shrink-0 text-muted-foreground" role="img" aria-label="Draft issue" />
         : <WorkKindIcon item={{ kind: card.kind as 'issue' | 'pull_request', state: card.state }} size={14} />}
@@ -153,7 +153,7 @@ function Card({ card, selected, onPreview }: {
         </>}
       </span>
       {card.assignees.length > 0 && <span className="flex shrink-0 -space-x-1">
-        {card.assignees.slice(0, 3).map(login => <UserAvatar key={login} name={login} size={18} className="ring-2 ring-background" />)}
+        {card.assignees.slice(0, 3).map(login => <UserAvatar key={login} name={login} size={18} className="ring-1 ring-(--background)" />)}
       </span>}
     </span>
     <span title={card.title} className="line-clamp-2 text-[12.5px] leading-[17px] font-medium wrap-anywhere">{card.title}</span>
@@ -181,7 +181,7 @@ function AssigneeSlice({ cards, value, onChange }: { cards: ProjectCard[]; value
   const logins = [...counts.keys()].sort((a, b) => a.localeCompare(b, undefined, { sensitivity: 'base' }))
   const unassigned = cards.filter(card => !card.assignees.length).length
   const toggle = (next: Slice) => onChange(value === next ? undefined : next)
-  return <aside aria-label="Filter by assignee" className="flex w-(--assignees-width) shrink-0 flex-col gap-px overflow-y-auto border-r bg-muted p-2">
+  return <aside aria-label="Filter by assignee" className="glass flex w-(--assignees-width) shrink-0 flex-col gap-px overflow-y-auto rounded-pane bg-glass-chrome p-2">
     <div className="section-label px-2 pt-1 pb-1.5">Assignees</div>
     <SliceItem label="All items" count={cards.length} selected={value === undefined} onClick={() => onChange(undefined)} />
     {logins.map(login => <SliceItem key={login} label={login} count={counts.get(login)!} selected={value === login} onClick={() => toggle(login)}
@@ -241,14 +241,15 @@ export function ProjectBoardView({ state, filterRef, selectedUrl, panelOpen = fa
     shownLayout.current = board ? selection?.layout : undefined
   }, [selectedUrl, panelOpen, selection?.layout, !board])
 
-  if (!desktop) return <EmptyState icon={KanbanSquare} title="Desktop app only" description="Open the GitDeck desktop app to show a GitHub project." />
-  if (!selection) return <EmptyState icon={KanbanSquare} title="Choose a GitHub project" description="The board shows a project's items in columns by Status, filtered as on GitHub.">
+  const pane = 'glass flex min-w-0 flex-1 rounded-pane bg-glass-pane'
+  if (!desktop) return <div className={pane}><EmptyState icon={KanbanSquare} title="Desktop app only" description="Open the GitDeck desktop app to show a GitHub project." /></div>
+  if (!selection) return <div className={pane}><EmptyState icon={KanbanSquare} title="Choose a GitHub project" description="The board shows a project's items in columns by Status, filtered as on GitHub.">
     <ProjectPicker selection={null} onChoose={project => choose({ ...project, filter: null, layout: 'board' })}><Button variant="default">Choose project</Button></ProjectPicker>
-  </EmptyState>
-  if (error && !board) return <EmptyState icon={TriangleAlert} title="Could not load the project" description={error}>
+  </EmptyState></div>
+  if (error && !board) return <div className={pane}><EmptyState icon={TriangleAlert} title="Could not load the project" description={error}>
     <Button onClick={reload} disabled={loading}>Try again</Button>
-  </EmptyState>
-  if (!board) return <EmptyState icon={KanbanSquare} title="Loading project…" description={selection.title} />
+  </EmptyState></div>
+  if (!board) return <div className={pane}><EmptyState icon={KanbanSquare} title="Loading project…" description={selection.title} /></div>
 
   const cards = board.cards
   const sliced = assignee === undefined ? cards
@@ -272,7 +273,7 @@ export function ProjectBoardView({ state, filterRef, selectedUrl, panelOpen = fa
     return next
   })
 
-  return <div className="flex min-h-0 min-w-0 flex-1 flex-col">
+  return <div data-tauri-drag-region className="flex min-h-0 min-w-0 flex-1 flex-col gap-2.5">
     <ProjectFilter key={projectKey} board={board} value={selection.filter ?? board.filter} inputRef={filterRef} onApply={filter => choose({ ...selection, filter })}>
       {timeline && <TimelineFieldsMenu board={board} fields={fields} onChange={setField} />}
       <Button size="sm" aria-expanded={!hideAssignees} aria-label={slicedBy ? `Assignees: ${slicedBy}` : 'Assignees'}
@@ -283,31 +284,31 @@ export function ProjectBoardView({ state, filterRef, selectedUrl, panelOpen = fa
         <span className="truncate max-[720px]:hidden">{slicedBy ?? 'Assignees'}</span>
       </Button>
     </ProjectFilter>
-    <div className="flex min-h-0 min-w-0 flex-1">
-      {!hideAssignees && <div className="relative flex min-h-0 shrink-0">
+    <div className="flex min-h-0 min-w-0 flex-1 gap-2.5">
+      {!hideAssignees && <div className="relative flex max-h-full shrink-0 self-start">
         <AssigneeSlice cards={cards} value={assignee} onChange={setAssignee} />
         <PaneResizer size={ASSIGNEES} label="Resize assignees" width={assigneesWidth} onResize={setAssigneesWidth} />
       </div>}
-      <div className={cn('flex min-h-0 min-w-0 flex-1 flex-col bg-background transition-opacity', outdated && 'opacity-60')}>
-        {(error || board.truncated) && <p className="mx-3.5 mt-3 flex shrink-0 items-center gap-1.5 text-xs text-warning">
+      <div className={cn('flex min-h-0 min-w-0 flex-1 flex-col', timeline && 'glass overflow-hidden rounded-pane bg-glass-pane')}>
+        {(error || board.truncated) && <p className={cn('flex shrink-0 items-center gap-1.5 px-3.5 py-2 text-xs text-warning', timeline ? 'border-b' : 'glass mb-2.5 rounded-pane bg-glass-pane')}>
           <TriangleAlert size={13} aria-hidden="true" />{error ?? 'Showing the first 2,000 items. Narrow the filter to see the rest.'}
         </p>}
         <div className="relative flex min-h-0 min-w-0 flex-1">
           {/* The last columns can scroll out from under the panel, and the card it shows does. */}
-          <div ref={scroller} className={cn('min-h-0 min-w-0 flex-1', timeline ? 'overflow-auto' : 'overflow-x-auto overflow-y-hidden', !timeline && panelOpen && 'scroll-pr-[calc(var(--panel-width)+8px)]')}>
-            {timeline ? <ProjectTimeline board={board} cards={sliced} fields={fields} selectedUrl={selectedUrl} onPreview={onPreview} />
-              : <section aria-label={board.title} className={cn('flex h-full w-max items-stretch gap-2.5 p-3.5', panelOpen && 'pr-[calc(var(--panel-width)+14px)]')}>
+          <div ref={scroller} className={cn('min-h-0 min-w-0 flex-1', timeline ? 'overflow-auto' : '-mx-2.5 -mb-2.5 overflow-x-auto overflow-y-hidden', !timeline && panelOpen && 'scroll-pr-[calc(var(--panel-width)+26px)]')}>
+            {timeline ? <div className={cn('w-max min-w-full transition-opacity', outdated && 'opacity-60')}><ProjectTimeline board={board} cards={sliced} fields={fields} selectedUrl={selectedUrl} onPreview={onPreview} /></div>
+              : <section aria-label={board.title} className={cn('flex h-full w-max items-start gap-2.5 px-2.5 pb-2.5', panelOpen && 'pr-[calc(var(--panel-width)+28px)]')}>
                 {columns.map(column => <section key={column.id} aria-label={column.name}
-                  className="flex min-h-0 w-[236px] shrink-0 flex-col rounded-[10px] border border-border-subtle bg-muted pt-2">
+                  className="glass flex max-h-full w-[236px] shrink-0 flex-col rounded-[16px] bg-glass-pane pt-2">
                   <header className="mx-2 flex h-6 shrink-0 items-center gap-1.5 px-1">
                     <span className="size-2 shrink-0 rounded-full" style={{ backgroundColor: optionColors[column.color] ?? optionColors.GRAY }} aria-hidden="true" />
                     <h2 className="min-w-0 truncate text-xs font-semibold" title={column.name}>{column.name}</h2>
                     <span className="text-[11px] text-muted-foreground tabular-nums">{column.cards.length}</span>
                   </header>
                   <div role="group" aria-label={`${column.name} items`} tabIndex={column.cards.length ? 0 : undefined}
-                    className="grid min-h-0 flex-1 auto-rows-max grid-cols-1 content-start gap-1.5 overflow-x-hidden overflow-y-auto overscroll-y-contain px-2 pt-1.5 pb-2 outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring">
+                    className={cn('grid min-h-0 auto-rows-max grid-cols-1 content-start gap-1.5 overflow-x-hidden overflow-y-auto overscroll-y-contain rounded-b-[15px] px-2 pt-1.5 pb-2 transition-opacity outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring', outdated && 'opacity-60')}>
                     {column.cards.map(card => <Card key={card.id} card={card} selected={!!card.url && card.url === selectedUrl} onPreview={onPreview} />)}
-                    {!column.cards.length && <div className="rounded-[7px] border border-dashed px-2 py-4 text-center text-[11px] text-muted-foreground">No items</div>}
+                    {!column.cards.length && <div className="rounded-lg border border-dashed px-2 py-4 text-center text-[11px] text-muted-foreground">No items</div>}
                   </div>
                 </section>)}
               </section>}

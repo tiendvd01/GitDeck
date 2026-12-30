@@ -19,12 +19,13 @@ import { isSavedViewShown, resolveRepositoryIds, savedViewNameProblem, savedView
 import { defaultFilters, describe, filtersForView, groupItems, inboxViews, inView, isOpen, isOpenOnly, matchesFilters, shownItems, usesAssignee, usesStatus, type HeldRow, type InboxView, type ItemInfo, type WorkFilters } from '@/features/work-items/triage'
 import { CommandPalette, type Command } from '@/features/workspace/command-palette'
 import type { GitHubAccountList } from '@/features/workspace/github-account-menu'
+import { Backdrop } from '@/features/workspace/backdrop'
 import { WorkspaceSidebar, WorkspaceToolbar, type Mode, type ViewCount } from '@/features/workspace/layout'
 import { DETAIL, PaneResizer, SIDEBAR, usePaneWidth } from '@/features/workspace/pane-resizer'
 import { SyncBanner, Welcome } from '@/features/workspace/states'
 import { errorText, plural, repoName } from '@/lib/format'
 import { handleZoomKey } from '@/lib/display'
-import { isMac, isTyping, keys } from '@/lib/platform'
+import { isMac, isTyping, keys, overlayTitleBar } from '@/lib/platform'
 import { syncDue } from '@/lib/sync-schedule'
 import { useTheme } from '@/lib/theme'
 import { cn } from '@/lib/utils'
@@ -834,7 +835,10 @@ export function App() {
     setPanelOpen(true)
   }
   return <>
-    <div className="peer flex h-full min-h-0" data-sidebar-collapsed={!layout.sidebar} onClickCapture={event => {
+    <Backdrop />
+    {/* The gutters between the panes move the window, as the title bar does. `clip`, because scrolling something into view also
+        scrolls a box that only hides its overflow. Collapsed, the sidebar stays wide enough for the traffic lights. */}
+    <div data-tauri-drag-region className={cn('peer flex h-full min-h-0 gap-2.5 overflow-clip p-2.5', overlayTitleBar && '[--sidebar-rail:80px]')} data-sidebar-collapsed={!layout.sidebar} onClickCapture={event => {
       const panel = detailPanel.current
       const target = event.target
       // Portaled controls such as the panel's review menu live outside the workspace DOM. A drag that starts or ends in the
@@ -869,7 +873,9 @@ export function App() {
             onAccountsChanged={checkCli}
             collapsed={!layout.sidebar} width={sidebarWidth} onResize={setSidebarWidth} />
 
-          <div className="flex min-w-0 flex-1 flex-col">
+          <div data-tauri-drag-region className="flex min-w-0 flex-1 flex-col gap-2.5">
+            {/* Above the content, which the suggestions of the filter field lie over. */}
+            <div className="glass relative z-10 shrink-0 rounded-pane bg-glass-chrome">
             <WorkspaceToolbar title={repoScope && mode === 'list' ? `${title} · ${repoScope}` : title} subtitle={subtitle}
               actions={mode === 'board' ? <ProjectBoardControls key={login} state={project} /> : undefined}
               syncing={isSyncing} canSync={data.repositories.length > 0 || mode === 'board'} updated={updated} onSync={syncAll}
@@ -881,26 +887,24 @@ export function App() {
               repoSlugs={repoSlugs} onReset={resetFilters} onApplyQuery={applyFilterQuery}
               onSearchGitHub={custom => openLink(githubSearchUrl(custom, query, filters, view, repoSlugs))}
               onSaveView={canSaveView ? () => openModal({ type: 'save-view' }) : undefined} />}
+            </div>
 
-            {/* `clip`, because scrolling something into view also scrolls a box that only hides its overflow.
-                --panel-width is what the detail panel gets of its width here: a wide window leaves 320px of the list or board. */}
-            <div className="@container relative isolate flex min-h-0 flex-1 overflow-clip [--panel-width:min(var(--detail-width),100cqw)] min-[1000px]:[--panel-width:min(var(--detail-width),100cqw_-_320px)]">
+            {/* --panel-width is what the detail panel gets of its width here: a wide window leaves 320px of the list or board, and the panel's margin. */}
+            <div className="@container relative isolate flex min-h-0 flex-1 [--panel-width:min(var(--detail-width),100cqw_-_16px)] min-[1000px]:[--panel-width:min(var(--detail-width),100cqw_-_328px)]">
               {/* Hidden, not removed, behind an expanded preview: it keeps its scroll position. */}
               <div className={cn('flex min-w-0 flex-1', expanded && panelShown && 'invisible')}>
                 {mode === 'board' ? <ProjectBoardView state={project} filterRef={search} selectedUrl={preview?.subject.url ?? null} panelOpen={panelShown} onPreview={previewCard} />
-                  : welcome ? <Welcome cli={cli} adding={addingFolder} onAddFolder={() => void addFolder()} onConnect={() => connect()} onOpenAccountSettings={() => openSettings('accounts')} />
+                  : welcome ? <div className="glass flex min-w-0 flex-1 rounded-pane bg-glass-pane"><Welcome cli={cli} adding={addingFolder} onAddFolder={() => void addFolder()} onConnect={() => connect()} onOpenAccountSettings={() => openSettings('accounts')} /></div>
                     : <WorkList groups={groups} selected={selected} onSelect={selectListItem} collapsed={collapsed} onToggleGroup={toggleGroup}
                       checked={checked} onCheckedChange={setChecked} onTriage={listTriage}
                       showNotifications={view === 'notifications'}
                       loading={!isLoaded} filtering={filteringItems} empty={emptyList} className="min-w-0 flex-1" />}
               </div>
               <AnimatePresence initial={false}>
-                {panelShown && !expanded && <motion.div key="scrim" className="pointer-events-none absolute inset-0 z-20 bg-scrim/15" aria-hidden="true"
-                  initial={{ opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0 }} transition={{ duration: reduceMotion ? 0 : 0.15 }} />}
                 {panelShown && <motion.aside key="panel" ref={detailPanel} aria-label="Detail panel"
-                  className={cn('absolute z-30 flex flex-col bg-background', expanded ? 'inset-0' : 'inset-y-0 right-0 w-(--panel-width) border-l shadow-2xl')}
-                  initial={reduceMotion ? false : { x: '100%' }} animate={{ x: 0 }}
-                  exit={{ x: '100%', transition: reduceMotion ? { duration: 0 } : { duration: 0.18, ease: 'easeIn' } }}
+                  className={cn('glass-float absolute z-30 flex flex-col bg-glass-float', expanded ? 'inset-0 rounded-pane' : 'inset-y-2 right-2 w-(--panel-width) rounded-[14px]')}
+                  initial={reduceMotion ? false : { x: '106%' }} animate={{ x: 0 }}
+                  exit={{ x: '106%', transition: reduceMotion ? { duration: 0 } : { duration: 0.18, ease: 'easeIn' } }}
                   transition={{ type: 'spring', stiffness: 420, damping: 38 }}>
                   <Inspector key={`${login ?? ''}:${preview.subject.url}`} subject={preview.subject} info={preview.info} activity={activity} login={login} compact={!expanded && detailWidth < 420}
                     repositoryId={preview.info?.item.repositoryId ?? data.repositories.find(repo => repo.slug === preview.subject.repo.toLowerCase())?.id}
@@ -939,7 +943,7 @@ export function App() {
         and stays under menus (z-40) and dialogs (z-50), which it would cover there. */}
     <AnimatePresence>
       {notice && <motion.div key={notice.message}
-        className="fixed right-4 bottom-4 z-35 w-max max-w-[min(29rem,calc(100%-2rem))] peer-has-data-[comment=bar]:bottom-14 peer-has-data-[comment=form]:bottom-44"
+        className="fixed right-4 bottom-4 z-35 w-max max-w-[min(29rem,calc(100%-2rem))] peer-has-data-[comment=bar]:bottom-[76px] peer-has-data-[comment=form]:bottom-[200px]"
         initial={{ opacity: 0, y: 16, scale: 0.98 }} animate={{ opacity: 1, y: 0, scale: 1 }} exit={{ opacity: 0, y: 8, transition: { duration: 0.15 } }}
         transition={{ type: 'spring', stiffness: 460, damping: 34 }}>
         <Notice notice={notice} onDismiss={() => setNotice(null)} />

@@ -138,7 +138,7 @@ export function FilterQueryInput({ fields, value, inputRef, onApply, label, form
 
   return <><form data-slot="work-filter-bar" aria-label={formLabel} onSubmit={event => { event.preventDefault(); apply(draft.trim()) }}
     className={cn('flex min-w-0 items-center gap-2', className)}>
-    <div className="relative flex h-8 min-w-0 flex-1 items-center gap-2 rounded-md border bg-background px-2 focus-within:border-ring focus-within:ring-1 focus-within:ring-ring">
+    <div className="relative flex h-8 min-w-0 flex-1 items-center gap-2 rounded-full border bg-well px-3 focus-within:border-ring focus-within:ring-1 focus-within:ring-ring">
       <Search size={14} className="shrink-0 text-muted-foreground" aria-hidden="true" />
       <input ref={inputRef} role="combobox" aria-label={label} aria-autocomplete="list" aria-expanded={expanded}
         aria-controls={expanded ? listId : undefined} aria-activedescendant={active ? listId + '-' + activeIndex : undefined}
@@ -186,7 +186,7 @@ export function FilterQueryInput({ fields, value, inputRef, onApply, label, form
         apply('')
       }}><X size={14} /></IconButton>}
       {expanded && <ul ref={list} id={listId} role="listbox" aria-label={field ? field.label + ' values' : 'Filter fields'}
-        style={{ left: listLeft }} className="absolute top-full z-30 mt-1 max-h-[min(16rem,40vh)] w-64 max-w-full overflow-y-auto rounded-lg border bg-popover p-1 text-popover-foreground shadow-lg">
+        style={{ left: listLeft }} className="absolute top-full z-30 mt-1 max-h-[min(16rem,40vh)] w-64 max-w-full overflow-y-auto rounded-[14px] border bg-popover p-1 text-popover-foreground shadow-lg">
         {suggestions.map(({ label, icon: Icon, ...option }, index) => <li key={option.text}
           id={listId + '-' + index} ref={index === activeIndex ? activeOption : undefined}
           role="option" aria-selected={index === activeIndex}

@@ -107,7 +107,7 @@ function RowLabel({ card, status, selected, onPreview }: {
   return <button type="button" disabled={draft || !card.url} aria-current={selected || undefined} onClick={() => onPreview(card)}
     title={`${card.title}\n${draft ? 'Draft issue: only in the project\n' : ''}Status: ${statusName}\nAssignees: ${assignees}`}
     style={{ width: LABEL }}
-    className="group sticky left-0 z-10 flex h-full shrink-0 flex-col justify-center gap-px border-r bg-background px-3 text-left outline-none hover:bg-accent focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring disabled:hover:bg-background aria-[current=true]:bg-selection">
+    className="group sticky left-0 z-10 flex h-full shrink-0 flex-col justify-center gap-px border-r bg-(--background) px-3 text-left outline-none hover:bg-(--secondary) focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring disabled:hover:bg-(--background) aria-[current=true]:bg-(--selection)">
     <span className="flex min-w-0 items-center gap-1.5 leading-4">
       {draft ? <CircleDashed size={14} className="shrink-0 text-muted-foreground" role="img" aria-label="Draft issue" />
         : <WorkKindIcon item={{ kind, state }} size={14} />}
@@ -137,7 +137,7 @@ function Mark({ row, color, origin, selected, onPreview }: { row: TimelineRow; c
     'aria-current': selected || undefined, onClick: () => onPreview(card),
   }
   if (marker && !number) return <button {...common} style={{ left: left + DAY / 2 - 7, backgroundColor: color }}
-    className="absolute top-1/2 size-3.5 -translate-y-1/2 rotate-45 rounded-[3px] outline-none hover:brightness-110 disabled:cursor-default aria-[current=true]:ring-2 aria-[current=true]:ring-primary aria-[current=true]:ring-offset-1 aria-[current=true]:ring-offset-background" />
+    className="absolute top-1/2 size-3.5 -translate-y-1/2 rotate-45 rounded-[3px] outline-none hover:brightness-110 disabled:cursor-default aria-[current=true]:ring-2 aria-[current=true]:ring-primary aria-[current=true]:ring-offset-1 aria-[current=true]:ring-offset-(--background)" />
 
   return <button {...common} style={{
     left: marker ? left + DAY / 2 : left + 1,
@@ -170,8 +170,8 @@ function Axis({ origin, days, iterations }: { origin: number; days: number; iter
     if (new Date(day * DAY_MS).getUTCDate() === 1) months.push(day)
     if ((day + 3) % 7 === 0) mondays.push(day)
   }
-  return <div className="sticky top-0 z-20 flex border-b bg-background">
-    <div style={{ width: LABEL }} className="sticky left-0 z-10 shrink-0 border-r bg-background" />
+  return <div className="sticky top-0 z-20 flex border-b bg-(--background)">
+    <div style={{ width: LABEL }} className="sticky left-0 z-10 shrink-0 border-r bg-(--background)" />
     <div className="relative h-14 shrink-0" style={{ width: days * DAY }}>
       {months.map(day => <span key={`m${day}`} className="absolute top-1 text-[11px] font-semibold" style={{ left: (day - origin) * DAY + 3 }}>
         {new Date(day * DAY_MS).toLocaleDateString(undefined, { month: 'short', year: 'numeric', timeZone: 'UTC' })}</span>)}

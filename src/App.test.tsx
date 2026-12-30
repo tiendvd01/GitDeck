@@ -1060,7 +1060,7 @@ describe('Detail panel layout', () => {
     await renderApp()
     expect(screen.queryByRole('separator', { name: 'Resize list' })).toBeNull()
     const open = await openItem('Widgets flicker')
-    expect(open).toHaveClass('absolute', 'right-0')
+    expect(open).toHaveClass('absolute', 'right-2')
     const edge = within(open).getByRole('separator', { name: 'Resize detail panel' })
     expect(edge).toHaveAttribute('aria-valuenow', '440')
     press('Escape')
@@ -1127,14 +1127,12 @@ describe('Detail panel layout', () => {
     expect(api.projectBoard).toHaveBeenLastCalledWith('acme', 1, '')
   })
 
-  it.each([{ wide: true }, { wide: false }])('dismisses the detail overlay on a backdrop click with wide=$wide', async options => {
+  it.each([{ wide: true }, { wide: false }])('dismisses the detail panel on a click beside it with wide=$wide', async options => {
     await renderApp(options)
     const open = await openItem('Widgets flicker')
     fireEvent.click(within(open).getByRole('heading', { name: 'Widgets flicker' }))
     expect(panel()).toBe(open)
-    const backdrop = document.querySelector('.bg-scrim\\/15')!
-    expect(backdrop).toBeInTheDocument()
-    fireEvent.click(backdrop)
+    fireEvent.click(list())
     await waitFor(() => expect(panel()).toBeNull())
     expect(row('Widgets flicker')).toHaveAttribute('aria-current', 'true')
   })
@@ -1257,7 +1255,7 @@ describe('Expanded preview', () => {
     expect(isCovered()).toBe(true)
     isKept()
     await user.click(preview.getByRole('button', { name: 'Collapse preview' }))
-    expect(open).toHaveClass('right-0')
+    expect(open).toHaveClass('right-2')
     expect(isCovered()).toBe(false)
     isKept()
     await user.clear(comment)
@@ -1269,7 +1267,7 @@ describe('Expanded preview', () => {
     if (way === 'Escape') press(way)
     else fireEvent.click(within(open).getByRole('button', { name: way }))
     expect(panel()).toBe(open)
-    expect(open).toHaveClass('right-0')
+    expect(open).toHaveClass('right-2')
     expect(isCovered()).toBe(false)
   })
 

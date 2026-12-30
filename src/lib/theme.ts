@@ -84,12 +84,12 @@ export type ThemeSet = { id: string; name: string; appearance: Appearance; color
 export const builtinThemes: ThemeSet[] = [
   { id: 'light', name: 'Light', appearance: 'light', colors: {
     background: '#ffffff', foreground: '#1d1d1f', primary: '#0661cf', secondary: '#ececeb', muted: '#f7f7f6',
-    'muted-foreground': '#6b6b70', 'subtle-foreground': '#55555a', border: '#dcdcdb', 'border-subtle': '#ebebea',
+    'muted-foreground': '#59595f', 'subtle-foreground': '#45454b', border: '#dcdcdb', 'border-subtle': '#ebebea',
     sidebar: '#f1f1f0', code: '#f5f5f4',
   } },
   { id: 'paper', name: 'Paper', appearance: 'light', colors: {
     background: '#fbf8f2', foreground: '#2b2822', primary: '#9f470e', sidebar: '#f1ece1', muted: '#f6f2e9',
-    'muted-foreground': '#6e6b65', 'subtle-foreground': '#625f59', border: '#ddd5c5', 'border-subtle': '#ebe5d8', code: '#f3eee3',
+    'muted-foreground': '#57544e', 'subtle-foreground': '#4a4741', border: '#ddd5c5', 'border-subtle': '#ebe5d8', code: '#f3eee3',
   } },
   { id: 'clear-light', name: 'Clear Light', appearance: 'light', colors: {
     background: '#fdfdfc', foreground: '#16181d', primary: '#1a56b8', sidebar: '#f4f5f7', muted: '#eef0f3',
@@ -103,11 +103,11 @@ export const builtinThemes: ThemeSet[] = [
   } },
   { id: 'dark', name: 'Dark', appearance: 'dark', colors: {
     background: '#1e1e20', foreground: '#ececef', popover: '#2a2a2d', primary: '#5aa2ff', 'primary-solid': '#2a6fd6',
-    secondary: '#333336', muted: '#242426', 'muted-foreground': '#9b9ba1', 'subtle-foreground': '#b0b0b5',
+    secondary: '#333336', muted: '#242426', 'muted-foreground': '#b0b0b6', 'subtle-foreground': '#c4c4c9',
     border: '#3b3b3e', 'border-subtle': '#2f2f32', sidebar: '#28282a', code: '#161618',
   } },
   { id: 'midnight', name: 'Midnight', appearance: 'dark', colors: {
-    background: '#10141d', foreground: '#dde3ee', primary: '#7aa2f7', 'primary-solid': '#3d63c9', popover: '#1a202c',
+    background: '#10141d', foreground: '#dde3ee', primary: '#7aa2f7', 'primary-solid': '#3d63c9', popover: '#1a202c', 'muted-foreground': '#9fa6b4', 'subtle-foreground': '#b7bdca',
     sidebar: '#151a25', muted: '#141925', secondary: '#232a38', border: '#2c3445', 'border-subtle': '#1f2633', code: '#0b0e15',
   } },
   { id: 'catppuccin-frappe', name: 'Catppuccin Frappé', appearance: 'dark', colors: {
@@ -117,7 +117,7 @@ export const builtinThemes: ThemeSet[] = [
   } },
   { id: 'one-dark-pro', name: 'One Dark Pro', appearance: 'dark', colors: {
     background: '#282c34', foreground: '#abb2bf', primary: '#61afef', sidebar: '#21252b', popover: '#2c313a',
-    'muted-foreground': '#9298a4', 'subtle-foreground': '#9ea5b1', border: '#3e4451', 'border-subtle': '#323842', selection: '#3e4451', code: '#21252b',
+    'muted-foreground': '#a0a7b3', 'subtle-foreground': '#a6adb9', border: '#3e4451', 'border-subtle': '#323842', selection: '#3e4451', code: '#21252b',
     success: '#98c379', destructive: '#f47e86', warning: '#e5c07b', violet: '#d586ec', draft: '#a2a7b2',
   } },
 ]
@@ -192,6 +192,21 @@ export function contrastProblems(colors: Record<ColorKey, string>) {
   return [...contrastPairs, ...code].flatMap(([fg, bg, min]) => {
     const on = typeof bg === 'string' ? bg : `${bg[1]} with ${bg[2]}% ${bg[0]}`
     return ratio(fg, bg) < min ? [`low contrast ${ratio(fg, bg).toFixed(2)}:1, ${fg} on ${on} (needs ${min}:1)`] : []
+  })
+}
+
+// Glass surfaces and how much of the backdrop each one hides, in percent: keep the numbers of --glass-* in styles.css the same.
+const glass = [['sidebar', 70], ['background', 80], ['popover', 80]] as const
+const glassText = ['foreground', 'subtle-foreground', 'muted-foreground', 'primary'] as const
+
+/** The three ribbons of the backdrop, each as strong as it can be while text on the glass over it still reads. */
+export function ribbonColors(colors: Record<ColorKey, string>, dark: boolean) {
+  const readable = (ribbon: string) => glass.every(([surface, hides]) =>
+    glassText.every(text => contrast(colors[text], mix(ribbon, colors[surface], hides)) >= 4.5))
+  return [colors['primary-solid'], mix(colors.primary, colors.success, 50), mix(colors.warning, colors.destructive, 50)].map(hue => {
+    let strength = dark ? 75 : 50
+    while (strength > 0 && !readable(mix(colors.background, hue, strength))) strength -= 5
+    return mix(colors.background, hue, strength)
   })
 }
 
@@ -284,6 +299,7 @@ export function applyTheme(theme: Theme, custom = cachedCustomThemes(), dark = t
   const colors = resolveColors(pickTheme(theme, custom, dark))
   const root = document.documentElement
   for (const key of colorKeys) root.style.setProperty(`--${key}`, colors[key])
+  ribbonColors(colors, dark).forEach((color, index) => root.style.setProperty(`--ribbon-${index + 1}`, color))
   root.style.colorScheme = dark ? 'dark' : 'light'
   root.classList.toggle('dark', dark)
   document.querySelector('meta[name="theme-color"]')?.setAttribute('content', colors.background)

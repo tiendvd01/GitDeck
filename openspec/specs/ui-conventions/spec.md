@@ -48,6 +48,15 @@ Phần tử đang nhận focus từ bàn phím SHALL có viền focus dày ít n
 - **WHEN** một item trong danh sách đang được chọn
 - **THEN** giờ cập nhật và tên repository của dòng đó được vẽ bằng màu chữ chính
 
+### Requirement: Mặt kính và nền phía sau
+
+Các vùng của cửa sổ SHALL là những tấm kính nổi trên một nền gồm ba dải màu lấy từ màu nhấn và màu trạng thái của theme đang dùng, với mọi theme có sẵn và theme tuỳ chỉnh. Mỗi dải màu SHALL chỉ đậm tới mức chữ chính, chữ phụ, chữ nhạt và màu `primary` vẽ trên kính còn tương phản ít nhất 4.5:1. Khi hệ thống báo người dùng muốn giảm trong suốt, các tấm kính SHALL là nền đặc.
+
+#### Scenario: Theme có chữ phụ nhạt
+
+- **WHEN** chữ phụ của một theme chỉ vừa đạt 4.5:1 trên nền chính
+- **THEN** các dải màu nhạt dần về màu nền cho tới khi chữ phụ trên kính đạt lại 4.5:1
+
 ### Requirement: Cảnh báo tương phản cho theme tuỳ chỉnh
 
 Khi đọc một file theme tuỳ chỉnh, app SHALL cảnh báo từng cặp màu không đạt mức ở hai requirement trên, nêu tỉ lệ đo được, tên hai màu và mức cần đạt. Theme vẫn dùng được khi có cảnh báo.

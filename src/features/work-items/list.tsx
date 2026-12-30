@@ -66,13 +66,14 @@ function WorkRow({ info, selected, checked, onSelect, onCheck, onTriage, showNot
 }) {
   const { item, repo, unread, pinned } = info
   const [snoozeOpen, setSnoozeOpen] = useState(false)
-  return <div className={cn('group/row relative flex border-b border-border-subtle',
-    selected ? 'bg-selection' : checked ? 'bg-accent' : 'bg-background hover:bg-accent')}>
-    <label className="flex shrink-0 cursor-pointer items-start py-2.5 pr-1 pl-2.5">
+  // A filled row is a rounded shape without its divider, which would curl up at the corners.
+  return <div className={cn('group/row relative mx-1.5 flex border-b',
+    selected ? 'rounded-md border-transparent bg-selection' : checked ? 'rounded-md border-transparent bg-accent' : 'border-border-subtle hover:rounded-md hover:border-transparent hover:bg-accent')}>
+    <label className="flex shrink-0 cursor-pointer items-start py-2.5 pr-1 pl-2">
       <Checkbox className="mt-px" aria-label={`Select ${item.title}`} checked={checked} onChange={onCheck} />
     </label>
     <button type="button" data-item-id={item.id} aria-current={selected || undefined} onClick={onSelect}
-      className={cn('group flex min-w-0 flex-1 gap-[9px] py-2.5 pr-9 pl-1 text-left outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset',
+      className={cn('group flex min-w-0 flex-1 gap-[9px] py-2.5 pr-9 rounded-md pl-1 text-left outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset',
         // While the actions show, the text stops short of them instead of running underneath: what is left over is cut.
         'group-focus-within/row:pr-32 group-hover/row:pr-32', snoozeOpen && 'pr-32')}>
       <span className="shrink-0 pt-px"><WorkKindIcon item={item} /></span>
@@ -107,7 +108,7 @@ function WorkRow({ info, selected, checked, onSelect, onCheck, onTriage, showNot
 
 function GroupHeader({ group, collapsed, onToggle }: { group: ItemGroup; collapsed: boolean; onToggle: () => void }) {
   return <button type="button" aria-expanded={!collapsed} onClick={onToggle}
-    className="sticky top-0 z-10 flex h-7 w-full items-center gap-1.5 border-b border-border-subtle bg-muted pr-3.5 pl-2.5 text-muted-foreground outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset">
+    className="sticky top-0 z-10 flex h-7 w-full items-center gap-1.5 border-b border-border-subtle bg-(--muted) pr-4 pl-3.5 text-muted-foreground outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset">
     <ChevronDown size={12} aria-hidden="true" className={cn('transition-transform', collapsed && '-rotate-90')} />
     <span className="section-label text-subtle-foreground">{group.title}</span>
     <span className="text-[11px] tabular-nums">{group.items.length}</span>
@@ -171,8 +172,8 @@ function BatchBar({ groups, collapsed, checked, onCheckedChange, onTriage }: Pic
   const infos = all.filter(info => checked.has(info.item.id))
   const some = infos.length > 0
   const every = some && infos.length === all.length
-  return <div className="flex h-9 shrink-0 items-center overflow-x-auto border-b bg-muted text-xs text-muted-foreground">
-    <label className="flex h-full shrink-0 cursor-pointer items-center gap-2.5 px-2.5 has-disabled:pointer-events-none has-disabled:opacity-50">
+  return <div className="flex h-9 shrink-0 items-center overflow-x-auto border-b text-xs text-muted-foreground">
+    <label className="flex h-full shrink-0 cursor-pointer items-center gap-2.5 px-3.5 has-disabled:pointer-events-none has-disabled:opacity-50">
       <Checkbox aria-label="Select all items" disabled={!all.length} checked={every} indeterminate={some && !every}
         onChange={() => onCheckedChange(new Set(some ? [] : all.map(info => info.item.id)))} />
       {!some && 'Select all'}
@@ -203,7 +204,7 @@ export function WorkList({ groups, selected, onSelect, collapsed, onToggleGroup,
 
   const hasItems = groups.some(group => group.items.length)
   return <section aria-label="Work items" aria-busy={loading || filtering}
-    className={cn('@container/work-list relative flex min-h-0 flex-col bg-background', className)}>
+    className={cn('@container/work-list glass relative flex min-h-0 flex-col overflow-hidden rounded-pane bg-glass-pane', className)}>
     {hasItems && <BatchBar groups={groups} collapsed={collapsed} checked={checked} onCheckedChange={onCheckedChange} onTriage={onTriage} />}
     {/* The group header sticks to the top; the selected row stops below it. */}
     <div ref={scroller} className="min-h-0 flex-1 scroll-pt-7 overflow-y-auto overscroll-contain">
@@ -211,7 +212,7 @@ export function WorkList({ groups, selected, onSelect, collapsed, onToggleGroup,
         : <WorkGroups groups={groups} selected={selected} onSelect={onSelect} collapsed={collapsed} onToggleGroup={onToggleGroup}
           checked={checked} onCheckedChange={onCheckedChange} onTriage={onTriage} showNotifications={showNotifications} />}
     </div>
-    <footer className="flex h-[30px] shrink-0 items-center gap-3 overflow-hidden border-t bg-muted px-3.5 text-[11px] text-muted-foreground">
+    <footer className="flex h-[30px] shrink-0 items-center gap-3 overflow-hidden border-t px-4 text-[11px] text-muted-foreground">
       <Hint keys={['j', 'k']} label="Move" />
       <Hint keys={['x']} label="Select" />
       <Hint keys={['e']} label="Archive" />

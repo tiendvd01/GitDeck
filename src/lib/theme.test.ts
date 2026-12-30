@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it } from 'vitest'
-import { builtinThemes, contrastProblems, loadTheme, parseThemeFile, pickTheme, readThemeFiles, resolveColors, type ThemeSet } from './theme'
+import { builtinThemes, contrastProblems, loadTheme, parseThemeFile, pickTheme, readThemeFiles, resolveColors, ribbonColors, type ThemeSet } from './theme'
 
 const file = (json: unknown) => JSON.stringify(json)
 const base = { background: '#ffffff', foreground: '#000000' }
@@ -147,6 +147,25 @@ describe('resolveColors', () => {
     for (const theme of builtinThemes) {
       expect(Object.values(resolveColors(theme)).every(color => /^#[0-9a-f]{6}([0-9a-f]{2})?$/.test(color)), theme.id).toBe(true)
     }
+  })
+})
+
+describe('ribbonColors', () => {
+  const colors = (background: string, foreground: string, muted: string) =>
+    resolveColors({ id: 't', name: 't', appearance: 'light', colors: { background, foreground, 'muted-foreground': muted } })
+
+  it.each(builtinThemes.map(set => [set.name, set] as const))('are visible behind the glass of the built-in theme %s', (_name, set) => {
+    const { background, ...rest } = resolveColors(set)
+    const ribbons = ribbonColors({ background, ...rest }, set.appearance === 'dark')
+    expect(ribbons).toHaveLength(3)
+    for (const ribbon of ribbons) expect(ribbon).not.toBe(background)
+  })
+  it('fade as far as faint text on the glass needs, down to the background', () => {
+    const [strong] = ribbonColors(colors('#ffffff', '#000000', '#333333'), false)
+    const [faded] = ribbonColors(colors('#ffffff', '#000000', '#696969'), false)
+    expect(strong).toBe('#a8c8ee')
+    expect(parseInt(faded.slice(1, 3), 16)).toBeGreaterThan(parseInt(strong.slice(1, 3), 16))
+    expect(ribbonColors(colors('#ffffff', '#000000', '#aaaaaa'), false)).toEqual(['#ffffff', '#ffffff', '#ffffff'])
   })
 })
 

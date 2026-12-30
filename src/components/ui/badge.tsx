@@ -4,7 +4,7 @@ import { cn } from '@/lib/utils'
 
 /** Status badges and chips: 18px, colored text on an opaque tint of its color, so it reads the same on any row or button. */
 const badgeVariants = cva(
-  'inline-flex h-[18px] max-w-full shrink-0 items-center gap-1 whitespace-nowrap rounded-[5px] px-1.5 text-[11px] leading-4 font-medium [&>svg]:size-[11px] [&>svg]:shrink-0',
+  'inline-flex h-[18px] max-w-full shrink-0 items-center gap-1 whitespace-nowrap rounded-full px-[7px] text-[11px] leading-4 font-medium [&>svg]:size-[11px] [&>svg]:shrink-0',
   {
     variants: {
       variant: {
@@ -17,7 +17,7 @@ const badgeVariants = cva(
         warning: 'bg-[color-mix(in_srgb,var(--warning)_14%,var(--background))] text-warning',
         violet: 'bg-[color-mix(in_srgb,var(--violet)_13%,var(--background))] text-violet',
         draft: 'bg-[color-mix(in_srgb,var(--draft)_14%,var(--background))] text-draft',
-        count: 'min-w-[18px] justify-center rounded-full bg-primary-solid px-1.5 font-semibold text-primary-foreground',
+        count: 'min-w-[18px] justify-center bg-primary-solid px-1.5 font-semibold text-primary-foreground',
       },
     },
     defaultVariants: { variant: 'chip' },

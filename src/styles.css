@@ -12,7 +12,7 @@
 /* Animate the expansion so changing the saved width during a drag stays immediate. */
 [data-sidebar-collapsed] {
   --sidebar-expansion: 1;
-  --workspace-sidebar-width: calc(48px + (var(--sidebar-width, 232px) - 48px) * var(--sidebar-expansion));
+  --workspace-sidebar-width: calc(var(--sidebar-rail, 48px) + (var(--sidebar-width, 232px) - var(--sidebar-rail, 48px)) * var(--sidebar-expansion));
   transition: --sidebar-expansion 220ms cubic-bezier(0.2, 0.8, 0.2, 1);
 }
 
@@ -25,38 +25,93 @@
  * Color carries status only: success (open, approved), destructive (closed PR, failing),
  * warning (running, expiring), violet (merged, completed), draft (draft, pending).
  * The accent marks unread, selection and the reason chip.
+ *
+ * Every region is a pane of glass over the ribbons of Backdrop: `glass bg-glass-chrome` for the sidebar and
+ * toolbars, `glass bg-glass-pane` for content, `glass-float bg-glass-float` for what lies over a pane.
+ * What sits on glass (a field, a button, a chip) is a translucent fill without a blur of its own. What covers content
+ * inside a pane (a sticky header, the filter suggestions) is opaque, bg-(--muted): glass inside glass does not blur.
  */
 :root {
+  /* theme.ts limits the ribbons by how much these hide: keep the percentages the same in both. */
+  --glass-chrome: color-mix(in srgb, var(--sidebar) 70%, transparent);
+  --glass-pane: color-mix(in srgb, var(--background) 80%, transparent);
+  --glass-float: color-mix(in srgb, var(--popover) 80%, transparent);
+  --glass-edge: rgb(255 255 255 / 0.75);
+  --glass-glint: rgb(255 255 255 / 0.9);
+  --glass-shadow: 0 10px 28px color-mix(in srgb, var(--foreground) 12%, transparent);
+  --glass-lift: 0 20px 52px color-mix(in srgb, var(--foreground) 26%, transparent);
+  --ground: color-mix(in srgb, var(--ribbon-1) 45%, var(--background));
+  --control: color-mix(in srgb, var(--background) 65%, transparent);
+  --well: color-mix(in srgb, var(--foreground) 7%, transparent);
   --font-ui: -apple-system, BlinkMacSystemFont, "SF Pro Text", Inter, system-ui, "Segoe UI", sans-serif;
   --font-code: "SF Mono", ui-monospace, "JetBrains Mono", Menlo, Consolas, monospace;
-  --radius: 0.5rem;
+  --radius: 0.6875rem;
+}
+
+.dark {
+  --glass-edge: rgb(255 255 255 / 0.14);
+  --glass-glint: rgb(255 255 255 / 0.16);
+  --glass-shadow: 0 12px 32px rgb(0 0 0 / 0.3);
+  --glass-lift: 0 24px 60px rgb(0 0 0 / 0.5);
+  --ground: color-mix(in srgb, #000 35%, var(--background));
+  --control: color-mix(in srgb, var(--secondary) 65%, transparent);
+  --well: rgb(0 0 0 / 0.24);
+}
+
+@media (prefers-reduced-transparency: reduce) {
+  :root {
+    --glass-chrome: var(--sidebar);
+    --glass-pane: var(--background);
+    --glass-float: var(--popover);
+  }
+}
+
+@utility glass {
+  border: 1px solid var(--glass-edge);
+  box-shadow: inset 0 1px 0 var(--glass-glint), var(--glass-shadow);
+  -webkit-backdrop-filter: blur(32px);
+  backdrop-filter: blur(32px);
+}
+
+@utility glass-float {
+  border: 1px solid var(--glass-edge);
+  box-shadow: inset 0 1px 0 var(--glass-glint), var(--glass-lift);
+  -webkit-backdrop-filter: blur(40px);
+  backdrop-filter: blur(40px);
 }
 
 @theme inline {
   --font-sans: var(--font-ui);
   --font-mono: var(--font-code);
-  --radius-sm: calc(var(--radius) - 3px);
+  --radius-sm: calc(var(--radius) - 6px);
   --radius-md: calc(var(--radius) - 2px);
   --radius-lg: var(--radius);
   --radius-xl: calc(var(--radius) + 2px);
+  --radius-float: 16px;
+  --radius-pane: 18px;
+  --color-glass-chrome: var(--glass-chrome);
+  --color-glass-pane: var(--glass-pane);
+  --color-glass-float: var(--glass-float);
+  --color-control: var(--control);
+  --color-well: var(--well);
   --color-background: var(--background);
   --color-foreground: var(--foreground);
-  --color-card: var(--card);
+  --color-card: color-mix(in srgb, var(--card) 55%, transparent);
   --color-card-foreground: var(--card-foreground);
   --color-popover: var(--popover);
   --color-popover-foreground: var(--popover-foreground);
   --color-primary: var(--primary);
   --color-primary-solid: var(--primary-solid);
   --color-primary-foreground: var(--primary-foreground);
-  --color-secondary: var(--secondary);
+  --color-secondary: color-mix(in srgb, var(--secondary) 70%, transparent);
   --color-secondary-foreground: var(--secondary-foreground);
-  --color-muted: var(--muted);
+  --color-muted: color-mix(in srgb, var(--muted) 60%, transparent);
   --color-muted-foreground: var(--muted-foreground);
   --color-subtle-foreground: var(--subtle-foreground);
   --color-accent: var(--accent);
   --color-accent-foreground: var(--accent-foreground);
-  --color-selection: var(--selection);
-  --color-border: var(--border);
+  --color-selection: color-mix(in srgb, var(--selection) 80%, transparent);
+  --color-border: color-mix(in srgb, var(--border) 80%, transparent);
   --color-border-subtle: var(--border-subtle);
   --color-input: var(--input);
   --color-ring: var(--ring);
@@ -85,7 +140,7 @@
 @layer base {
   * { @apply border-border; }
   html, body, #root { height: 100%; }
-  body { @apply min-w-0 overflow-hidden bg-background font-sans text-[13px] text-foreground antialiased; }
+  body { @apply min-w-0 overflow-hidden bg-(--ground) font-sans text-[13px] text-foreground antialiased; }
   button:not(:disabled), select:not(:disabled) { @apply cursor-pointer; }
   input::placeholder, textarea::placeholder { @apply text-subtle-foreground; }
 
@@ -103,7 +158,7 @@
 @layer components {
   /* Section label: "Inbox", "Details", group headers. */
   .section-label { @apply text-[11px] font-semibold tracking-[0.02em] text-muted-foreground; }
-  .kbd { @apply inline-flex h-4 min-w-4 items-center justify-center rounded-[4px] border border-border bg-background px-1 font-mono text-[10px] leading-none font-medium text-muted-foreground; }
+  .kbd { @apply inline-flex h-4 min-w-4 items-center justify-center rounded-[5px] border border-border bg-control px-1 font-mono text-[10px] leading-none font-medium text-muted-foreground; }
   .work-markdown { @apply space-y-2 text-[12.5px] leading-[18px] text-subtle-foreground wrap-anywhere; }
   .work-markdown :is(h1, h2, h3, h4, h5, h6) { @apply font-semibold text-foreground; }
   .work-markdown h1 { @apply text-base; }

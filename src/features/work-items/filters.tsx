@@ -130,10 +130,10 @@ export function FilterBar({ searchRef, query, onSearch, busy, filters, onChange,
   const advancedId = useId()
   const activeAdvanced = advancedFilterCount(filters)
   return <div role="group" aria-label="Filters" data-slot="work-filter-bar"
-    className="shrink-0 border-b bg-muted">
-    <div className="flex flex-wrap items-center gap-x-2.5 gap-y-2 px-4 py-2">
+    className="shrink-0">
+    <div className="flex flex-wrap items-center gap-x-2.5 gap-y-2 px-3 pt-0.5 pb-3">
       <SearchInput ref={searchRef} aria-label="Filter issues and pull requests" placeholder="Search items"
-        containerClassName="h-8 max-w-56 flex-[1_0_10rem] border border-input bg-background text-[13px] focus-within:border-ring"
+        containerClassName="h-[30px] max-w-56 flex-[1_0_10rem] border border-input text-[13px] focus-within:border-ring"
         busy={busy} shortcut={keys('⌘', 'F')}
         value={query} onChange={event => onSearch(event.target.value)} onClear={() => onSearch('')}
         onKeyDown={event => {

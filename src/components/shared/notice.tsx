@@ -6,7 +6,7 @@ export type NoticeData = { message: string; error?: boolean; action?: { label: s
 
 export function Notice({ notice, onDismiss }: { notice: NoticeData; onDismiss?: () => void }) {
   const Icon = notice.error ? CircleAlert : Check
-  return <Alert className={onDismiss ? 'bg-popover shadow-lg' : undefined}
+  return <Alert className={onDismiss ? 'glass-float rounded-[14px] bg-glass-float' : undefined}
     variant={notice.error ? 'destructive' : 'success'} role={notice.error ? 'alert' : 'status'}>
     <Icon size={15} className="shrink-0" aria-hidden="true" />
     <span className="min-w-0">{notice.message}</span>

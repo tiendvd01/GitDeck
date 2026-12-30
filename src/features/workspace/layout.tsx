@@ -92,15 +92,15 @@ export function WorkspaceSidebar({ view, onView, savedViews, onSavedView, board,
   const slugs = repositories.map(repo => repo.slug)
   const clearRepositories = selectedRepositories.size > 0 && <IconButton size="icon-sm" label="Clear repository filter"
     title="Show all repositories" onClick={onClearRepositories}><X size={13} /></IconButton>
-  return <nav id="workspace-sidebar" aria-label="Sidebar" className="relative flex w-(--workspace-sidebar-width) shrink-0 flex-col border-r bg-sidebar px-2.5 pb-2.5">
+  return <nav id="workspace-sidebar" aria-label="Sidebar" className="glass relative flex w-(--workspace-sidebar-width) shrink-0 flex-col rounded-pane bg-glass-chrome px-[9px] pb-[9px]">
     {/* On macOS the traffic lights take the left of this row, so the name starts after them. */}
-    <div data-tauri-drag-region className="flex h-[52px] shrink-0 items-center overflow-hidden">
+    <div data-tauri-drag-region className="flex h-12 shrink-0 items-center overflow-hidden">
       {(!collapsed || !overlayTitleBar) && <span data-tauri-drag-region className="flex items-center gap-2 text-[13px] font-semibold">
-        <img src="/icon.png" alt="" className={cn('pointer-events-none size-5 shrink-0 select-none', collapsed ? 'ml-1' : overlayTitleBar ? 'ml-[74px]' : 'ml-2')} draggable={false} />{!collapsed && 'GitDeck'}
+        <img src="/icon.png" alt="" className={cn('pointer-events-none size-5 shrink-0 select-none', collapsed ? 'ml-1' : overlayTitleBar ? 'ml-[68px]' : 'ml-2')} draggable={false} />{!collapsed && 'GitDeck'}
       </span>}
     </div>
     {/* Collapsed, the sidebar is as wide as its icons: a scrollbar would cut them and their unread dots. */}
-    <div className={cn('-mx-1 flex min-h-0 flex-1 flex-col overflow-y-auto px-1', collapsed && '[&::-webkit-scrollbar]:hidden')}>
+    <div className={cn('-mx-1 flex min-h-0 flex-1 flex-col overflow-y-auto px-1', collapsed && 'items-center [&::-webkit-scrollbar]:hidden')}>
       {!collapsed && <div className="section-label px-2 pt-0.5 pb-1.5">Inbox</div>}
       <div className="flex flex-col gap-px">
         {(Object.keys(inboxViews) as InboxView[]).map(key => {
@@ -163,7 +163,7 @@ export function WorkspaceSidebar({ view, onView, savedViews, onSavedView, board,
             </div>
           </ContextMenu.Trigger>
           <ContextMenu.Portal>
-            <ContextMenu.Content aria-label={repo.slug} className="z-40 min-w-44 rounded-lg border bg-popover p-1 text-popover-foreground shadow-lg">
+            <ContextMenu.Content aria-label={repo.slug} className="glass-float z-40 min-w-44 rounded-[14px] bg-glass-float p-1 text-popover-foreground">
               <ContextMenu.Item className="flex h-7 cursor-default items-center gap-2 rounded-md px-2 text-[13px] text-destructive outline-none data-highlighted:bg-accent"
                 onSelect={() => onRemoveRepository(repo)}>
                 <Trash size={14} aria-hidden="true" /> Remove repository…
@@ -174,7 +174,7 @@ export function WorkspaceSidebar({ view, onView, savedViews, onSavedView, board,
         {(collapsed || !repositories.length) && <SidebarItem icon={FolderPlus} label="Add folder" collapsed={collapsed} selected={false} onClick={onAddFolder} />}
       </div>
     </div>
-    <div className="mt-2 flex shrink-0 items-center border-t pt-2.5">
+    <div className={cn('mt-2 flex shrink-0 items-center border-t pt-2', collapsed && 'justify-center')}>
       <GitHubAccountMenu login={login} accountList={accountList} busy={accountBusy} onSwitch={onSwitchAccount}
         onAccountsChanged={onAccountsChanged} onSettings={onSettings} onAccountSettings={onAccountSettings}>
         <button type="button" aria-label={login ? `Switch GitHub account, current account @${login}` : 'GitHub accounts'}
@@ -208,8 +208,7 @@ export function WorkspaceToolbar({ title, subtitle, actions, syncing, canSync, u
 }) {
   const sidebarLabel = sidebarExpanded ? 'Collapse sidebar' : 'Expand sidebar'
   const SidebarIcon = sidebarExpanded ? PanelLeftClose : PanelLeftOpen
-  return <header data-tauri-drag-region className={cn('flex h-[52px] shrink-0 items-center gap-2.5 border-b bg-muted pr-3',
-    overlayTitleBar ? 'pl-[max(18px,calc(96px-var(--workspace-sidebar-width)))]' : 'pl-[18px]')}>
+  return <header data-tauri-drag-region className="flex h-12 shrink-0 items-center gap-2.5 pr-2.5 pl-[18px]">
     <IconButton className="-ml-2" label={sidebarLabel} title={`${sidebarLabel} (${keys('⌘', 'B')})`}
       aria-expanded={sidebarExpanded} aria-controls="workspace-sidebar" onClick={onToggleSidebar}>
       <SidebarIcon size={15} aria-hidden="true" />

@@ -221,8 +221,8 @@ function AppearanceSettings({ state }: { state: ThemeState }) {
 /** An on/off switch, 24px high so it is easy to hit. */
 function Switch({ label, checked, disabled, onChange }: { label: string; checked: boolean; disabled?: boolean; onChange: (checked: boolean) => void }) {
   return <button type="button" role="switch" aria-checked={checked} aria-label={label} disabled={disabled} onClick={() => onChange(!checked)}
-    className="flex h-6 w-10 shrink-0 items-center rounded-full bg-input p-0.5 outline-none transition-colors focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-1 focus-visible:ring-offset-background disabled:opacity-50 aria-checked:bg-primary">
-    <span aria-hidden="true" className={cn('size-5 rounded-full bg-background shadow-sm transition-transform', checked && 'translate-x-4')} />
+    className="flex h-6 w-10 shrink-0 items-center rounded-full bg-input p-0.5 outline-none transition-colors focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-1 focus-visible:ring-offset-(--background) disabled:opacity-50 aria-checked:bg-primary">
+    <span aria-hidden="true" className={cn('size-5 rounded-full bg-(--background) shadow-sm transition-transform', checked && 'translate-x-4')} />
   </button>
 }
 
@@ -334,23 +334,23 @@ export function Settings({ page, onPage, onBack, appearance, cli, accountList, c
   const repoErrors = repositories.repositories.some(repo => repo.syncError)
   const repositoryPage = page === 'repositories'
 
-  return <div className="flex h-full min-h-0 min-w-0 flex-1">
-    <nav aria-label="Settings sections" className="flex w-64 shrink-0 flex-col border-r bg-sidebar px-3 pb-3">
-      <div data-tauri-drag-region className="flex h-[52px] shrink-0 items-center pl-1.5">
+  return <div data-tauri-drag-region className="flex h-full min-h-0 min-w-0 flex-1 gap-2.5">
+    <nav aria-label="Settings sections" className="glass flex w-64 shrink-0 flex-col rounded-pane bg-glass-chrome px-3 pb-3">
+      <div data-tauri-drag-region className="flex h-12 shrink-0 items-center pl-1.5">
         {!overlayTitleBar && <span data-tauri-drag-region className="text-[13px] font-semibold">Settings</span>}
       </div>
       <button type="button" onClick={onBack} className="flex h-7 w-full items-center gap-2 rounded-md px-2 text-[12.5px] text-subtle-foreground outline-none hover:bg-accent focus-visible:ring-2 focus-visible:ring-ring">
         <ArrowLeft size={14} aria-hidden="true" /><span className="flex-1 text-left">Back</span><kbd className="kbd">esc</kbd>
       </button>
-      <div className="relative mt-2 flex h-[30px] items-center rounded-[7px] bg-secondary text-[12.5px] focus-within:ring-2 focus-within:ring-ring">
-        <Search size={13} aria-hidden="true" className="pointer-events-none absolute left-[9px] text-muted-foreground" />
+      <div className="relative mt-2 flex h-[30px] items-center rounded-full bg-well text-[12.5px] focus-within:ring-2 focus-within:ring-ring">
+        <Search size={13} aria-hidden="true" className="pointer-events-none absolute left-[11px] text-muted-foreground" />
         <input ref={search} type="search" aria-label="Search settings" placeholder="Search settings" value={query} onChange={event => setQuery(event.target.value)}
           onKeyDown={event => {
             if (event.key === 'Enter' && matching[0]) onPage(matching[0])
             if (event.key === 'Escape' && query) { event.stopPropagation(); setQuery('') }
           }}
-          className="h-full w-full bg-transparent pr-9 pl-7 outline-none [&::-webkit-search-cancel-button]:hidden" />
-        {!query && <kbd className="kbd pointer-events-none absolute right-2">{keys('⌘', 'F')}</kbd>}
+          className="h-full w-full bg-transparent pr-9 pl-[30px] outline-none [&::-webkit-search-cancel-button]:hidden" />
+        {!query && <kbd className="kbd pointer-events-none absolute right-2.5">{keys('⌘', 'F')}</kbd>}
       </div>
       <div className="mt-0.5 min-h-0 flex-1 overflow-y-auto">
         {groups.map(group => <div key={group}>
@@ -375,8 +375,8 @@ export function Settings({ page, onPage, onBack, appearance, cli, accountList, c
       <div className="mt-2 flex items-center gap-2 border-t px-2 pt-2.5 text-[11.5px] text-muted-foreground">GitDeck {version}</div>
     </nav>
 
-    <main className={cn('min-w-0 flex-1 bg-background', repositoryPage ? '@container flex min-h-0 flex-col' : 'overflow-y-auto')}>
-      <div data-tauri-drag-region className="h-[52px] shrink-0" />
+    <main className={cn('glass min-w-0 flex-1 rounded-pane bg-glass-pane', repositoryPage ? '@container flex min-h-0 flex-col overflow-hidden' : 'overflow-y-auto')}>
+      <div data-tauri-drag-region className="h-12 shrink-0" />
       <div className={repositoryPage ? 'flex min-h-0 flex-1 flex-col' : 'mx-auto max-w-[760px] px-12 pb-10'}>
         <div className={cn('flex flex-wrap items-start gap-4', repositoryPage && 'shrink-0 px-6 pb-5')}>
           <div className="min-w-0 flex-1">

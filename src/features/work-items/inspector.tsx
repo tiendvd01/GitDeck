@@ -63,7 +63,7 @@ export function SnoozeMenu({ canEnd, open, onOpenChange, onSnooze, compact, trig
         if (custom && time.getTime() > Date.now()) { onSnooze(time.toISOString()); onOpenChange(false) }
       }}>
         <input type="datetime-local" aria-label="Custom snooze time" value={custom} min={localInputValue(new Date())} onChange={event => setCustom(event.target.value)}
-          className="h-[26px] min-w-0 flex-1 rounded-md border border-input bg-background px-1.5 text-xs outline-none focus-visible:border-ring focus-visible:ring-2 focus-visible:ring-ring" />
+          className="h-[26px] min-w-0 flex-1 rounded-md border border-input bg-control px-1.5 text-xs outline-none focus-visible:border-ring focus-visible:ring-2 focus-visible:ring-ring" />
         <Button type="submit" size="sm" disabled={!custom || new Date(custom).getTime() <= Date.now()}>Set</Button>
       </form>
       {canEnd && <MenuItem className="mt-0.5 border-t border-border-subtle" onClick={() => onSnooze(null)}><X />End snooze</MenuItem>}
@@ -215,7 +215,7 @@ function ReviewerAvatar({ login, state }: { login: string; state: string | null 
   const label = `${login}: ${tone?.label ?? 'review requested'}`
   return <span className="relative" title={label} role="img" aria-label={label}>
     <UserAvatar name={login} size={24} />
-    <span className={cn('absolute -right-0.5 -bottom-0.5 size-2.5 rounded-full ring-2 ring-background', tone?.className ?? 'bg-warning')} aria-hidden="true" />
+    <span className={cn('absolute -right-0.5 -bottom-0.5 size-2.5 rounded-full ring-2 ring-(--background)', tone?.className ?? 'bg-warning')} aria-hidden="true" />
   </span>
 }
 
@@ -502,7 +502,7 @@ function commentEntry(list: Element, eventId: string, details: ItemDetails | nul
 
 const menuGroup = 'not-first:mt-1 not-first:border-t not-first:pt-1'
 const mergeMethodNames: Record<MergeMethod, string> = { MERGE: 'Create a merge commit', SQUASH: 'Squash and merge', REBASE: 'Rebase and merge' }
-const textareaStyles = 'min-h-20 w-full resize-y rounded-md border border-input bg-background px-2.5 py-2 text-[13px] font-normal outline-none focus-visible:border-ring focus-visible:ring-2 focus-visible:ring-ring'
+const textareaStyles = 'min-h-20 w-full resize-y rounded-lg border border-input bg-control px-2.5 py-2 text-[13px] font-normal outline-none focus-visible:border-ring focus-visible:ring-2 focus-visible:ring-ring'
 
 function IssueStatusIcon({ status }: { status: PlanningStatus | null }) {
   const completed = status?.category.key === 'completed'
@@ -767,10 +767,10 @@ export function Inspector({ subject, info, activity, login, repositoryId, compac
 
   const tabs: { id: Tab; label: string }[] = [{ id: 'summary', label: 'Summary' }, { id: 'timeline', label: 'Timeline' }, ...(isPull ? [{ id: 'code' as const, label: 'Code' }] : [])]
 
-  return <aside aria-label="Preview" className="relative flex h-full min-h-0 min-w-0 flex-col overflow-x-hidden overflow-y-auto bg-background">
+  return <aside aria-label="Preview" className="relative flex h-full min-h-0 min-w-0 flex-col overflow-x-hidden overflow-y-auto rounded-[inherit]">
     <div data-collapsed={collapsed || undefined} className={cn('flex flex-col border-b pt-3 transition-[padding-bottom] duration-200', collapsed ? 'pb-3' : 'pb-2.5', pad)}>
       <div className="flex items-center gap-1">
-        <span className="inline-flex h-6 shrink-0 items-center gap-1.5 rounded-md bg-secondary px-2 text-xs text-subtle-foreground">
+        <span className="inline-flex h-6 shrink-0 items-center gap-1.5 rounded-full bg-secondary px-2.5 text-xs text-subtle-foreground">
           <WorkKindIcon item={{ kind: subject.kind, state }} size={13} />#{number}
         </span>
         <span aria-hidden={!collapsed} title={title}
@@ -875,10 +875,10 @@ export function Inspector({ subject, info, activity, login, repositoryId, compac
     </div>
 
     <div className={cn('flex items-center gap-2 border-b py-2', pad)}>
-      <div role="tablist" aria-label="Preview sections" className="flex rounded-lg bg-secondary p-0.5">
+      <div role="tablist" aria-label="Preview sections" className="flex rounded-full bg-well p-0.5">
         {tabs.map(entry => <button key={entry.id} type="button" role="tab" id={`preview-tab-${entry.id}`} aria-selected={tab === entry.id} aria-controls="preview-panel"
           onClick={() => openTab(entry.id)}
-          className="h-6 rounded-md px-2.5 text-xs font-medium text-subtle-foreground outline-none hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring aria-selected:bg-background aria-selected:text-foreground aria-selected:shadow-sm">
+          className="h-6 rounded-full px-[11px] text-xs font-medium text-subtle-foreground outline-none hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring aria-selected:bg-control aria-selected:text-foreground aria-selected:shadow-[inset_0_1px_0_var(--glass-glint),0_1px_3px_rgba(0,0,0,.18)]">
           {entry.label}
         </button>)}
       </div>
@@ -947,7 +947,7 @@ export function Inspector({ subject, info, activity, login, repositoryId, compac
       {loading && !details && !error && <p role="status" className="text-xs text-muted-foreground">Loading from GitHub…</p>}
     </div>
 
-    {composing ? <form data-comment="form" aria-label="New comment" className={cn('flex min-h-0 flex-col gap-2 border-t bg-background py-3', pad)}
+    {composing ? <form data-comment="form" aria-label="New comment" className={cn('flex min-h-0 flex-col gap-2 border-t py-3', pad)}
       onSubmit={event => { event.preventDefault(); void sendComment() }}>
       <textarea ref={caretToEnd} autoFocus aria-label="Comment" readOnly={sending} value={comment} onChange={event => setComment(event.target.value)} rows={4} placeholder="Leave a comment (Markdown)"
         onKeyDown={event => {
@@ -961,9 +961,9 @@ export function Inspector({ subject, info, activity, login, repositoryId, compac
         <Button variant="ghost" onClick={() => setComposing(false)}>Cancel</Button>
         <Button type="submit" variant="default" disabled={!comment.trim() || busy || sending || !details}>{sending ? 'Posting…' : 'Comment'}</Button>
       </div>
-    </form> : <div data-comment="bar" className={cn('sticky bottom-0 shrink-0 border-t bg-background py-2', pad)}>
+    </form> : <div data-comment="bar" className={cn('sticky bottom-0 shrink-0 border-t bg-(--popover) py-2.5', pad)}>
       <button type="button" disabled={!details} onClick={() => { setCommentError(''); setComposing(true) }}
-        className="flex h-7 w-full items-center gap-2 rounded-md border border-input px-2.5 text-left text-xs text-subtle-foreground outline-none hover:bg-accent focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-45">
+        className="flex h-7 w-full items-center gap-2 rounded-full border border-input bg-well px-3 text-left text-xs text-subtle-foreground outline-none hover:bg-accent focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-45">
         <MessageSquare size={14} aria-hidden="true" className="shrink-0" /><span className="truncate">{comment.trim() ? `Draft: ${comment.trim()}` : 'Write a comment'}</span>
       </button>
     </div>}
