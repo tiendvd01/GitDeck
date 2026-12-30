@@ -37,6 +37,8 @@ The detail panel floats over the list or board, which still scrolls behind it. O
 
 Use **Settings › Appearance** to choose light, dark or system mode and a theme for each (code in diffs is colored with the theme too; a custom theme file can set `token-keyword`, `token-string`, `token-string-expression`, `token-comment`, `token-constant`, `token-function`, `token-parameter`, `token-punctuation` and `token-link` in `colors`), and **Settings › Account settings** to check which GitHub CLI account GitDeck uses.
 
+On macOS, **Settings › Updates** shows the version you have. **Check for updates** looks for a newer release on GitHub, and **Update and restart** installs it; GitDeck never checks or updates on its own.
+
 On macOS the window is a sheet of glass: the desktop and the windows behind it show through, blurred, and the glass is light or dark with the mode you choose in GitDeck. **Settings › Appearance** has two sliders for it, which change the window while you drag and are kept on this device. **Transparency** (0 to 100%, 70% by default) sets how much shows through; at 0% the window is solid. **Blur** (0 to 60 px, 20 px by default) adds to the blur the glass already has, which makes a busy desktop calmer. The more shows through, the stronger GitDeck draws its text, so it stays readable over a light or a dark desktop. Turn on **Reduce transparency** in the Accessibility settings of macOS to make the window solid in GitDeck too; the two sliders are then disabled. The system's Liquid Glass needs macOS 26; an older macOS blurs what is behind the window with its own material instead. On Linux the window is always solid and the two sliders are not shown.
 
 ## Develop and build
@@ -61,10 +63,23 @@ Build a macOS app bundle locally.
 npm run tauri -- build --debug --bundles app
 ~~~
 
-In GitHub Actions, run **Build desktop installers** manually or push a version tag such as `v0.1.0`. Download the installers from the run's **Artifacts** section.
+In GitHub Actions, run **Build desktop installers** manually or push a version tag such as `v0.2.0`. Download the installers from the run's **Artifacts** section.
 
 - `GitDeck-macOS-universal` contains a `.dmg` with an ad hoc-signed app for Apple Silicon and Intel Macs.
 - `GitDeck-Linux-x86_64` contains `.deb` and `.AppImage` installers built on Ubuntu 22.04. After extracting the artifact, run `chmod +x ./*.AppImage` in the directory containing the AppImage before launching it.
+
+### Release for macOS on Apple Silicon
+
+A version tag also publishes a GitHub release with a `.dmg` for Apple Silicon and the files **Settings › Updates** needs to update the app. The version is the one in `package.json`; this raises it, commits, tags and starts the release.
+
+~~~sh
+npm version minor
+git push --follow-tags origin master
+~~~
+
+The release is signed with the private key in the repository secret `TAURI_SIGNING_PRIVATE_KEY`; the app checks it against `plugins.updater.pubkey` in `src-tauri/tauri.conf.json`. Keep a copy of the key: without it, installed apps cannot update to a new release.
+
+The app is ad hoc-signed, so macOS blocks the first start of a downloaded `.dmg` until you allow it in **System Settings › Privacy & Security**. An update installed from GitDeck is not blocked.
 
 ## Frontend components
 

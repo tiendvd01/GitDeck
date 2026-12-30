@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode } from 'react'
 import { getVersion } from '@tauri-apps/api/app'
-import { ArrowLeft, Bell, Check, ChevronDown, CircleUser, FolderGit2, Keyboard, Minus, Monitor, Moon, Palette, Plus, Search, Sparkles, Sun, Terminal, TriangleAlert, type LucideIcon } from 'lucide-react'
+import { ArrowLeft, Bell, Check, ChevronDown, CircleUser, Download, FolderGit2, Keyboard, Minus, Monitor, Moon, Palette, Plus, Search, Sparkles, Sun, Terminal, TriangleAlert, type LucideIcon } from 'lucide-react'
 import { api, type GitHubCliStatus, type NotificationSettings } from '@/api'
 import { Notice } from '@/components/shared/notice'
 import { SearchInput } from '@/components/shared/search-input'
@@ -21,6 +21,7 @@ export const pages = {
   appearance: { group: 'App', title: 'Appearance', icon: Palette, description: `Theme, ${overlayTitleBar ? 'window glass, ' : ''}fonts and zoom, saved on this device.`, terms: 'theme dark light system color custom palette json font typeface monospace code size zoom scale glass transparency transparent opacity blur background' },
   shortcuts: { group: 'App', title: 'Shortcuts', icon: Keyboard, description: 'Keys that work in the main window.', terms: 'keyboard keys shortcut j k archive snooze pin' },
   notifications: { group: 'App', title: 'Notifications', icon: Bell, description: 'Get GitHub notifications for your account, even while the window is closed.', terms: 'notification alert mention assign review request comment badge dock tray menu bar background close quit' },
+  updates: { group: 'App', title: 'Updates', icon: Download, description: 'Get new versions of GitDeck.', terms: 'update upgrade version release check about' },
   accounts: { group: 'Sources', title: 'Account settings', icon: CircleUser, description: 'Manage the accounts GitDeck uses to connect to your repositories.', terms: 'github account login gh cli token sign in switch' },
   repositories: { group: 'Sources', title: 'Repositories', icon: FolderGit2, description: 'Manage repository connections, local checkouts and AI actions.', terms: 'repository project folder checkout sync token connect git status' },
   'ai-actions': { group: 'Integrations', title: 'AI actions', icon: Sparkles, description: 'Edit the actions available in every repository.', terms: 'ade provider t3 code action prompt template shared default review summary' },
@@ -330,6 +331,32 @@ function NotificationsSettings({ desktop }: { desktop: boolean }) {
   </>
 }
 
+export function UpdateSettings({ version }: { version: string }) {
+  /** The newer version, null when there is none, undefined before a check. */
+  const [update, setUpdate] = useState<string | null>()
+  const [busy, setBusy] = useState(false)
+  const [error, setError] = useState('')
+  async function run(action: () => Promise<void>) {
+    setBusy(true)
+    setError('')
+    try { await action() } catch (cause) { setError(errorText(cause)) }
+    setBusy(false)
+  }
+
+  return <>
+    {error && <div className="mt-4"><Notice notice={{ message: error, error: true }} /></div>}
+    <Group title="App version">
+      <Row label={`GitDeck ${version}`} description={<span role="status">{
+        update ? `Version ${update} is available. GitDeck restarts to finish, and a comment you have not posted is lost.`
+          : update === null ? 'This is the latest version.' : 'New versions come from the GitDeck releases on GitHub.'}</span>}>
+        {update
+          ? <Button variant="default" disabled={busy} onClick={() => void run(api.installUpdate)}>{busy ? 'Updating…' : 'Update and restart'}</Button>
+          : <Button disabled={busy} onClick={() => void run(async () => setUpdate(await api.checkUpdate()))}>{busy ? 'Checking…' : 'Check for updates'}</Button>}
+      </Row>
+    </Group>
+  </>
+}
+
 export type RepositoriesSettings = Parameters<typeof Repositories>[0]
 
 export function Settings({ page, onPage, onBack, appearance, cli, accountList, checkingCli, onCheckCli, onSwitchAccount, desktop, repositories }: {
@@ -427,6 +454,9 @@ export function Settings({ page, onPage, onBack, appearance, cli, accountList, c
         </Group>)}
 
         {page === 'notifications' && <NotificationsSettings desktop={desktop} />}
+
+        {page === 'updates' && (overlayTitleBar ? <UpdateSettings version={version} />
+          : <p className="mt-6 text-xs text-muted-foreground">Available in the macOS app.</p>)}
 
         {page === 'accounts' && <>
           <Group title="GitHub">

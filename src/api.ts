@@ -370,6 +370,10 @@ export const api = {
   saveNotificationSettings: (settings: NotificationSettings) => invoke<void>('save_notification_settings', { settings }),
   /** The number on the Dock or taskbar icon and next to the tray icon; 0 clears it. */
   setBadge: (count: number) => invoke<void>('set_badge', { count }),
+  /** The version of the latest release when it is newer than this app, else null. */
+  checkUpdate: () => invoke<string | null>('check_update'),
+  /** Replaces the app with the latest release, then restarts it. */
+  installUpdate: () => invoke<void>('install_update'),
   /** Calls `handler` after a notification poll raised events and synced their repositories. */
   onNotified: (handler: () => void) => on<null>('notified', handler),
   /** Calls `handler` with the GitHub URL of the item that a clicked notification or tray menu item is about. */

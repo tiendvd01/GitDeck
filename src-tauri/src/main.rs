@@ -15,6 +15,7 @@ mod notifications;
 mod projects;
 mod themes;
 mod tray;
+mod updates;
 mod window;
 
 use std::{
@@ -931,6 +932,7 @@ fn main() {
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_notification::init())
+        .plugin(tauri_plugin_updater::Builder::new().build())
         .on_window_event(tray::on_window_event)
         .setup(|app| {
             let directory = app.path().app_data_dir()?;
@@ -1010,6 +1012,8 @@ fn main() {
             notifications::notification_settings,
             notifications::save_notification_settings,
             notifications::set_badge,
+            updates::check_update,
+            updates::install_update,
         ])
         .build(tauri::generate_context!())
         .expect("Could not start GitDeck")

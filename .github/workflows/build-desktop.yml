@@ -77,3 +77,57 @@ jobs:
           name: ${{ matrix.artifact }}
           path: ${{ matrix.paths }}
           if-no-files-found: error
+
+  # Settings › Updates reads latest.json from the newest release.
+  release:
+    name: Release for Apple Silicon
+    if: github.ref_type == 'tag'
+    runs-on: macos-26
+    permissions:
+      contents: write
+    env:
+      RUSTUP_TOOLCHAIN: stable
+
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Check that the tag is the app version
+        run: test "$GITHUB_REF_NAME" = "v$(jq -r .version package.json)"
+
+      - uses: actions/setup-node@v6
+        with:
+          node-version: '24'
+
+      - uses: pnpm/action-setup@v6
+        with:
+          version: 12.18.0
+          cache: true
+
+      - name: Install Rust stable
+        run: rustup toolchain install stable --profile minimal --target aarch64-apple-darwin
+
+      - name: Install frontend dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Build and sign
+        env:
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ''
+        run: >-
+          pnpm tauri build --target aarch64-apple-darwin --bundles app,dmg
+          --config '{"bundle":{"createUpdaterArtifacts":true}}' -- --locked
+
+      - name: Publish the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          cd src-tauri/target/aarch64-apple-darwin/release/bundle
+          app=GitDeck_aarch64.app.tar.gz
+          mv macos/GitDeck.app.tar.gz "$app"
+          jq -n --arg version "${GITHUB_REF_NAME#v}" --rawfile signature macos/GitDeck.app.tar.gz.sig \
+            --arg url "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/releases/download/$GITHUB_REF_NAME/$app" \
+            '{$version, platforms: {"darwin-aarch64": {$signature, $url}}}' > latest.json
+          gh release create "$GITHUB_REF_NAME" dmg/*.dmg "$app" latest.json \
+            --repo "$GITHUB_REPOSITORY" --verify-tag --generate-notes --title "GitDeck $GITHUB_REF_NAME"
